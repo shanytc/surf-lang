@@ -1,0 +1,110 @@
+// Sorts by an order of the program's own in Rust's style, its `Ordering`, and what else its `Vec` does to its values.
+use std::cmp::{Ordering, Reverse};
+
+struct P { name: string, age: int, id: int }
+
+fn people(n: int) -> List<P> {
+    let v: List<P> = [];
+    for i in 0..n { v.push(P { name: "n" + str(i * 7919 % 97), age: i * 31 % 23 - 11, id: i }); }
+    return v;
+}
+
+// the order they're in, as a number and the first few
+fn show(what: string, v: List<P>) {
+    let sum = 0;
+    for p in v { sum = (sum * 31 + p.id) % 1000003; }
+    print(what, ": ", sum, " ", v[0].id, " ", v[1].id, " ", v[2].id, " ", v[v.len() - 1].id);
+}
+
+fn by_age(a: &P, b: &P) -> Ordering { a.age.cmp(&b.age) }
+
+fn word(o: Ordering) -> string {
+    match o {
+        Ordering::Less => "less",
+        Ordering::Equal => "equal",
+        Ordering::Greater => "greater",
+    }
+}
+
+fn sorts(n: int) {
+    let mut v = people(n);
+    v.sort_by(|a, b| a.age.cmp(&b.age));
+    show("age", v);
+    v = people(n);
+    v.sort_by(|a, b| b.age.cmp(&a.age).then(a.name.cmp(&b.name)));
+    show("age down, name", v);
+    v = people(n);
+    v.sort_by(|a, b| a.age.cmp(&b.age).reverse().then_with(|| a.name.cmp(&b.name)));
+    show("age down, name", v);
+    v = people(n);
+    v.sort_by(|a, b| match a.age.cmp(&b.age) { Ordering::Equal => b.name.cmp(&a.name), other => other });
+    show("age, name down", v);
+    v = people(n);
+    v.sort_by(|a, b| {
+        let o = a.name.cmp(&b.name);
+        if o != Ordering::Equal { return o; }
+        b.id.cmp(&a.id)
+    });
+    show("name, id down", v);
+    v = people(n);
+    v.sort_by(|a, b| if a.age == b.age { b.name.cmp(&a.name) } else { a.age.cmp(&b.age) });
+    show("age, name down", v);
+    v = people(n);
+    v.sort_by(by_age);
+    show("age", v);
+    v = people(n);
+    v.sort_by(|a, b| {
+        let mut o = by_age(a, b).reverse();
+        if o.is_eq() { o = a.name.cmp(&b.name); }
+        o
+    });
+    show("age down, name", v);
+    v = people(n);
+    v.sort_by_key(|p| Reverse(p.age));
+    show("age down", v);
+    v = people(n);
+    v.sort_by_cached_key(|p| p.id % 7);
+    show("id % 7", v);
+}
+
+fn main() -> int {
+    for n in [10, 1000] { sorts(n); }
+    let mut xs = vec![3, 1, 2, 2, 5, 5, 5, 1];
+    xs.sort_unstable_by(|a, b| b.cmp(a));
+    print(xs);
+    xs.dedup();
+    print(xs);
+    xs.sort_unstable();
+    print(xs);
+    xs.retain(|&x| x != 3);
+    print(xs);
+    xs.truncate(2);
+    print(xs);
+    xs.truncate(7);
+    print(xs);
+    let mut fs = vec![2.5, -1.0, 9.75];
+    fs.sort_by(|a, b| b.partial_cmp(a).unwrap());
+    print(fs);
+    fs.sort_by(|a, b| a.total_cmp(b));
+    print(fs);
+    let mut pairs = vec![(1, "b"), (2, "a"), (3, "c")];
+    pairs.sort_by(|(_, x), (_, y)| y.cmp(x));
+    print(pairs);
+    let mut words = vec!["pear", "fig", "fig", "apple", "kiwi", "plum"];
+    words.dedup_by_key(|w| w.len());
+    print(words);
+    words.retain(|w| w.len() != 4);
+    print(words);
+    let mut ys: Vec<int> = Vec::new();
+    for i in 0..20 { ys.push(i * 7 % 20); }
+    ys.select_nth_unstable(4);
+    print(ys[4]);
+    let taken: Vec<int> = ys.drain(2..18).collect();
+    print(ys.len(), " ", taken.len());
+    let all: Vec<string> = words.drain(..).collect();
+    print(all, " ", words.len());
+    let x = 3;
+    print(word(x.cmp(&4)), " ", word("b".cmp("b")), " ", word(2.5.partial_cmp(&1.0).unwrap()));
+    print(x.cmp(&4) == Ordering::Less, " ", x.cmp(&4).is_ge(), " ", x.cmp(&3).then(Ordering::Greater).is_gt());
+    return 0;
+}

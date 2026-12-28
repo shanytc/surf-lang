@@ -874,7 +874,7 @@ pub const UNWRITTEN: &str = "__sf_unwritten";
 /// The libraries whose functions call generic ones with their types only (`list_sort<T>(xs)`, never
 /// `list_sort(xs)`): which copies those need is plain from their tokens. The bodies needn't be read to find out,
 /// as the program's own have to be (see `Parser::function_def`).
-pub const WRITTEN_OUT: [&str; 12] = ["result.sf", "search.sf", "heap.sf", "deque.sf", "ranges.sf", "vectors.sf", "args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf"];
+pub const WRITTEN_OUT: [&str; 13] = ["orders.sf", "result.sf", "search.sf", "heap.sf", "deque.sf", "ranges.sf", "vectors.sf", "args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf"];
 
 /// The methods of the libraries' structs that the compiler itself has calls of, where the program names none.
 const FORESEEN: &[&str] = &[
@@ -1270,6 +1270,8 @@ impl Generics {
             // `map` does for `list_map`)
             let written = |w: &str| {
                 w == target
+                    // (an array's function, once what it's of is a list)
+                    || w.strip_prefix("array_").and_then(|rest| rest.split_once('<')).is_some_and(|(rest, _)| target.strip_prefix("list_") == Some(rest))
                     || target.strip_prefix("list_").is_some_and(|rest| rest == w || rest == format!("{w}_py"))
                     // (Python's `s.split()` and `s.splitlines()`)
                     || matches!((w, target.as_str()), ("split", "list_split_whitespace") | ("splitlines", "list_lines"))
@@ -1854,7 +1856,7 @@ fn written(template: &Template, base: &str, name: &str, types: &[String], kept: 
 mod tests {
     #[test]
     fn libraries_write_out_types() {
-        let texts = [include_str!("result.sf"), include_str!("search.sf"), include_str!("heap.sf"), include_str!("deque.sf"), include_str!("ranges.sf"), include_str!("vectors.sf"), include_str!("args.sf"), include_str!("lists.sf"), include_str!("arrays.sf"), include_str!("maps.sf"), include_str!("sets.sf"), include_str!("tuples.sf")];
+        let texts = [include_str!("orders.sf"), include_str!("result.sf"), include_str!("search.sf"), include_str!("heap.sf"), include_str!("deque.sf"), include_str!("ranges.sf"), include_str!("vectors.sf"), include_str!("args.sf"), include_str!("lists.sf"), include_str!("arrays.sf"), include_str!("maps.sf"), include_str!("sets.sf"), include_str!("tuples.sf")];
         let lines = || texts.iter().flat_map(|text| text.lines()).map(|line| line.split("//").next().unwrap_or_default());
         // (a name in a message, `heappop()`, is no call)
         // (each generic function, and the short name of one of a list's, a map's, ...: `sorted(xs)`)

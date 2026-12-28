@@ -1,0 +1,39 @@
+// An array written out that something done to it makes a list: what else is done to it is the list's too, before that
+// and after, of structs as of numbers.
+struct P { name: string, age: int }
+
+fn people() -> List<P> {
+    return vec![P { name: "Bob", age: 31 }, P { name: "Cid", age: 19 }, P { name: "Ann", age: 31 }];
+}
+
+fn names(v: List<P>) -> string { return v.map(|p| p.name).join(" "); }
+
+fn main() -> int {
+    let v = vec![P { name: "Bob", age: 31 }, P { name: "Cid", age: 19 }, P { name: "Ann", age: 31 }];
+    print(v.map(|p| p.age));
+    v.push(v[0]);
+    print(v.map(|p| p.name).join(" "), " ", v.filter(|p| p.age > 20).len());
+
+    let w = vec![P { name: "Bob", age: 31 }, P { name: "Cid", age: 19 }, P { name: "Ann", age: 31 }];
+    w.dedup_by_key(|p| p.age);
+    w.sort_by(|a, b| a.age.cmp(&b.age).then(a.name.cmp(&b.name)));
+    print(w.map(|p| p.name).join(" "));
+
+    let c = vec![P { name: "Bob", age: 31 }, P { name: "Cid", age: 19 }, P { name: "Ann", age: 31 }];
+    c = c.OrderByDescending(p => p.age).ThenBy(p => p.name).ToList();
+    print(names(c), " ", c.any(|p| p.age == 19));
+
+    let xs = [5, 3, 8];
+    print(xs.map(|x| x * 2));
+    xs = xs.filter(|x| x > 4);
+    print(xs, " ", xs.map(|x| x + 1));
+
+    // (what a lambda takes, not written: what's sorted says it)
+    let s = vec![P { name: "Bob", age: 31 }, P { name: "Cid", age: 19 }, P { name: "Ann", age: 31 }];
+    std::sort(s.begin(), s.end(), [](auto& a, auto& b) { return a.age != b.age ? a.age > b.age : a.name < b.name; });
+    print(s[0].name, " ", s[1].name, " ", s[2].name);
+    auto q = people();
+    std::stable_sort(q.begin(), q.end(), [](const auto& a, const auto& b) { return a.age < b.age; });
+    print(names(q));
+    return 0;
+}

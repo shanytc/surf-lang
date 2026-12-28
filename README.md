@@ -55,6 +55,7 @@ What works today:
 - [Maps](#maps) and [sets](#sets) in Python's, Rust's, C++'s, Java's, C#'s and JavaScript's styles (maps in Go's too): their keys kept in the order they were added, shared and freed automatically; sets with union, intersection, difference, subsets, power sets and products; keys and values of any type (structs, lists, sets, big numbers, tuples)
 - [Queues, stacks and heaps](#queues-stacks-and-heaps) in Python's, Rust's, C++'s, Java's and C#'s styles: `deque`, `VecDeque`, `ArrayDeque`, `Queue`, `Stack`, `heapq`, `BinaryHeap`, `PriorityQueue`
 - [C++'s algorithms](#cs-algorithms): `std::sort`, `nth_element`, `lower_bound`, `next_permutation`, `remove_if` and the rest of `<algorithm>` and `<numeric>`, on vectors and arrays
+- [Sorting](#sorting-in-your-languages-style) by an order of your own as Rust, JavaScript, Java, C#, Go, Python and C++ write it, with Rust's `Ordering`, `dedup` and `retain`
 - [Tuples](#tuples) in Python's, Rust's, C#'s, C++'s and Go's styles: `(1, "a")`, `return a, b`, `a, b = b, a`, `let (q, r) = divmod(17, 5)`, `for i, (a, b) in enumerate(pairs)`, ordered as Python orders them
 - [Classes](#classes) in C++'s, Java's, TypeScript's and Python's styles, with `private` and `protected` members, [inheritance](#inheritance) whose overridden methods run through pointers and views, and [`new`, `delete`, destructors and values cleaned up where their block ends](#making-and-freeing-objects), as in Rust
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
@@ -3199,6 +3200,66 @@ int main() {
 1:30 3:30 2:12 4:5 
 8 different, 41 in all, 7 at 5
 123 132 213 231 312 321 
+```
+
+### Sorting in your language's style
+
+A list or an array is put in an order of your own as it's written in the language you know. All of these sort `people`
+oldest first, those of one age by name:
+
+| | |
+|---|---|
+| Rust | `people.sort_by(\|a, b\| b.age.cmp(&a.age).then_with(\|\| a.name.cmp(&b.name)))` |
+| JavaScript | `people.sort((a, b) => b.age - a.age \|\| a.name.localeCompare(b.name))` |
+| Java | `people.sort(Comparator.comparing(p -> p.age).reversed().thenComparing(p -> p.name))` |
+| C# | `people.OrderByDescending(p => p.age).ThenBy(p => p.name).ToList()` |
+| Go | `slices.SortFunc(people, func(a, b Person) int { return cmp.Or(cmp.Compare(b.age, a.age), strings.Compare(a.name, b.name)) })` |
+| Python | `people.sort(key=lambda p: (-p.age, p.name))` |
+| C++ | `std::sort(people.begin(), people.end(), [](auto& a, auto& b) { return a.age != b.age ? a.age > b.age : a.name < b.name; })` |
+
+So do Rust's `sort_unstable_by`, `sort_by_key(|p| Reverse(p.age))`, `match a.x.cmp(&b.x) { Ordering::Equal => ..., o => o }`,
+`dedup`, `dedup_by_key`, `retain`, `truncate`, `drain` and `select_nth_unstable`; JavaScript's `toSorted` and rules with
+`if` and `return`; Java's `Collections.sort`, `Arrays.sort`, `reverseOrder()`; C#'s `v.Sort(...)`, `Array.Sort`,
+`OrderBy`; Go's `sort.Slice`, `sort.SliceStable`, `sort.Ints`, `slices.SortFunc`; and Python's `cmp_to_key`. Equal ones
+keep their order. `Ordering` is Rust's: `Less`, `Equal`, `Greater`, with `reverse`, `then`, `then_with` and `is_lt`.
+
+Whatever the style, a rule on whole numbers becomes one number for each value, as with C++'s `std::sort` above: the
+rule isn't called while sorting.
+
+```c
+struct Person { name: string, age: int }
+
+fn show(people: List<Person>) {
+    print(people.map(|p| p.name + " " + str(p.age)).join(", "));
+}
+
+fn main() {
+    let people = vec![
+        Person { name: "Ann", age: 31 }, Person { name: "Dan", age: 45 },
+        Person { name: "Bob", age: 31 }, Person { name: "Cid", age: 19 },
+    ];
+    people.sort_by(|a, b| b.age.cmp(&a.age).then_with(|| a.name.cmp(&b.name)));
+    show(people);
+    people.sort((a, b) => a.name.localeCompare(b.name));
+    show(people);
+    sort.Slice(people, func(i, j int) bool { return people[i].age < people[j].age });
+    show(people);
+    show(people.OrderByDescending(p => p.name).ToList());
+
+    let mut v = vec![3, 1, 3, 2, 2, 9];
+    v.sort_unstable_by(|a, b| b.cmp(a));
+    v.dedup();
+    v.retain(|&x| x != 9);
+    print(v, " ", 3.cmp(&5) == Ordering::Less);
+}
+```
+
+```bash
+Dan 45, Ann 31, Bob 31, Cid 19
+Ann 31, Bob 31, Cid 19, Dan 45
+Cid 19, Ann 31, Bob 31, Dan 45
+Dan 45, Cid 19, Bob 31, Ann 31
+[3, 2, 1] true
 ```
 
 ### Tuples

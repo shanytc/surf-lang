@@ -345,7 +345,6 @@ fn __sf_put_first<T>(at: *T, stop: *T, by: T, less: fn(T, T) -> bool) -> *T {
     return next;
 }
 
-fn __sf_before<T>(a: T, b: T) -> bool { return a < b; }
 
 // ---------------------------------------------------------------------------------- C++'s, each by how many values it's given
 
@@ -706,3 +705,71 @@ fn std_set_difference_into_5<T>(a: *T, a_to: *T, b: *T, b_to: *T, out: List<T>) 
     }
     while a != a_to { out.push(*a); a += 1; }
 }
+
+// ---------------------------------------------------------------------------------- a list's and an array's own
+
+// By a rule that says whether the first of two values goes before the second; equal ones stay as they were.
+fn list_sort_less<T>(xs: List<T>, less: fn(T, T) -> bool) { __sf_sort_less<T>(xs.items, xs.items + xs.count, less); }
+fn array_sort_less<T>(a: *T, n: int, less: fn(T, T) -> bool) { __sf_sort_less<T>(a, a + n, less); }
+fn list_sorted_less<T>(xs: List<T>, less: fn(T, T) -> bool) -> List<T> {
+    let out = List<T>::from(xs.items, xs.count);
+    __sf_sort_less<T>(out.items, out.items + out.count, less);
+    return out;
+}
+fn array_sorted_less<T>(a: *T, n: int, less: fn(T, T) -> bool) -> List<T> {
+    let out = List<T>::from(a, n);
+    __sf_sort_less<T>(out.items, out.items + n, less);
+    return out;
+}
+
+// The greatest first.
+fn list_sort_down<T>(xs: List<T>) { std_stable_sort_down_2<T>(xs.items, xs.items + xs.count); }
+fn array_sort_down<T>(a: *T, n: int) { std_stable_sort_down_2<T>(a, a + n); }
+fn array_sort_by_key_desc<T, K>(a: *T, n: int, key: fn(T) -> K) {
+    array_reverse<T>(a, n);
+    array_sort_by_key<T, K>(a, n, key);
+    array_reverse<T>(a, n);
+}
+
+// The places from `from` up to `to` alone (Java's `Arrays.sort(a, from, to)`).
+fn list_sort_range<T>(xs: List<T>, from: int, to: int) { array_sort_range<T>(xs.items, xs.count, from, to); }
+fn array_sort_range<T>(a: *T, n: int, from: int, to: int) {
+    let (l, r) = __sf_part(n, from, to);
+    array_sort<T>(a + l, r - l);
+}
+
+// Rust's: repeats next to each other left out, those a test says yes of kept, the first `n` kept, the value that's
+// `k`th in order put there, the values of some places taken out (a list of them).
+fn list_dedup<T>(xs: List<T>) { xs.cut((std_unique_2<T>(xs.items, xs.items + xs.count) - xs.items) as int); }
+fn list_dedup_by_key<T, K>(xs: List<T>, key: fn(T) -> K) {
+    if xs.count == 0 { return; }
+    let n = 1;
+    for i in 1..xs.count { if !(key(xs.items[i]) == key(xs.items[n - 1])) { xs.items[n] = xs.items[i]; n += 1; } }
+    xs.cut(n);
+}
+fn list_retain<T>(xs: List<T>, test: fn(T) -> bool) {
+    let n = 0;
+    if __sf_number(&xs.items[0]) != 0 {
+        for i in 0..xs.count {
+            let v = xs.items[i];
+            xs.items[n] = v;
+            n += test(v) as int;
+        }
+    } else {
+        for i in 0..xs.count { if test(xs.items[i]) { xs.items[n] = xs.items[i]; n += 1; } }
+    }
+    xs.cut(n);
+}
+fn list_truncate<T>(xs: List<T>, n: int) { if n < xs.count { xs.cut(n); } }
+fn list_select_nth_unstable<T>(xs: List<T>, k: int) { array_select_nth_unstable<T>(xs.items, xs.count, k); }
+fn array_select_nth_unstable<T>(a: *T, n: int, k: int) {
+    let (at, end) = __sf_part(n, k, k + 1);
+    __sf_nth<T>(a, end > at ? n : 0, at, |x, y| x < y);
+}
+fn list_drain_range<T>(xs: List<T>, from: int, to: int) -> List<T> {
+    let (l, r) = __sf_part(xs.count, from, to);
+    let out = List<T>::from(xs.items + l, r - l);
+    xs.erase_range(xs.items + l, xs.items + r);
+    return out;
+}
+fn list_drain_from<T>(xs: List<T>, from: int) -> List<T> { return list_drain_range<T>(xs, from, xs.count); }

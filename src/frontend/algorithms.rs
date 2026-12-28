@@ -4,7 +4,7 @@
 use super::token::Token;
 use crate::diagnostics::Span;
 
-type Tok = (Token, Span);
+pub(super) type Tok = (Token, Span);
 
 /// What a program imports from Python's modules that are Surf's own.
 #[derive(Default)]
@@ -17,7 +17,7 @@ pub struct Imports {
 
 impl Imports {
     /// The module and its function that the call at `i` is of (`bisect.insort(` or `insort(`), and where its `(` is.
-    fn called<'t>(&'t self, tokens: &'t [Tok], i: usize) -> Option<(&'t str, &'t str, usize)> {
+    pub(super) fn called<'t>(&'t self, tokens: &'t [Tok], i: usize) -> Option<(&'t str, &'t str, usize)> {
         if i > 0 && matches!(tokens[i - 1].0, Token::Dot | Token::ColonColon) {
             return None;
         }
@@ -34,35 +34,38 @@ impl Imports {
     }
 }
 
-fn word(tokens: &[Tok], i: usize) -> Option<&str> {
+pub(super) fn word(tokens: &[Tok], i: usize) -> Option<&str> {
     match tokens.get(i) {
         Some((Token::Identifier(w), _)) => Some(w),
         _ => None,
     }
 }
 
-fn is(tokens: &[Tok], i: usize, token: &Token) -> bool {
+pub(super) fn is(tokens: &[Tok], i: usize, token: &Token) -> bool {
     tokens.get(i).is_some_and(|(t, _)| t == token)
 }
 
 /// Whether the name after `token` is a function being declared.
-fn declares(token: &Token) -> bool {
+pub(super) fn declares(token: &Token) -> bool {
     matches!(token, Token::Identifier(k) if matches!(k.as_str(), "fn" | "def" | "func" | "function"))
 }
 
 /// The values of the call whose `(` is at `open`, and where its `)` is.
-fn values(tokens: &[Tok], open: usize) -> Option<(Vec<Vec<Tok>>, usize)> {
+pub(super) fn values(tokens: &[Tok], open: usize) -> Option<(Vec<Vec<Tok>>, usize)> {
     let mut depth = 0i32;
     let mut parts: Vec<Vec<Tok>> = vec![Vec::new()];
-    // (between the bars of `|a, b| ...`)
+    // (between the bars of `|a, b| ...`, and before the colon of Python's `lambda a, b: ...`)
     let mut bars = false;
+    let mut python = false;
     for (k, tok) in tokens.iter().enumerate().skip(open) {
         match tok.0 {
             Token::Pipe if depth == 1 => {
                 let first = parts.last().is_some_and(|p| p.iter().all(|(t, _)| matches!(t, Token::Identifier(w) if w == "move")));
                 bars = first && !bars;
             }
-            Token::Comma if bars && depth == 1 => {}
+            Token::Identifier(ref w) if w == "lambda" && depth == 1 => python = true,
+            Token::Colon if depth == 1 => python = false,
+            Token::Comma if (bars || python) && depth == 1 => {}
             Token::LParen | Token::LBracket | Token::LBrace => {
                 depth += 1;
                 if depth == 1 {
@@ -90,7 +93,7 @@ fn values(tokens: &[Tok], open: usize) -> Option<(Vec<Vec<Tok>>, usize)> {
 }
 
 /// `(receiver).name(rest)`, in place of the tokens from `from` to `to`.
-fn method(tokens: &[Tok], from: usize, to: usize, name: &str, receiver: &[Tok], rest: &[Vec<Tok>]) -> Vec<Tok> {
+pub(super) fn method(tokens: &[Tok], from: usize, to: usize, name: &str, receiver: &[Tok], rest: &[Vec<Tok>]) -> Vec<Tok> {
     let (at, end) = (tokens[from].1, tokens[to].1);
     let mut out = Vec::new();
     // (a name alone goes without the `( )`)
@@ -107,7 +110,7 @@ fn method(tokens: &[Tok], from: usize, to: usize, name: &str, receiver: &[Tok], 
 }
 
 /// `name(given)`.
-fn call(name: &str, given: &[Vec<Tok>], at: Span, end: Span) -> Vec<Tok> {
+pub(super) fn call(name: &str, given: &[Vec<Tok>], at: Span, end: Span) -> Vec<Tok> {
     let mut out = vec![(Token::Identifier(name.to_string()), at), (Token::LParen, at)];
     for (n, part) in given.iter().enumerate() {
         if n > 0 {
@@ -882,7 +885,7 @@ pub fn ranges(tokens: &mut Vec<Tok>) -> bool {
 }
 
 /// `text` as tokens, all at `at`.
-fn words(text: &str, at: Span) -> Vec<Tok> {
+pub(super) fn words(text: &str, at: Span) -> Vec<Tok> {
     super::preprocess::words(text, at)
 }
 

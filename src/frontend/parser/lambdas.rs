@@ -116,6 +116,10 @@ impl Parser {
             let open = self.cur_span;
             self.advance(); // `|`
             while self.cur_token != Token::Pipe {
+                // (`|&x|`, `|&&x|`: what's referred to, the value itself)
+                while matches!(self.cur_token, Token::Ampersand | Token::AndAnd) {
+                    self.advance();
+                }
                 params.push(self.lambda_param(false)?);
                 if self.cur_token != Token::Comma {
                     break;

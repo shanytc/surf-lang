@@ -1,0 +1,4 @@
+// What compares two values, any language's way (see `orders.rs`): Java's `Integer.compare(a, b)` and `a.compareTo(b)`, C#'s
+// `a.CompareTo(b)`, Go's `cmp.Compare(a, b)`, and Rust's `a.cmp(&b)` in a program that names no `Ordering`: -1 if `a` goes
+// first, 1 if `b` does, 0 if neither. Added to a program that has one of those.
+fn __sf_compare<T>(a: T, b: T) -> int { return a < b ? -1 : b < a ? 1 : 0; }

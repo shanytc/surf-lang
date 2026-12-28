@@ -1,0 +1,24 @@
+// Rust's `Ordering`, what `a.cmp(&b)` gives. Added to a program that names it (and has none of its own).
+enum Ordering { Less = -1, Equal = 0, Greater = 1 }
+
+impl Ordering {
+    fn reverse(self) -> Ordering { return self == Ordering::Less ? Ordering::Greater : self == Ordering::Greater ? Ordering::Less : self; }
+    fn then(self, other: Ordering) -> Ordering { return self == Ordering::Equal ? other : self; }
+    fn then_with(self, other: fn() -> Ordering) -> Ordering { return self == Ordering::Equal ? other() : self; }
+    fn is_lt(self) -> bool { return self == Ordering::Less; }
+    fn is_gt(self) -> bool { return self == Ordering::Greater; }
+    fn is_eq(self) -> bool { return self == Ordering::Equal; }
+    fn is_ne(self) -> bool { return self != Ordering::Equal; }
+    fn is_le(self) -> bool { return self != Ordering::Greater; }
+    fn is_ge(self) -> bool { return self != Ordering::Less; }
+}
+
+fn __sf_order<T>(a: T, b: T) -> Ordering { return a < b ? Ordering::Less : b < a ? Ordering::Greater : Ordering::Equal; }
+
+// `partial_cmp`: nothing where the two can't be compared (a float that's no number).
+fn __sf_order_known<T>(a: T, b: T) -> Option<Ordering> {
+    if a < b { return Ordering::Less; }
+    if b < a { return Ordering::Greater; }
+    if a == b { return Ordering::Equal; }
+    return null;
+}

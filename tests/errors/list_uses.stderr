@@ -60,9 +60,9 @@ error: mismatched types
  22 |     let kept = xs.filter(|x| x + 1);
     |                          ^^^^^^^^^ expected `fn(int) -> bool`, found `fn(int) -> int`
     |
-   ::: lists.sf:580:38
+   ::: lists.sf:588:38
     |
-580 | fn list_filter<T>(xs: List<T>, keep: fn(T) -> bool) -> List<T> {
+588 | fn list_filter<T>(xs: List<T>, keep: fn(T) -> bool) -> List<T> {
     |                                      ------------- the method's parameter is `fn(int) -> bool`
 
 error: mismatched types

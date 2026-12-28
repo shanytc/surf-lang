@@ -1751,6 +1751,13 @@ impl Parser {
         (gives != Ty::Unknown).then_some(gives)
     }
 
+    /// Whether `value` is a lambda with a parameter whose type isn't written.
+    fn takes_guessed(nodes: &[IRNode], value: &Expr) -> bool {
+        let Expr::Call { name, args } = value else { return false };
+        let Some(Expr::Literal(Literal::String(function))) = args.first().filter(|_| name == structs::CLOSURE) else { return false };
+        nodes.iter().any(|n| matches!(n, IRNode::Function { name, params, .. } if name == function && params.iter().skip(1).any(|(_, ty)| matches!(ty, Type::Infer | Type::Auto))))
+    }
+
     fn generic_calls(&self, nodes: &[IRNode]) -> Vec<(String, usize, String, Vec<String>)> {
         let Some(generics) = self.lexer.generics.as_ref() else { return Vec::new() };
         let types = super::types::Types::infer_with(nodes, HashMap::default(), &self.defs);
@@ -1794,6 +1801,15 @@ impl Parser {
                         Some((element, _)) if of_lists && element != super::types::Ty::Unknown => Some(format!("List<{}>", super::types::generic_arg(&element))),
                         _ => (ty != super::types::Ty::Unknown).then(|| ty.name()),
                     };
+                }
+            }
+            // (what a lambda takes is a guess where it isn't written, `[](auto& a, auto& b) { ... }`: not one to go by
+            // while the type of another value, `v.begin()`, isn't known yet)
+            if args.iter().any(Option::is_none) {
+                for (arg, value) in args.iter_mut().zip(&values) {
+                    if arg.is_some() && value.as_ref().is_some_and(|v| Self::takes_guessed(nodes, v)) {
+                        *arg = None;
+                    }
                 }
             }
             // (a lambda after the first value whose parameter's type isn't written, `key=lambda p:
@@ -1943,6 +1959,12 @@ impl Parser {
                 _ if of_array => format!("array_{method}"),
                 _ if library.is_some() => format!("{}{method}", library.unwrap_or_default()),
                 _ => String::new(),
+            };
+            // (settled as an array's before it turned out to be a list, by something else done to it: `v.push(x)` or `v =
+            // v.filter(f)` after `let v = [1, 2];`)
+            let listed = match method.strip_prefix("array_").and_then(|m| m.split_once('<')) {
+                Some((name, _)) if of_list => format!("list_{name}"),
+                _ => listed,
             };
             let target = if !listed.is_empty() && (generics.is_function(&listed) || self.functions.contains_key(&listed)) { listed } else { method.clone() };
             if target == *method {

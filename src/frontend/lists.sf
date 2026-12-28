@@ -430,6 +430,14 @@ fn list_sort_part<T>(xs: List<T>, from: int, to: int, spare: *T) {
     memcpy(&xs.items[from], &spare[from], (to - from) * sizeof(T));
 }
 
+// What an array has by these names (see `arrays.sf`, added with them).
+fn list_swap<T>(xs: List<T>, i: int, j: int) { array_swap<T>(xs.items, xs.count, i, j); }
+fn list_fill<T>(xs: List<T>, x: T) { array_fill<T>(xs.items, xs.count, x); }
+fn list_rotate_left<T>(xs: List<T>, k: int) { array_rotate_left<T>(xs.items, xs.count, k); }
+fn list_rotate_right<T>(xs: List<T>, k: int) { array_rotate_right<T>(xs.items, xs.count, k); }
+fn list_first<T>(xs: List<T>) -> Option<T> { return array_first<T>(xs.items, xs.count); }
+fn list_last<T>(xs: List<T>) -> Option<T> { return array_last<T>(xs.items, xs.count); }
+
 // `xs.sort_by_key(|x| ...)` (Rust): smallest key first (see `arrays.sf`, added with it).
 fn list_sort_by_key<T, K>(xs: List<T>, key: fn(T) -> K) {
     array_sort_by_key<T, K>(xs.items, xs.count, key);

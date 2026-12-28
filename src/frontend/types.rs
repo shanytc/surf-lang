@@ -1253,7 +1253,7 @@ impl Types {
     /// list's struct (`List<int>`), which the program may not have a copy of yet.
     pub fn grows(&self, receiver: &Ty, method: &str, args: &[Expr]) -> Option<String> {
         // (and what goes through one in parallel, rayon's: a `vec![...]` is a list there)
-        const GROWING: [&str; 22] = ["heapify", "heappush", "heappop", "heapreplace", "heappushpop", "insort", "insort_left", "push", "append", "add", "push_back", "insert", "pop", "pop_at", "remove", "clear", "extend", "reserve", "sort", "par_iter", "par_iter_mut", "into_par_iter"];
+        const GROWING: [&str; 33] = ["sort_less", "sort_down", "sort_range", "sort_by_key_desc", "dedup", "dedup_by_key", "retain", "truncate", "drain", "drain_range", "drain_from", "heapify", "heappush", "heappop", "heapreplace", "heappushpop", "insort", "insort_left", "push", "append", "add", "push_back", "insert", "pop", "pop_at", "remove", "clear", "extend", "reserve", "sort", "par_iter", "par_iter_mut", "into_par_iter"];
         let Ty::Array(element, n) = receiver else { return None };
         // (a list's function standing for the method: `v.list_par_iter<int>()`)
         let method = method.split('<').next().unwrap_or(method);

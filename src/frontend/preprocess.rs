@@ -47,6 +47,9 @@ const DEQUE: &str = include_str!("deque.sf");
 pub(super) const RANGES: &str = include_str!("ranges.sf");
 /// what C++'s vectors have that lists haven't by that name (see `algorithms::vectors`)
 const VECTORS: &str = include_str!("vectors.sf");
+/// what compares two values, and Rust's `Ordering` (see `orders.rs`)
+const ORDERS: &str = include_str!("orders.sf");
+const ORDERING: &str = include_str!("ordering.sf");
 /// Rust's `Result`, written in Surf (added to a program that uses it).
 const RESULT: &str = include_str!("result.sf");
 
@@ -74,7 +77,7 @@ const ARGS: &str = include_str!("args.sf");
 const CLONGS: &str = include_str!("clongs.sf");
 
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
-const BUILT_IN_MODULES: [&str; 14] = ["bisect", "heapq", "sys", "threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions", "itertools", "collections", "numpy"];
+const BUILT_IN_MODULES: [&str; 15] = ["functools", "bisect", "heapq", "sys", "threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions", "itertools", "collections", "numpy"];
 
 /// Whether module `name` is Surf's own: one of `BUILT_IN_MODULES`, or Java's `java.util` (its
 /// lists and maps: `java.util.HashMap`, `java.util.*`).
@@ -84,7 +87,7 @@ fn built_in_module(name: &str) -> bool {
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 19] = ["result.sf", "search.sf", "heap.sf", "deque.sf", "ranges.sf", "vectors.sf", "args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+pub const LIBRARIES: [&str; 21] = ["orders.sf", "ordering.sf", "result.sf", "search.sf", "heap.sf", "deque.sf", "ranges.sf", "vectors.sf", "args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
 
 /// Tuples as other languages write them, made Surf's `TupleN<...>` (see `tuples.sf`): Python's
 /// `tuple[int, str]` and `Tuple[int, str]`, C++'s `std::pair<A, B>` and `std::tuple<...>`;
@@ -3248,6 +3251,13 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         super::algorithms::new_of_type(&mut p.out);
     }
     // a program that searches by halves, any language's way, gets the file those are written in
+    let orders = if found.has(&p.out, ORDERED) { super::orders::orders(&mut p.out, &p.imports) } else { Default::default() };
+    if orders.compares {
+        p.file("orders.sf", ORDERS, &dir, None);
+    }
+    if orders.ordering {
+        p.file("ordering.sf", ORDERING, &dir, None);
+    }
     let (searches, gives) = if found.has(&p.out, SEARCHES) { super::algorithms::searches(&mut p.out, &p.imports) } else { (false, false) };
     if gives || found.has(&p.out, RESULTS) && super::algorithms::uses_result(&p.out) {
         p.file("result.sf", RESULT, &dir, None);
@@ -3256,7 +3266,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         super::algorithms::std_written(&mut p.out);
     }
     // (C++'s functions that go from one place to another)
-    let ranges = found.has(&p.out, STD) && super::algorithms::ranges(&mut p.out);
+    let ranges = found.has(&p.out, STD) && super::algorithms::ranges(&mut p.out) || orders.ranges;
     if searches || ranges {
         p.file("search.sf", SEARCH, &dir, None);
     }
@@ -3431,6 +3441,8 @@ const HEAPS: u32 = 1 << 20;
 /// queues and stacks, see `algorithms.rs`
 const QUEUES: u32 = 1 << 21;
 const NEWS: u32 = 1 << 22;
+/// sorts by an order of the program's own, and what compares two values
+const ORDERED: u32 = 1 << 23;
 
 /// Which of the other languages' spellings a program's tokens may have, found in one look through
 /// them: each pass that writes some of them Surf's way is run only if there's a word (or a number,
@@ -3520,17 +3532,22 @@ fn kinds_of(w: &str) -> u32 {
         "mpsc" => CHANNELS | THREADING,
         "__sf_omp" | "par_iter" | "into_par_iter" | "par_iter_mut" | "ThreadPoolExecutor" | "ProcessPoolExecutor" | "multiprocessing" => PARALLEL,
         "std" => STD | PARALLEL | THREADING,
-        "go" | "threading" | "thread" | "WaitGroup" | "PTHREAD_MUTEX_INITIALIZER" | "Lock" | "LockGuard" | "RLock" | "Mutex" | "RWMutex" | "Arc" | "Rc" | "Ordering" | "sync" | "channel_sender" | "unwrap" | "expect" | "_Atomic" => THREADING,
+        "go" | "threading" | "thread" | "WaitGroup" | "PTHREAD_MUTEX_INITIALIZER" | "Lock" | "LockGuard" | "RLock" | "Mutex" | "RWMutex" | "Arc" | "Rc" | "sync" | "channel_sender" | "unwrap" | "expect" | "_Atomic" => THREADING,
         "complex" => COMPLEXES,
         "Decimal" | "decimal" | "MidpointRounding" => DECIMALS,
         "Fraction" | "Ratio" | "BigRational" | "Rational64" | "Rational32" => FRACTIONS,
         "big" => FRACTIONS | BIGNUMS,
         "BigInt" | "bigint" | "BigInteger" | "BigUint" | "Numerics" | "to_bigint" | "to_biguint" => BIGNUMS,
         "Integer" | "Long" | "Double" | "Math" => JAVA,
-        "maps" | "slices" => GO_PACKAGES,
-        "sort" | "move_to_end" | "popitem" | "sorted" | "min" | "max" => KEYWORDS,
+        "maps" => GO_PACKAGES,
+        "slices" => GO_PACKAGES | ORDERED,
+        "sort" | "sorted" => KEYWORDS | ORDERED,
+        "move_to_end" | "popitem" | "min" | "max" => KEYWORDS,
+        "sort_less" | "sorted_less" | "sort_down" | "sort_range" | "sort_by" | "sort_unstable" | "sort_unstable_by" | "sort_by_key" | "sort_unstable_by_key" | "sort_by_cached_key" | "toSorted" | "Sort" | "OrderBy" | "OrderByDescending" | "cmp" | "partial_cmp"
+        | "total_cmp" | "compareTo" | "CompareTo" | "compare" | "Compare" | "Collections" | "Arrays" | "Array" | "dedup" | "dedup_by_key" | "retain" | "truncate" | "select_nth_unstable" | "drain" => ORDERED,
         "map" | "unordered_map" | "collections" | "Counter" | "most_common" | "dict" | "Dict" | "Map" | "defaultdict" | "OrderedDict" | "HashMap" | "BTreeMap" | "TreeMap" | "LinkedHashMap" | "Dictionary" | "SortedDictionary" | "forEach" => MAPPING,
         "set" | "Set" | "frozenset" | "itertools" | "HashSet" | "BTreeSet" | "TreeSet" | "LinkedHashSet" | "SortedSet" => SETTING,
+        "Ordering" => THREADING | ORDERED,
         "tuple" => TUPLED,
         "Matrix" | "Vector" => MATRICES,
         "List" => LISTING,

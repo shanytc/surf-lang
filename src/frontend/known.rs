@@ -143,14 +143,29 @@ pub fn copies(mut nodes: Vec<IRNode>, functions: &mut super::lower::Functions, d
             functions.insert(name.clone(), (params.clone(), return_type.clone()));
         }
     }
-    for (from, node) in new {
+    // (what's said of the variables of what was there: a copy's name begins with that of what it's a copy of, so what's
+    // said of the copies is added after the last of them, or each would double it)
+    let mut made: HashMap<&str, Vec<String>> = HashMap::default();
+    for (from, node) in &new {
+        if let IRNode::Function { name, .. } = node {
+            made.entry(from).or_default().push(format!("{name}_"));
+        }
+    }
+    let made: Vec<(String, Vec<String>)> = made.into_iter().map(|(from, all)| (format!("{from}_"), all)).collect();
+    for set in [&mut defs.borrowed, &mut defs.lent] {
+        let mut more = Vec::new();
+        for v in set.iter() {
+            for (old, all) in &made {
+                if let Some(rest) = v.strip_prefix(old.as_str()) {
+                    more.extend(all.iter().map(|now| format!("{now}{rest}")));
+                }
+            }
+        }
+        set.extend(more);
+    }
+    for (_, node) in new {
         let IRNode::Function { name, params, return_type, .. } = &node else { continue };
         functions.insert(name.clone(), (params.clone(), return_type.clone()));
-        let (old, now) = (format!("{from}_"), format!("{name}_"));
-        for set in [&mut defs.borrowed, &mut defs.lent] {
-            let more: Vec<String> = set.iter().filter_map(|v| v.strip_prefix(&old).map(|rest| format!("{now}{rest}"))).collect();
-            set.extend(more);
-        }
         nodes.push(node);
     }
     for node in keys.into_values().flatten().flatten() {
@@ -207,7 +222,8 @@ fn gives(body: &[IRNode], takers: &HashMap<&str, Taker>) -> bool {
             }
         },
         &mut |e| {
-            if let Expr::Call { name, args } = e {
+            // (`xs.map(f)`: the list's function, given the list first)
+            if let Expr::Call { name, args } | Expr::Method { method: name, args, .. } = e {
                 call(name, args);
             }
         },
@@ -231,7 +247,7 @@ fn calls(body: &[IRNode], found: &mut HashSet<String>) {
                     found.insert(function.clone());
                 }
             }
-            Expr::Call { name, .. } => {
+            Expr::Call { name, .. } | Expr::Method { method: name, .. } => {
                 found.insert(name.clone());
             }
             _ => {}
@@ -260,11 +276,16 @@ fn taker<'a>(name: &str, params: &'a [(String, Type)], returns: &'a Type, body: 
                 t.called[i] = true;
                 args.iter().for_each(|a| expr(a, t, size));
             }
-            Expr::Call { name, args } => given(name, args, t, size),
+            Expr::Call { name, args } => given(name, args, 0, t, size),
+            Expr::Method { receiver, method, args } if which(t, receiver).is_none() => {
+                expr(receiver, t, size);
+                given(method, args, 1, t, size);
+            }
             _ => children(e).into_iter().for_each(|c| expr(c, t, size)),
         }
     }
-    fn given(name: &str, args: &[Expr], t: &mut Taker, size: &mut usize) {
+    // (`before`: how many the function gets before those, a method what it's of)
+    fn given(name: &str, args: &[Expr], before: usize, t: &mut Taker, size: &mut usize) {
         // (what's asked of the function there, which isn't a use of its value)
         let asked = usize::from(name.starts_with(KEYED) || name.starts_with(KEY_OF));
         if let Some(Expr::Variable(v)) = args.first().filter(|_| name.starts_with(KEY_OF)).map(bare)
@@ -276,7 +297,7 @@ fn taker<'a>(name: &str, params: &'a [(String, Type)], returns: &'a Type, body: 
             match bare(a) {
                 Expr::Variable(v) if t.vars.iter().any(|p| p.as_ref() == Some(v)) => {
                     let i = t.vars.iter().position(|p| p.as_ref() == Some(v)).expect("one of them");
-                    t.given.push((i, name.to_string(), j));
+                    t.given.push((i, name.to_string(), j + before));
                 }
                 _ => expr(a, t, size),
             }
@@ -314,7 +335,7 @@ fn taker<'a>(name: &str, params: &'a [(String, Type)], returns: &'a Type, body: 
                     block(then_branch, t, size);
                     block(else_branch.as_deref().unwrap_or_default(), t, size);
                 }
-                IRNode::Call { name, args } => given(name, args, t, size),
+                IRNode::Call { name, args } => given(name, args, 0, t, size),
                 IRNode::Store { dst, value } => {
                     expr(dst, t, size);
                     expr(value, t, size);
@@ -407,7 +428,7 @@ impl Made<'_, '_> {
     fn statements(&mut self, body: &mut [IRNode], here: &HashMap<String, Named>) {
         for node in body {
             match node {
-                IRNode::Call { name, args } => self.call(name, args, here),
+                IRNode::Call { name, args } => self.call(name, args, 0, here),
                 IRNode::If { then_branch, else_branch, .. } => {
                     self.statements(then_branch, here);
                     self.statements(else_branch.as_deref_mut().unwrap_or_default(), here);
@@ -435,7 +456,7 @@ impl Made<'_, '_> {
                     None => Expr::Cast { expr: Part::new(Expr::Literal(Literal::Int(0))), ty: Type::U64 },
                 };
             }
-            Expr::Call { name, args } => self.call(name, args, here),
+            Expr::Call { name, args } => self.call(name, args, 0, here),
             Expr::Method { receiver, method, args } if method == structs::CALL_VALUE => {
                 let Expr::Variable(v) = bare(receiver) else { return };
                 let Some(what) = here.get(v).filter(|what| !what.sees) else { return };
@@ -446,26 +467,25 @@ impl Made<'_, '_> {
                 }
                 *e = Expr::Call { name: what.function.clone(), args };
             }
+            Expr::Method { method, args, .. } => self.call(method, args, 1, here),
             _ => {}
         }
     }
 
-    /// The call `name(args)` made one of a copy of that function, if it gives one that's named.
-    fn call(&mut self, name: &mut String, args: &mut Vec<Expr>, here: &HashMap<String, Named>) {
-        let Some(t) = self.takers.get(name.as_str()).filter(|t| t.copied && args.len() == t.params.len()) else { return };
-        let given: Vec<Option<Named>> = args
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                if !t.called[i] {
-                    return None;
-                }
-                match bare(a) {
-                    Expr::Variable(v) => here.get(v).cloned(),
-                    a => named(a),
-                }
-            })
-            .collect();
+    /// The call `name(args)` made one of a copy of that function, if it gives one that's named. (`before`: how many it
+    /// gets before `args`, a method what it's of.)
+    fn call(&mut self, name: &mut String, args: &mut Vec<Expr>, before: usize, here: &HashMap<String, Named>) {
+        let Some(t) = self.takers.get(name.as_str()).filter(|t| t.copied && args.len() + before == t.params.len()) else { return };
+        let mut given: Vec<Option<Named>> = vec![None; before];
+        given.extend(args.iter().zip(&t.called[before..]).map(|(a, called)| {
+            if !called {
+                return None;
+            }
+            match bare(a) {
+                Expr::Variable(v) => here.get(v).cloned(),
+                a => named(a),
+            }
+        }));
         if given.iter().all(Option::is_none) {
             return;
         }
@@ -483,7 +503,7 @@ impl Made<'_, '_> {
                 copy
             }
         };
-        let mut i = 0;
+        let mut i = before;
         args.retain(|_| {
             i += 1;
             given[i - 1].as_ref().is_none_or(|what| what.sees || t.kept[i - 1])

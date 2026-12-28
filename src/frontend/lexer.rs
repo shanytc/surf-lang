@@ -215,8 +215,16 @@ impl<'a> Lexer<'a> {
             '~' => Token::Tilde,
             '?' => Token::Question,
             '@' => Token::AtSign,
-            '=' => self.either('=', Token::EqualEqual, Token::Assign),
-            '!' => self.either('=', Token::BangEqual, Token::Bang),
+            // (and JavaScript's `===` and `!==`: values of one type are compared, always)
+            '=' | '!' if self.peek() == '=' => {
+                self.next_char();
+                if self.peek() == '=' {
+                    self.next_char();
+                }
+                if c == '=' { Token::EqualEqual } else { Token::BangEqual }
+            }
+            '=' => Token::Assign,
+            '!' => Token::Bang,
             '.' if self.peek() == '.' => {
                 self.next_char();
                 self.either('=', Token::DotDotEq, Token::DotDot)

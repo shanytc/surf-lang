@@ -1,0 +1,147 @@
+// Sorts by an order of the program's own, in JavaScript's, Java's, C#'s, Go's, Python's and C's styles.
+#include <string.h>
+from functools import cmp_to_key
+
+struct P { name: string, age: int, id: int }
+
+fn people(n: int) -> List<P> {
+    let v: List<P> = [];
+    for i in 0..n { v.push(P { name: "n" + str(i * 7919 % 97), age: i * 31 % 23 - 11, id: i }); }
+    return v;
+}
+
+// the order they're in, as a number and the first few
+fn show(what: string, v: List<P>) {
+    let sum = 0;
+    for p in v { sum = (sum * 31 + p.id) % 1000003; }
+    print(what, ": ", sum, " ", v[0].id, " ", v[1].id, " ", v[2].id, " ", v[v.len() - 1].id);
+}
+
+fn by_age(a: P, b: P) -> int { return a.age - b.age; }
+
+fn javascript(n: int) {
+    let v = people(n);
+    v.sort((a, b) => a.age - b.age);
+    show("age", v);
+    v = people(n);
+    v.sort((a, b) => b.age - a.age || a.name.localeCompare(b.name));
+    show("age down, name", v);
+    v = people(n);
+    v.sort((a, b) => { if (a.age !== b.age) return b.age - a.age; return a.name < b.name ? -1 : a.name > b.name ? 1 : 0; });
+    show("age down, name", v);
+    v = people(n);
+    v.sort((a, b) => { const o = a.name.localeCompare(b.name); if (o) return o; return b.id - a.id; });
+    show("name, id down", v);
+    v = people(n);
+    v.sort((a, b) => a.age * 2 + a.id % 3 - (b.age * 2 + b.id % 3));
+    show("both", v);
+    v = people(n);
+    v.sort((a, b) => { const x = a.age * 2; const y = b.age * 2; if (x > y) { return 1; } else if (x < y) { return -1; } return a.id % 5 - b.id % 5; });
+    show("age, id % 5", v);
+    const w = people(n).toSorted((a, b) => (a.age > b.age) - (a.age < b.age));
+    show("age", w);
+    v = people(n);
+    v.sort(by_age);
+    show("age", v);
+    const xs = [3, 10, -2, 7];
+    print(xs.toSorted((a, b) => b - a), " ", xs.toSorted(), " ", xs);
+    let fs = [3.5, 10.25, -2.0];
+    fs.sort((a, b) => b - a);
+    print(fs);
+}
+
+fn java(n: int) {
+    let v = people(n);
+    v.sort(Comparator.comparing(p -> p.age));
+    show("age", v);
+    v = people(n);
+    Collections.sort(v, Comparator.comparingInt((P p) -> p.age).reversed().thenComparing(p -> p.name));
+    show("age down, name", v);
+    v = people(n);
+    v.sort(Comparator.comparing(p -> p.name, Comparator.reverseOrder()).thenComparing(Comparator.comparing(p -> p.id)));
+    show("name down, id", v);
+    v = people(n);
+    v.sort((a, b) -> a.age != b.age ? Integer.compare(a.age, b.age) : b.name.compareTo(a.name));
+    show("age, name down", v);
+    ArrayList<Integer> xs = new ArrayList<>();
+    for i in 0..5 { xs.add(i * 3 % 5); }
+    Collections.sort(xs, Collections.reverseOrder());
+    print(xs);
+    xs.sort(null);
+    print(xs);
+    Collections.reverse(xs);
+    Collections.swap(xs, 0, 4);
+    print(xs);
+    int[] a = {3, 1, 2, 9, 0};
+    Arrays.sort(a, 1, 4);
+    print(a);
+    Arrays.sort(a);
+    print(a, " ", Integer.compare(3, 4), " ", Double.compare(2.5, 1.0), " ", "b".compareTo("a") > 0);
+}
+
+fn csharp(n: int) {
+    let v = people(n);
+    v.Sort((a, b) => b.age.CompareTo(a.age));
+    show("age down", v);
+    show("age down, name", people(n).OrderByDescending(p => p.age).ThenBy(p => p.name).ToList());
+    show("name, age down", people(n).OrderBy(p => p.name).ThenByDescending(p => p.age).ToList());
+    v = people(n);
+    v.Sort(Comparer<P>.Create((a, b) => a.id % 7 - b.id % 7));
+    show("id % 7", v);
+    int[] a = {3, 1, 2};
+    Array.Sort(a, (x, y) => y - x);
+    print(a);
+    Array.Reverse(a);
+    print(a);
+}
+
+fn golang(n: int) {
+    let v = people(n);
+    sort.SliceStable(v, func(i, j int) bool { return v[i].name > v[j].name });
+    show("name down", v);
+    v = people(n);
+    slices.SortStableFunc(v, func(a, b P) int {
+        if c := cmp.Compare(a.age, b.age); c != 0 {
+            return c
+        }
+        return strings.Compare(a.name, b.name)
+    });
+    show("age, name", v);
+    v = people(n);
+    slices.SortFunc(v, func(a, b P) int { return cmp.Or(-cmp.Compare(a.age, b.age), strings.Compare(a.name, b.name), cmp.Compare(a.id, b.id)) });
+    show("age down, name", v);
+    xs := []int{3, 1, 2};
+    sort.Ints(xs);
+    print(xs);
+    sort.Sort(sort.Reverse(sort.IntSlice(xs)));
+    print(xs);
+}
+
+def python(n):
+    v: list[P] = people(n)
+    v.sort(key=cmp_to_key(lambda a, b: a.age - b.age))
+    show("age", v)
+    w: list[P] = sorted(people(n), key=cmp_to_key(lambda a, b: a.age - b.age), reverse=True)
+    show("age down", w)
+
+fn c(n: int) {
+    let v = people(n);
+    v.sort((a, b) => strcmp(a.name, b.name));
+    show("name", v);
+    let calls = 0;
+    v = people(12);
+    v.sort((a, b) => { calls += 1; return a.age - b.age; });
+    print(calls > 10, " ", v[0].id);
+}
+
+fn main() -> int {
+    for n in [10, 1000] {
+        javascript(n);
+        java(n);
+        csharp(n);
+        golang(n);
+        python(n);
+        c(n);
+    }
+    return 0;
+}
