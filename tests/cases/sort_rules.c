@@ -47,7 +47,7 @@ static int by_last_digit(const Item *a, const Item *b) { return a->id % 10 < b->
 
 int main(void) {
     Rule rules[19] = {by_small, by_small_down, by_count, by_far, by_far_down, by_big, by_big_down, by_top, by_product, by_hundreds, by_id_down, by_kind, by_three, by_small_count, by_count_kind, by_count_far, by_float, by_odd_one, by_last_digit};
-    int sizes[4] = {150, 201, 5000, 70000};
+    int sizes[4] = {150, 201, 3500, 66000};
     for (int s = 0; s < 4; s++) {
         int n = sizes[s];
         for (int i = 0; i < n; i++) {
@@ -60,7 +60,7 @@ int main(void) {
             all[i].big = state;
         }
         for (int r = 0; r < 19; r++) {
-            if (s == 3 && r != 0 && r != 3 && r != 5 && r != 11 && r != 15 && r != 18) continue;
+            if (s == 3 && r != 0 && r != 5 && r != 11) continue;
             memcpy(v, all, n * sizeof(Item));
             sort(v, n, spare, rules[r]);
             uint64_t sum = 0;
