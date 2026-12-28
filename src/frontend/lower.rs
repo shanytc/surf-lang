@@ -4325,6 +4325,12 @@ impl Lowering<'_> {
         // values (see `lists.sf`)
         if let Some((element, n)) = self.list_of_array(e) {
             let list = self.list_wanted.take().unwrap_or_else(|| format!("List<{}>", super::types::generic_arg(&element)));
+            // (an empty one: `let xs: List<int> = [];`)
+            if n == 0
+                && let Some(new) = self.defs.method(&list, "new").map(|m| m.function.clone())
+            {
+                return call(&new, Vec::new());
+            }
             let from = self.defs.method(&list, "from").map(|m| m.function.clone()).unwrap_or_else(|| panic!("no `{list}` for a list of an array's values"));
             let values = self.expr(e);
             return call(&from, vec![cast(values, bytes()), int(n as i64)]);

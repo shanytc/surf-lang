@@ -163,7 +163,8 @@ fn unseen(f: &Func, reaching: &HashSet<B>, names: &HashSet<V>) -> bool {
             // (a copy of it is one of `names`)
             Ins::Mov { dst, src: Op::R(v) } => !names.contains(v) || names.contains(dst),
             Ins::Call { symbol, args, ret, .. } => {
-                let safe = hardly_ever(symbol) || f.keep_not.contains(symbol) && ret.is_none_or(|r| !f.wide[r]);
+                // (one holding it fewer keeps it nowhere either)
+                let safe = hardly_ever(symbol) || symbol.ends_with("__sf_str_release") || f.keep_not.contains(symbol) && ret.is_none_or(|r| !f.wide[r]);
                 args.iter().enumerate().all(|(i, (arg, _))| !matches!(arg, Op::R(v) if names.contains(v)) || safe && i == 0)
             }
             ins => !ins.uses().iter().any(|v| names.contains(v)),
@@ -180,6 +181,31 @@ pub(super) fn own_fields(f: &mut Func) {
     if f.makers.is_empty() || f.heads.is_empty() {
         return;
     }
+    let (cells, named) = made_here(f);
+    // (the loops around others first: what's in registers through one is so in those inside it)
+    for head in f.heads.clone() {
+        let head = entered(f, head);
+        let mut held: HashSet<V> = HashSet::default();
+        // (one place at a time, as the blocks change)
+        while let Some(cell) = one_held(f, head, &cells, &named, &held) {
+            held.insert(cell);
+        }
+    }
+}
+
+/// The registers with the address of a place this function made and nothing else can have, all through it: each with
+/// which of those places it is. No other address leads to such a place, and it leads to no other.
+pub(super) fn alone(f: &Func) -> HashMap<V, usize> {
+    if f.makers.is_empty() {
+        return HashMap::default();
+    }
+    let all: HashSet<B> = f.order.iter().copied().collect();
+    let (_, named) = made_here(f);
+    named.iter().enumerate().filter(|(_, names)| unseen(f, &all, names)).flat_map(|(i, names)| names.iter().map(move |v| (*v, i))).collect()
+}
+
+/// The new places `f` makes, by the register with the address of each, and all those it's copied to.
+fn made_here(f: &Func) -> (Vec<V>, Vec<HashSet<V>>) {
     let (_, writes) = counts(f);
     // (each new place's address, with the registers it's copied to)
     let mut copies: Vec<(V, V)> = Vec::new();
@@ -213,14 +239,20 @@ pub(super) fn own_fields(f: &mut Func) {
             }
         })
         .collect();
-    // (the loops around others first: what's in registers through one is so in those inside it)
-    for head in f.heads.clone() {
-        let mut held: HashSet<V> = HashSet::default();
-        // (one place at a time, as the blocks change)
-        while let Some(cell) = one_held(f, head, &cells, &named, &held) {
-            held.insert(cell);
-        }
+    (cells, named)
+}
+
+/// Where the loop noted with `head` is entered: for the shorter code a loop starts at its test, after its body, but one
+/// whose first test is known to hold starts at its body, which the test goes back to.
+fn entered(f: &Func, head: B) -> B {
+    if !f.small {
+        return head;
     }
+    let before = preds(f);
+    if loop_at(f, head, &before).is_none_or(|l| l.body.len() > 1) {
+        return head;
+    }
+    f.blocks[head].term.targets().into_iter().find(|to| *to != head && loop_at(f, *to, &before).is_some_and(|l| l.body.contains(&head))).unwrap_or(head)
 }
 
 /// The fields of one of `cells` in registers through the loop of `head`, but of those in `held`: which one, if any can be.

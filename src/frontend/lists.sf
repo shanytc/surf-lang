@@ -103,14 +103,26 @@ impl<T> List<T> {
         }
     }
 
+    fn push_slow(&mut self, value: T) {
+        self.grow_slow(1);
+        self.items[self.count as u32] = value;
+        self.count += 1;
+    }
     // (a place of its own, so that `push` is short where it's used)
     fn grow_slow(&mut self, more: int) {
         __sf_list_grow(&self.items as *u8 as *__sf_ListRoom, more, sizeof(T), __sf_held(&self.items[0]) != 0);
     }
 
     fn push(&mut self, value: T) {
+        // (for the shorter code what's seldom done is done last, a jump: nothing is saved for it; of a whole number)
+        if __sf_speed() == 0 && __sf_whole_kind(&self.items[0]) != 0 {
+            if self.count >= self.room { self.push_slow(value); return; }
+            self.items[self.count as u32] = value;
+            self.count += 1;
+            return;
+        }
         self.reserve(1);
-        self.items[self.count] = value;
+        if __sf_speed() == 0 { self.items[self.count as u32] = value; } else { self.items[self.count] = value; }
         self.count += 1;
     }
 
@@ -1014,27 +1026,30 @@ fn list_join_py(separator: string, words: List<string>) -> string {
 // third full or less).
 fn __sf_squeeze_slow(entries: *u8, size: int, hole: *u8, used: *int) -> int {
     // (each run of entries between holes moved at once)
-    let kept = 0;
-    let e = 0;
-    while e < *used {
+    let kept: u32 = 0;
+    let e: u32 = 0;
+    let all = *used as u32;
+    // (all the bytes may be more than 32 bits count)
+    let each = size as u64;
+    while e < all {
         if hole[e] != 0 {
             e += 1;
             continue;
         }
         let start = e;
-        while e < *used && hole[e] == 0 {
+        while e < all && hole[e] == 0 {
             e += 1;
         }
         if kept < start {
-            memmove(&entries[kept * size], &entries[start * size], (e - start) * size);
+            memmove(&entries[kept * each], &entries[start * each], (e - start) * each);
         }
         kept += e - start;
     }
-    memset(&entries[kept * size], 0, (*used - kept) * size);
-    memset(hole, 0, *used);
-    *used = kept;
+    memset(&entries[kept * each], 0, (all - kept) * each);
+    memset(hole, 0, all);
+    *used = kept as int;
     let slots = 8;
-    while kept * 3 > slots {
+    while kept as int * 3 > slots {
         slots *= 2;
     }
     return slots;
@@ -1043,8 +1058,8 @@ fn __sf_squeeze_slow(entries: *u8, size: int, hole: *u8, used: *int) -> int {
 // `hole` (a map's: see `Map`), as its entries are given room for `room` from `before`.
 fn __sf_more_holes(hole: *u8, before: int, room: int) -> *u8 {
     if hole != null {
-        hole = realloc(hole, room);
-        memset(&hole[before], 0, room - before);
+        hole = realloc(hole, room as u32);
+        memset(&hole[before as u32], 0, (room - before) as u32);
     }
     return hole;
 }

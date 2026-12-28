@@ -129,8 +129,20 @@ impl<T> __sf_Ring<T> {
         __sf_list_ring_grow(&self.items as *u8 as *__sf_RingRoom, most, sizeof(T), __sf_held(&self.items[0]) != 0);
     }
 
+    // (for the shorter code what's seldom done is done last, a jump: nothing is saved for it)
+    fn put_last_slow(&mut self, x: T) {
+        self.grow_slow(self.mask + 2);
+        self.items[(self.back & self.mask) as u32] = x;
+        self.back += 1;
+    }
+    fn put_first_slow(&mut self, x: T) {
+        self.grow_slow(self.mask + 2);
+        self.front -= 1;
+        self.items[(self.front & self.mask) as u32] = x;
+    }
     fn put_last(&mut self, x: T) {
         if self.back - self.front > self.mask {
+            if __sf_speed() == 0 && __sf_whole_kind(&self.items[0]) != 0 { self.put_last_slow(x); return; }
             self.grow_slow(self.mask + 2);
         }
         self.items[(self.back & self.mask) as u32] = x;
@@ -138,6 +150,7 @@ impl<T> __sf_Ring<T> {
     }
     fn put_first(&mut self, x: T) {
         if self.back - self.front > self.mask {
+            if __sf_speed() == 0 && __sf_whole_kind(&self.items[0]) != 0 { self.put_first_slow(x); return; }
             self.grow_slow(self.mask + 2);
         }
         self.front -= 1;
@@ -344,11 +357,11 @@ impl<T> deque<T> {
         return false;
     }
     fn pop(&mut self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`pop()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`pop()`"); }
         return self.ring.take_last();
     }
     fn popleft(&mut self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`popleft()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`popleft()`"); }
         return self.ring.take_first();
     }
     fn extend(&mut self, xs: List<T>) { for i in 0..xs.count { self.append(xs.items[i]); } }
@@ -509,19 +522,19 @@ impl<T> __sf_cpp_deque<T> {
     fn emplace_back(&mut self, x: T) { self.ring.put_last(x); }
     fn emplace_front(&mut self, x: T) { self.ring.put_first(x); }
     fn pop_front(&mut self) {
-        if self.ring.none() { __sf_queue_none_slow("`pop_front()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`pop_front()`"); }
         self.ring.take_first();
     }
     fn pop_back(&mut self) {
-        if self.ring.none() { __sf_queue_none_slow("`pop_back()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`pop_back()`"); }
         self.ring.take_last();
     }
     fn front(&self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`front()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`front()`"); }
         return *self.ring.at(0);
     }
     fn back(&self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`back()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`back()`"); }
         return *self.ring.at(self.ring.count() - 1);
     }
     fn at(&self, i: int) -> T { return *self.ring.place(i); }
@@ -550,15 +563,15 @@ impl<T> __sf_cpp_queue<T> {
     fn push(&mut self, x: T) { self.ring.put_last(x); }
     fn emplace(&mut self, x: T) { self.ring.put_last(x); }
     fn pop(&mut self) {
-        if self.ring.none() { __sf_queue_none_slow("`pop()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`pop()`"); }
         self.ring.take_first();
     }
     fn front(&self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`front()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`front()`"); }
         return *self.ring.at(0);
     }
     fn back(&self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`back()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`back()`"); }
         return *self.ring.at(self.ring.count() - 1);
     }
     fn size(&self) -> int { return self.ring.count(); }
@@ -635,31 +648,31 @@ impl<T> ArrayDeque<T> {
         return Some(*self.ring.at(self.ring.count() - 1));
     }
     fn removeFirst(&mut self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`removeFirst()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`removeFirst()`"); }
         return self.ring.take_first();
     }
     fn removeLast(&mut self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`removeLast()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`removeLast()`"); }
         return self.ring.take_last();
     }
     fn remove(&mut self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`remove()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`remove()`"); }
         return self.ring.take_first();
     }
     fn pop(&mut self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`pop()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`pop()`"); }
         return self.ring.take_first();
     }
     fn getFirst(&self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`getFirst()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`getFirst()`"); }
         return *self.ring.at(0);
     }
     fn getLast(&self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`getLast()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`getLast()`"); }
         return *self.ring.at(self.ring.count() - 1);
     }
     fn element(&self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`element()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`element()`"); }
         return *self.ring.at(0);
     }
     fn get(&self, i: int) -> T { return *self.ring.place(i); }
@@ -673,11 +686,11 @@ impl<T> ArrayDeque<T> {
 
     fn Enqueue(&mut self, x: T) { self.ring.put_last(x); }
     fn Dequeue(&mut self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`Dequeue()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`Dequeue()`"); }
         return self.ring.take_first();
     }
     fn Peek(&self) -> T {
-        if self.ring.none() { __sf_queue_none_slow("`Peek()`"); }
+        if self.ring.back == self.ring.front { __sf_queue_none_slow("`Peek()`"); }
         return *self.ring.at(0);
     }
     fn TryDequeue(&mut self, x: *T) -> bool {

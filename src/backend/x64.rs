@@ -861,7 +861,7 @@ struct CodeGen<'a> {
     inline: Arc<HashMap<String, (&'a IRNode, bool)>>,
     /// at `-Os`, small functions put in place of their calls in a function that calls nothing else
     /// (by that function and the function), see `lir::inlined`
-    leaf_inline: Arc<HashMap<(String, String), &'a IRNode>>,
+    leaf_inline: Arc<HashMap<(String, String), (&'a IRNode, bool)>>,
     /// The functions that call themselves (see `lir::recursive`).
     recursive: Arc<HashSet<String>>,
     /// the parameters of each of the program's functions that its code never uses (`-O3`): a
@@ -969,8 +969,8 @@ impl<'a> CodeGen<'a> {
         found
     }
 
-    /// Function `name`, if its code goes in place of its calls in `function` (see `lir::inlined`).
-    fn put_in_place_in(&self, function: &str, name: &str) -> Option<&'a IRNode> {
+    /// Function `name`, if its code goes in place of its calls in `function` (always, or in loops only: see `lir::inlined`).
+    fn put_in_place_in(&self, function: &str, name: &str) -> Option<(&'a IRNode, bool)> {
         let place = (function.to_string(), name.to_string());
         let found = self.leaf_inline.get(&place).copied();
         if let Some(asked) = &self.asked {

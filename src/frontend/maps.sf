@@ -506,8 +506,8 @@ impl<K, V> Map<K, V> {
         __sf_forget(&self.entries[e].second);
         memset(&self.entries[e], 0, sizeof(MapEntry<K, V>));
         if self.hole == null {
-            self.hole = malloc(self.room);
-            memset(self.hole, 0, self.room);
+            self.hole = malloc(self.room as u32);
+            memset(self.hole, 0, self.room as u32);
         }
         self.hole[e] = 1;
         self.holes += 1;
@@ -671,16 +671,16 @@ impl<K, V> Map<K, V> {
     // Python's `m.popitem()`: the key added last and its value, taken out (the program stops if
     // there's none, as Python raises `KeyError`).
     fn popitem(&mut self) -> Tuple2<K, V> {
-        let e = self.used - 1;
-        while e >= 0 && self.hole != null && self.hole[e] != 0 {
+        let e = self.used as u32;
+        while e != 0 && self.hole != null && self.hole[e - 1] != 0 {
             e -= 1;
         }
-        if e < 0 {
+        if e == 0 {
             fflush(0);
             __sf_say("error: popitem(): the dictionary is empty\n");
             exit(1);
         }
-        let key = self.entries[e].first;
+        let key = self.entries[e - 1].first;
         return (key, self.pop(key));
     }
 

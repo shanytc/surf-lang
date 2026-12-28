@@ -1,0 +1,119 @@
+// What's read again from a list's, a queue's or a struct's own fields after something was written elsewhere, by every
+// way there is to one of them: two names for one list, a list in a list or in a struct, a function given it, a
+// pointer to a value's bytes. And a new list, known to be empty; queues that grow, wrap around and run out in loops.
+from collections import deque
+
+struct Two { a: int, b: int }
+struct Bag { items: list[int], n: int }
+
+fn more(xs: list[int], n: int) { for i in 0..n { xs.append(i * 7); } }
+fn put(xs: list[int], i: int, v: int) -> int { xs[i] = v; return len(xs) * 1000 + xs[i]; }
+
+fn both(p: *Two, q: *Two) -> int {
+    p->a = 1;
+    q->a = 2;
+    p->b = 30;
+    q->b = 40;
+    return p->a * 1000 + q->a * 100 + p->b + q->b;
+}
+
+fn bytes(p: *Two) -> int {
+    let at = p as *u8;
+    p->a = 0;
+    p->b = 5;
+    at[1] = 1;
+    at[4] = 9;
+    return p->a * 100 + p->b;
+}
+
+// each place's cost, the least so far: stored, then read back for the queue
+fn costs(n: int) -> i64 {
+    let best: list[int] = [];
+    let cost: list[int] = [];
+    for i in 0..n { best.append(1000000); cost.append((i * 37 + 11) % 9 + 1); }
+    let q = deque();
+    best[0] = 0;
+    q.append((0, 0));
+    let sum: i64 = 0;
+    while q {
+        let (d, at) = q.popleft();
+        if d > best[at] { continue; }
+        sum += d;
+        if at + 1 < n && d + cost[at + 1] < best[at + 1] { best[at + 1] = d + cost[at + 1]; q.append((best[at + 1], at + 1)); }
+        if at + 5 < n && d + cost[at + 5] < best[at + 5] { best[at + 5] = d + cost[at + 5]; q.append((best[at + 5], at + 5)); }
+        best[-1] -= 1;
+        if best[-1] < 0 { sum += best[n - 1]; }
+    }
+    return sum * 100 + best[-1];
+}
+
+fn main() {
+    // two names for one list
+    let xs: list[int] = [];
+    let same = xs;
+    for i in 0..5 { xs.append(i); same.append(10 * i); xs[0] += len(same); }
+    printf("%d %d %d %d\n", len(xs), len(same), xs[0], same[-1]);
+    same[1] = 77;
+    let one = xs[1];
+    same.append(5);
+    printf("%d %d %d\n", one, xs[1], len(xs));
+    more(xs, 20);
+    printf("%d %d %d\n", len(xs), xs[-1], put(xs, 3, 8));
+
+    // a list in a list, and in a struct
+    let rows: list[list[int]] = [];
+    for i in 0..3 { let row: list[int] = []; printf("%d", len(row)); row.append(i); rows.append(row); row.append(i + 50); }
+    let first = rows[0];
+    first.append(9);
+    rows[0][1] = 6;
+    printf(" %d %d %d %d\n", len(rows[0]), len(first), first[1], rows[2][-1]);
+    let bag = Bag { items: xs, n: 1 };
+    let before = len(xs);
+    bag.items.append(4);
+    bag.n = len(xs);
+    xs[0] = bag.n;
+    printf("%d %d %d\n", before, len(xs), bag.items[0]);
+
+    // a struct's fields, by two pointers that may be one, and by its bytes
+    let s = Two { a: 0, b: 0 };
+    let t = Two { a: 0, b: 0 };
+    printf("%d %d %d\n", both(&s, &s), both(&s, &t), bytes(&t));
+
+    // new lists, empty each time round, some never given anything
+    let total = 0;
+    for i in 0..6 {
+        let made: list[int] = [];
+        let other: list[int] = [];
+        if len(made) == 0 && len(other) == 0 { total += 1; }
+        for k in 0..i { made.append(k); if k % 2 == 0 { other.append(made[-1]); } }
+        total += len(made) * 100 + len(other) * 10000;
+        made = [];
+        total += len(made);
+        made.append(i);
+        total += made[0];
+    }
+    printf("%d\n", total);
+
+    // queues: growing, going round, emptied; what's taken out left unread
+    let q = deque();
+    let taken = 0;
+    for i in 0..40 {
+        q.append(i);
+        if i % 3 == 2 { q.popleft(); taken += 1; }
+        if i % 7 == 6 { q.pop(); taken += 1; }
+        if q { q[0] += 1; q[-1] += 100; }
+    }
+    let left: i64 = 0;
+    while q { left = left * 3 + q.popleft(); if q { left += q.pop(); } }
+    printf("%d %lld %d\n", taken, left, len(q));
+    for i in 0..100 { q.append(q ? q.popleft() + i : i); }
+    printf("%d %d\n", q[0], len(q));
+
+    // of texts, and of values with two fields
+    let words = deque();
+    let line = "";
+    for i in 0..30 { words.append(f"{i}!"); if i % 2 == 1 { line += words.popleft(); } }
+    while len(words) > 12 { words.pop(); }
+    printf("%s %d %s %s\n", line, len(words), words[0], words[-1]);
+    printf("%lld %lld\n", costs(40), costs(7));
+}

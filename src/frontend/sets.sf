@@ -206,8 +206,8 @@ impl<T> Set<T> {
         __sf_forget(&self.items[e]);
         memset(&self.items[e], 0, sizeof(T));
         if self.hole == null {
-            self.hole = malloc(self.room);
-            memset(self.hole, 0, self.room);
+            self.hole = malloc(self.room as u32);
+            memset(self.hole, 0, self.room as u32);
         }
         self.hole[e] = 1;
         self.holes += 1;

@@ -223,7 +223,8 @@ fn __sf_sort_part<T>(a: *T, spare: *T, n: int, flip: T, high: int) {
         while shift < high {
             memset(places, 0, 8196);
             for i in 0..n {
-                places[((((from[i] ^ flip) >> shift) as int) & ((1 << width) - 1)) + 1] += 1;
+                let k = (((from[i] ^ flip) >> shift) as int) & ((1 << width) - 1);
+                places[k + 1] += 1;
             }
             // (where each digit's numbers start: after those of the one before)
             for k in 1..2049 {
@@ -319,11 +320,12 @@ fn array_sort_whole<T>(a: *T, n: int, spare: *T) -> bool {
 // order and put back, two walks through the numbers in all. False, with the numbers all there still, once
 // more than one in eight is out of place, as is soon seen in numbers in no order.
 fn __sf_sort_nearly<T>(a: *T, spare: *T, n: int, flip: T) -> bool {
-    let kept = 1;
-    let out = 0;
-    let row = 0;
-    let i = 1;
-    while i < n {
+    // (counted without a sign, as none is ever below 0: a place's address is made of one as it is)
+    let kept: u32 = 1;
+    let out: u32 = 0;
+    let row: u32 = 0;
+    let i: u32 = 1;
+    while i < n as u32 {
         let v = a[i];
         if kept == 0 || (a[kept - 1] ^ flip) <= (v ^ flip) {
             a[kept] = v;
@@ -343,7 +345,7 @@ fn __sf_sort_nearly<T>(a: *T, spare: *T, n: int, flip: T) -> bool {
             row = 0;
             // (than the greatest of the eight: one of them may be far less than its neighbours)
             let most = a[i] ^ flip;
-            for k in 1..8 {
+            for k in 1u32..8 {
                 if (a[i + k] ^ flip) > most {
                     most = a[i + k] ^ flip;
                 }
@@ -364,18 +366,18 @@ fn __sf_sort_nearly<T>(a: *T, spare: *T, n: int, flip: T) -> bool {
     // (too many as well where the last of them had all before them taken out; so there's room for twice
     // those out at `spare`)
     if out * 8 > i + 512 {
-        for k in 0..out {
+        for k in 0u32..out {
             a[kept + k] = spare[k];
         }
         return false;
     }
     if __sf_speed() != 0 {
-        array_radix<T>(spare, spare + out, out, flip);
+        array_radix<T>(spare, spare + out, out as int, flip);
     } else {
-        __sf_sort_digits<T>(spare, out, flip);
+        __sf_sort_digits<T>(spare, out as int, flip);
     }
     // (from the greatest down: each goes behind those not yet moved)
-    let to = n;
+    let to = n as u32;
     while out > 0 {
         to -= 1;
         if kept > 0 && (a[kept - 1] ^ flip) > (spare[out - 1] ^ flip) {
