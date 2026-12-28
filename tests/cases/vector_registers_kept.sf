@@ -1,0 +1,62 @@
+// Loops done in vector registers, in functions called while others hold floats in registers: on Windows a function
+// gives xmm6 and those after it back as it found them, those its loops use too.
+let words: [u32; 640];
+
+fn mix(a: u32, b: u32, far: u32) -> u32 {
+    let y = (a & 0x80000000u32) | (b & 0x7fffffffu32);
+    return far ^ (y >> 1) ^ ((0u32 - (y & 1u32)) & 0x9908b0dfu32);
+}
+
+// (one that calls itself is never put in place of its calls)
+fn stir(s: *u32, times: int) {
+    for k in 0..227 { s[k] = mix(s[k], s[k + 1], s[k + 397]); }
+    for i in 0..600 {
+        let y = s[i];
+        y = y ^ (y >> 11);
+        y = y ^ ((y << 7) & 0x9d2c5680u32);
+        y = y ^ ((y << 15) & 0xefc60000u32);
+        s[i] = y ^ (y >> 18);
+    }
+    if times > 1 { stir(s + 3, times - 1); }
+}
+
+fn sum(s: *u32, n: int, times: int) -> u32 {
+    let (a, b, c) = (0u32, 0u32, 0u32);
+    for i in 0..n {
+        a += s[i];
+        b ^= s[i] * 3u32;
+        c += (s[i] >> 3) + i as u32;
+    }
+    return times > 1 ? a + sum(s + 1, n, times - 1) : a ^ b ^ c;
+}
+
+fn floats(x: *float, y: *float, n: int, times: int) {
+    for i in 0..n { x[i] = x[i] * 0.5 + y[i] * 0.25 - (x[i] - y[i]) * 0.125 + (y[i] + 3.0) * 0.0625 + 1.0; }
+    if times > 1 { floats(y, x, n, times - 1); }
+}
+
+fn main() {
+    for i in 0..640 { words[i] = i as u32 * 2654435769u32; }
+    let xs: [float; 40];
+    let ys: [float; 40];
+    for i in 0..40 { xs[i] = i * 0.5; ys[i] = 10.0 - i * 0.25; }
+    let (a, b, c, d, e, f, g, h) = (1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5);
+    let total = 0.0;
+    for i in 0..50 {
+        stir(&words[0], 1 + i % 4);
+        a += 0.25;
+        b -= 0.5;
+        let seen = sum(&words[0], 600, 1 + i % 2);
+        c += a * 0.5;
+        d -= b * 0.25;
+        floats(&xs[0], &ys[0], 40, 1 + i % 3);
+        e += 1.5;
+        f = f * 0.5 + 1.0;
+        g += e - f;
+        h -= g * 0.125;
+        total += a + b + c + d + e + f + g + h + (seen % 1000u32) as float;
+    }
+    printf("%.6f %.6f %.6f %.6f\n%.6f %.6f %.6f %.6f\n", a, b, c, d, e, f, g, h);
+    printf("%.6f %.6f %.6f\n", total, xs[7], ys[39]);
+    print(words[0], " ", words[226], " ", words[599]);
+}

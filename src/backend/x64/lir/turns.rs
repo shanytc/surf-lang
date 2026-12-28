@@ -27,7 +27,7 @@ pub(super) fn turns(f: &mut Func) {
                     }
                     let mut parts = vec![l, r];
                     match ins[r] {
-                        Ins::ShiftZeros { a: y, count: Op::I(down), .. } if wide && y == x && up + down == 64 => {}
+                        Ins::ShiftZeros { wide: true, a: y, count: Op::I(down), .. } if wide && y == x && up + down == 64 => {}
                         Ins::Bin { op: BinOp::And, wide: false, a: shifted, b: Op::I(mask), .. } if !wide && mask == (1i64 << up) - 1 => {
                             let s = once(shifted)?;
                             if !matches!(ins[s], Ins::Shift { left: false, wide: false, a: y, count: Op::I(down), .. } if y == x && up + down == 32) {

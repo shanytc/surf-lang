@@ -5315,6 +5315,21 @@ impl Pre {
         }
     }
 
+    /// Whether the module `names` name, imported in folder `dir`, is Surf's own: not where the program has a file of that
+    /// name there, which is the one meant, as in Python. (But a `random.sf` that imports `random` doesn't mean itself, nor
+    /// is a file with a `main` one to import: that's another program, which happens to have the name.)
+    fn surfs_own(&self, names: &[String], dir: &Path) -> bool {
+        let theirs = |name: &str| {
+            let file = dir.join(name).with_extension("sf");
+            let mains = |text: String| {
+                let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '(').filter(|w| !w.is_empty()).collect();
+                words.windows(2).any(|w| matches!(w[0], "fn" | "def" | "func" | "function" | "int" | "void") && w[1].starts_with("main("))
+            };
+            file.is_file() && !self.reading.contains(&file.canonicalize().unwrap_or_else(|_| file.clone())) && !crate::incremental::read(&file).is_ok_and(mains)
+        };
+        built_in_module(&names.join(".")) && !matches!(names, [name] if theirs(name))
+    }
+
     /// The import at `tokens[i]`, in folder `dir`: its files read; returns where after it the
     /// program goes on.
     fn import(&mut self, tokens: &[Tok], i: usize, dir: &Path) -> usize {
@@ -5392,7 +5407,7 @@ impl Pre {
                     }
                     let span = Span::new(start, tokens[k - 1].1.end);
                     // (Python's `threading`: Surf's own, see `threads.sf`)
-                    let built_in = built_in_module(&names.join("."));
+                    let built_in = self.surfs_own(&names, dir);
                     self.collections |= names.join(".") == "collections";
                     let numpy = names.join(".") == "numpy";
                     if !built_in {
@@ -5446,7 +5461,7 @@ impl Pre {
                     }
                 }
                 let span = Span::new(at.start, tokens[k.min(end) - 1].1.end);
-                if built_in_module(&names.join(".")) {
+                if self.surfs_own(&names, dir) {
                     self.collections |= names.join(".") == "collections";
                     // (`from bisect import insort as put, bisect`)
                     let mut n = k + 1;

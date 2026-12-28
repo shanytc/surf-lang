@@ -348,6 +348,19 @@ pub fn cold(name: &str) -> bool {
         )
 }
 
+/// Whether `name` gives the next random number: put in the loops that call it at `-Os` too, as a list's
+/// methods are (it keeps the generator's address nowhere).
+pub fn draws(name: &str) -> bool {
+    matches!(name.split('<').next(), Some("__sf_random" | "__sf_random_bits" | "__sf_random_to" | "__sf_random_from" | "__sf_random_between"))
+}
+
+/// Whether `name` is made for speed at `-Os` too: a loop or two that nearly all of a program's time goes in, whose vector
+/// registers take a few hundred bytes. (What makes 624 random numbers at a time: a third of the time of a program that
+/// draws them, or four times that a number at a time.)
+pub fn always_fast(name: &str) -> bool {
+    name == "__sf_twister_more_slow"
+}
+
 /// Whether `name` is one of the engine's of Surf's math: see `cold`.
 pub fn engine(name: &str) -> bool {
     name.starts_with("__sf_e_") || name.starts_with("__sf_fx_")

@@ -2385,6 +2385,11 @@ impl Lowering<'_> {
         if !self.temps.is_empty() {
             out.insert(0, IRNode::VarDecl(std::mem::take(&mut self.temps)));
         }
+        // (what a lambda captured has a name of its own there: its code may be put in that of the function it was captured in,
+        // whose variable goes on being another. `for k in 0..n { total += times(xs, |x| x * k); }`)
+        if let Some(captured) = self.closures.get(name) {
+            super::by_cpu::renamed(&mut out, false, &|v| captured.iter().any(|c| c == v).then(|| format!("{name}.{v}")));
+        }
         IRNode::Function { name: name.to_string(), params: lowered, return_type: returns, body: out }
     }
 

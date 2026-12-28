@@ -128,5 +128,17 @@ int main(void) {
 
     printf("%u|%12u|%3u|%.1f\n", a, a, b, (double)a);
     printf("%u %x %08X %u %d\n", a, a, b, c, b);
+
+    uint32_t shifted[5] = {4294967295u, 2147483648u, 2863311530u, 65537u, 0u};
+    for (int i = 0; i < 5; i++) {
+        uint32_t v = shifted[i], sum = 0, turned = v;
+        int last = 0;
+        for (int n = 0; n < 32; n++) {
+            sum = sum * 31 + (v >> n);
+            turned ^= (turned >> ((n * 7) & 31)) | (v << ((32 - n) & 31));
+            if ((v >> n) >= 3) last = n;
+        }
+        printf("%u %u %d %u %u %u %d\n", sum, turned, last, v, v >> 1, v >> 31, (int)(v >> last));
+    }
     return 0;
 }

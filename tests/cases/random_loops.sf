@@ -1,0 +1,30 @@
+# Python's `random` in loops that go on past the 624 numbers made at a time, with floats kept in registers across what
+# makes more of them, and numbers below ones of every kind (half of those drawn too big, or none): CPython's own answers.
+import random
+
+def main():
+    random.seed(2026)
+    let inside = 0
+    let low = 0.0
+    for _ in range(20000):
+        let x = random.random()
+        let y = random.random()
+        if x * x + y * y < 1.0:
+            inside += 1
+        else:
+            low += x - y * 0.5
+    printf("%d %.12f %.16f\n", inside, low, random.random())
+
+    random.seed(5)
+    let s = 0i64
+    for n in [1, 2, 3, 4, 5, 7, 8, 9, 1000, 1024, 1025, 65536, 2147483647]:
+        for _ in range(700):
+            s = (s * 31 + random.randrange(n)) % 1000000007
+    print(s, " ", random.getrandbits(32))
+
+    let xs = list(range(2000))
+    random.shuffle(xs)
+    let sum = 0i64
+    for i in range(2000):
+        sum += i as i64 * xs[i]
+    print(xs[0], " ", xs[1], " ", xs[2], " ", xs[3], " ", xs[4], " ", sum, " ", random.choice(xs))

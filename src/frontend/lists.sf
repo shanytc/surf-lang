@@ -733,36 +733,37 @@ fn list_rows<T>(value: T, columns: int, rows: int) -> List<List<T>> {
 }
 
 // 0, 1, ... up to (not with) `n` (Python's `range(n)` where a list is wanted).
-fn list_range(n: int) -> List<int> {
-    let out = List<int>::new();
-    for i in 0..n {
-        out.push(i);
-    }
-    return out;
-}
+fn list_range(n: int) -> List<int> { return list_range_from<int>(0, n); }
 
 // Python's `range(start, stop)` and `range(start, stop, step)` where a list is wanted
 // (`{n: n * n for n in range(1, 10)}`; the program stops for a step of 0, as Python raises).
+// (How many there are is known: room for just as many, each put in its place, several at a time.)
 fn list_range_from<T>(start: T, stop: T) -> List<T> {
+    let n = __sf_range_length(start as i64, stop as i64, 1i64);
     let out = List<T>::new();
-    for i in start..stop {
-        out.push(i);
-    }
+    out.reserve(n);
+    let to: *T = out.items;
+    for i in 0..n { to[i] = start + i as T; }
+    out.count = n;
     return out;
 }
 fn list_range_step<T>(start: T, stop: T, step: T) -> List<T> {
-    if step == 0 {
+    let n = __sf_range_length(start as i64, stop as i64, step as i64);
+    let out = List<T>::new();
+    out.reserve(n);
+    let to: *T = out.items;
+    for i in 0..n { to[i] = start + i as T * step; }
+    out.count = n;
+    return out;
+}
+fn __sf_range_length(from: i64, to: i64, step: i64) -> int {
+    let n = __sf_range_count(from, to, step);
+    if n > 2147483647i64 {
         fflush(0);
-        __sf_say("error: range() arg 3 must not be zero\n");
+        __sf_say("error: a list holds 2147483647 values at most\n");
         exit(1);
     }
-    let out = List<T>::new();
-    let i = start;
-    while (step > 0 && i < stop) || (step < 0 && i > stop) {
-        out.push(i);
-        i += step;
-    }
-    return out;
+    return n as int;
 }
 
 // `x in range(...)`, and `sum(range(...))`, with no list made of it.

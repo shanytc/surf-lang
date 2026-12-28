@@ -142,4 +142,20 @@ fn main() {
     // print: `{}` and widths, C's `%u` and `%x`
     print("{}|{:12}|{:3}|{:.1}", a, a, b, a);
     printf("%u %x %08X %u %d\n", a, a, b, c, b);
+
+    // shifted right by a count that isn't written there: zeros come in at the top
+    let shifted: [u32; 5] = {4294967295, 2147483648, 2863311530, 65537, 0};
+    for v in shifted {
+        let sum: u32 = 0;
+        let turned: u32 = v;
+        let last = 0;
+        for n in 0..32 {
+            sum = sum * 31 + (v >> n);
+            turned ^= (turned >> ((n * 7) & 31)) | (v << ((32 - n) & 31));
+            if (v >> n) >= 3 { last = n; }
+        }
+        print(sum, " ", turned, " ", last, " ", top(v, 0), " ", top(v, 1), " ", top(v, 31), " ", (v >> last) as int);
+    }
 }
+
+fn top(x: u32, n: int) -> u32 { return x >> n; }

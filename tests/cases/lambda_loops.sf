@@ -1,0 +1,82 @@
+// A lambda that uses the variables of the loop it's in, given to a function whose code goes in the loop: the lambda has
+// copies of them, and the loop goes on with its own. (Loops of many rounds, which aren't written out round by round.)
+struct Point { x: int; y: float; }
+
+fn times(xs: list[int], f: fn(int) -> int) -> int {
+    let sum = 0;
+    for x in xs { sum += f(x); }
+    return sum;
+}
+fn floats(n: int, f: fn(int) -> float) -> float {
+    let sum = 0.0;
+    for i in 0..n { sum += f(i); }
+    return sum;
+}
+fn texts(words: list[string], f: fn(string) -> string) -> string {
+    let out = "";
+    for w in words { out += f(w); }
+    return out;
+}
+fn once(f: fn() -> int) -> int { return f(); }
+
+fn main() {
+    let xs = [3, 1, 4, 1, 5];
+    let words = ["a", "bc"];
+    let total = 0;
+    for k in 0..40 {
+        total += times(xs, |x: int| x % (k + 2));
+        if total > 100000 { break; }
+    }
+    print("counter ", total);
+
+    let more = 7;
+    let mixed = 0i64;
+    for k in 0..25 {
+        let f = |x: int| x * k + more;
+        mixed = mixed * 3i64 + times(xs, f) as i64;
+        more += 1;
+        mixed += times(xs, |x: int| x % (k + 2) - more) as i64;
+    }
+    print("changed ", mixed, " ", more);
+
+    let step = 0.5;
+    let big = 1i64;
+    let small: u8 = 250;
+    let sum = 0.0;
+    let i = 0;
+    while i < 30 {
+        sum += floats(4, |n: int| n * step + (big % 1000i64) as float + small as float + i as float);
+        step += 0.25;
+        big = big * 7i64 + 1i64;
+        small += 1;
+        i += 1;
+    }
+    printf("types %.4f %.2f %lld %d %d\n", sum, step, big, small, i);
+
+    let name = "";
+    let length = 0;
+    for k in 0..22 {
+        name = texts(words, |w: string| w + name[0..min(len(name), 2)]);
+        length += len(name) + k;
+    }
+    print("text ", name, " ", length);
+
+    let p = Point { x: 1, y: 0.5 };
+    let seen: list[int] = [];
+    for k in 0..21 {
+        p.x += times(xs, |x: int| x * p.x % 11 + k);
+        seen.append(times(seen, |s: int| s % (k + 1)) + k);
+        p.y += floats(2, |n: int| p.y * 0.25 + n);
+    }
+    printf("struct %d %.6f %d %d\n", p.x, p.y, len(seen), seen[20]);
+
+    // a lambda in a lambda, and loops in loops
+    let deep = 0;
+    for a in 0..18 {
+        for b in 0..19 {
+            deep += once(|| times(xs, |x: int| x * a - b) + a);
+            deep %= 1000003;
+        }
+    }
+    print("deep ", deep);
+}

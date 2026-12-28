@@ -120,6 +120,27 @@ fn float_allocatable(f: &Func) -> u32 {
 /// Every vector register.
 const ALL_XMM: u32 = 0xFFFF << XMM;
 
+/// The vector registers the vector loops of `f` use, read from their code: it's written once to look at, and thrown away.
+fn kernels_registers(cg: &mut CodeGen, f: &Func, reg: &[u8], slot_at: &[i64]) -> u32 {
+    let mut found = 0;
+    for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
+        let Ins::Vector(k) = ins else { continue };
+        let (start, labels) = (cg.out.len(), cg.labels);
+        let (unclean, natural, bytes) = (vec![true; f.wide.len()], vec![false; f.wide.len()], vec![false; f.wide.len()]);
+        Emit { cg, f, reg, unclean, natural, slot_at: slot_at.to_vec(), frame: 0, saved: Vec::new(), saved_xmm: Vec::new(), compared: None, windows: true, tail: false, in_tail: false, xmm0_zero: false, bytes }.kernel(k);
+        cg.labels = labels;
+        // (`xmm7`, `ymm7` and `zmm7` are one)
+        for (at, _) in cg.out[start..].match_indices("mm") {
+            let digits: String = cg.out[start + at + 2..].chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(n @ 0..=15) = digits.parse::<u8>() {
+                found |= bit(XMM + n);
+            }
+        }
+        cg.out.truncate(start);
+    }
+    found
+}
+
 /// The registers a call may change: on Windows xmm0 to xmm5 of the vector ones, on System V all.
 fn caller_saved(os: Os) -> u32 {
     let common = bit(RAX) | bit(RCX) | bit(RDX) | bit(8) | bit(9) | bit(10) | bit(R11);
@@ -525,8 +546,8 @@ enum Ins {
     Shift { left: bool, wide: bool, dst: V, a: V, count: Op },
     /// `dst` = `a / b` or (`rem`) `a % b`, 32 bits, toward zero
     Div { rem: bool, dst: V, a: V, b: V },
-    /// `dst` = `a >> count`, 64 bits, zeros coming in at the top
-    ShiftZeros { dst: V, a: V, count: Op },
+    /// `dst` = `a >> count`, 64 bits or 32, zeros coming in at the top
+    ShiftZeros { wide: bool, dst: V, a: V, count: Op },
     /// `dst` = `a` with the lowest `by` of its 32 (or `wide`: 64) bits moved round to the top: `ror`
     Turn { wide: bool, dst: V, a: V, by: u8 },
     /// `dst` = `a / b` or (`rem`) `a % b`, 64 bits, `signed` (toward zero) or not
@@ -3174,7 +3195,7 @@ fn few_instructions(name: &str) -> bool {
         "__sf_short" | "__sf_u32_less" | "__sf_u32_shr" | "__sf_wide_add" | "__sf_wide_sub" | "__sf_wide_mul" | "__sf_wide_and" | "__sf_wide_or" | "__sf_wide_xor"
 
             | "__sf_wide_shl" | "__sf_wide_shr" | "__sf_wide_cmp" | "__sf_wide_set" | "__sf_wide_from_int" | "__sf_wide_from_pointer"
-    )
+    ) || name.starts_with("__sf_bits_")
 }
 
 /// Whether a loop in a loop of `nodes` takes a root.
@@ -3246,6 +3267,8 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
     let program_callers = &callers;
     // (a method of the libraries', by its struct's name)
     let method = |f: &str| crate::frontend::structs::method_parts(f).is_some_and(|(owner, _)| crate::frontend::preprocess::library_struct(owner.split('<').next().unwrap_or(owner)));
+    // (and what draws a random number, of which a loop is all there is to many a program)
+    let method = |f: &str| method(f) || crate::frontend::runtime::draws(f);
     let theirs = |f: &str| method(f) || crate::frontend::runtime::is_runtime(f) || crate::frontend::preprocess::library_function(f);
     // (for the shortest code too, a library's short method called in the program from a place or two goes in its loops:
     // the call, with registers saved and given back, takes longer than what it does, `q.append(x)`; and what it calls
@@ -3276,7 +3299,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
         // (in the program's own functions: in the libraries' it stays a call)
         let places = |name: &str| program_callers.get(name).map_or(0, |c| c.iter().filter(|c| !theirs(c)).count());
         let (most, most_places, budget) = COPIED;
-        for name in methods.keys().filter(|name| own::keeps_not(name) && (1..=most_places).contains(&places(name))) {
+        for name in methods.keys().filter(|name| (own::keeps_not(name) || crate::frontend::runtime::draws(name)) && (1..=most_places).contains(&places(name))) {
             let (all, pairs) = with(name);
             if all <= most && all * places(name) <= budget && pairs.len() < 8 {
                 in_loops.insert(name);
@@ -3340,8 +3363,9 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             // runtime's that calls another, `__sf_u32_rem`'s `__sf_u32_div`: the call is made
             // where it's put, with more around it; but see `lone`)
             // (a list's index checked is a comparison and a jump in place, the call aside; and a u32's
-            // division is made by `unsigned_division`, wherever it's called)
-            if name == crate::frontend::list_loops::INDEX_OF || name == "__sf_list_at" || matches!(name.as_str(), U32_DIV | U32_REM) {
+            // division and shift are made in `call`, wherever it's called; and a random number is mostly read from
+            // where they're made ahead, in less than the call takes)
+            if name == crate::frontend::list_loops::INDEX_OF || matches!(name.as_str(), "__sf_list_at" | "__sf_bits32" | U32_DIV | U32_REM | U32_SHR) {
                 return Some((name.clone(), (node, true)));
             }
             if in_loops.contains(name.as_str()) {
@@ -3537,7 +3561,8 @@ enum Place {
     Global(String),
 }
 
-/// The runtime's division and remainder of `u32`s: made here (see `unsigned_division`).
+/// The runtime's shift right of `u32`s, one instruction here, and their division and remainder (see `unsigned_division`).
+const U32_SHR: &str = "__sf_u32_shr";
 const U32_DIV: &str = "__sf_u32_div";
 const U32_REM: &str = "__sf_u32_rem";
 
@@ -3912,7 +3937,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let function = name.to_string();
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
-        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os || cg.cold(name), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: HashSet::default(), pairs: HashMap::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), quiet: cg.opt >= Opt::O1 };
+        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os && !runtime::always_fast(name) || cg.cold(name), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: HashSet::default(), pairs: HashMap::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), quiet: cg.opt >= Opt::O1 };
         let mut lower = Lower {
             cg,
             f,
@@ -6427,17 +6452,36 @@ impl<'c, 'a> Lower<'c, 'a> {
         if rounds > ROUNDS || (rounds > 1 && rounds as usize * size(body, &|_, _| false) > most) || assigns(body, counter) {
             return None;
         }
+        // (nor with functions put in place of their calls, a shuffle say, copied into each: the counting is nothing beside them)
+        const COPIES: usize = 1500;
+        if rounds > 1 && rounds as usize * self.copied_in(body, 0) > COPIES {
+            return None;
+        }
         // (nor many rounds of a call of the runtime, which takes more than the counting does: an array's strings let go)
         const CALLS: i64 = 4;
         if rounds > CALLS {
             let mut calls = false;
-            each_call(body, &mut |name| calls |= crate::frontend::runtime::is_runtime(name) && !matches!(name, INDEX | NONNULL | ZERO | COPY) && !name.starts_with("__sf_wide_") && !matches!(name, U32_DIV | U32_REM));
+            each_call(body, &mut |name| calls |= crate::frontend::runtime::is_runtime(name) && !matches!(name, INDEX | NONNULL | ZERO | COPY) && !name.starts_with("__sf_wide_") && !matches!(name, U32_DIV | U32_REM | U32_SHR));
             if calls {
                 return None;
             }
         }
         // (the statements of the body: in a `while`, the last is the step, see `stmts`)
         Some((counter.clone(), first, by, rounds, body.len()))
+    }
+
+    /// The size (see `size`) of the functions whose code goes in place of their calls in `nodes`, and of theirs.
+    fn copied_in(&self, nodes: &[IRNode], depth: usize) -> usize {
+        let mut all = 0;
+        each_call(nodes, &mut |name| {
+            if depth < 6
+                && all < LARGE
+                && let Some((IRNode::Function { body, .. }, _)) = self.cg.put_in_place(name)
+            {
+                all += size(body, &|_, _| false) + self.copied_in(body, depth + 1);
+            }
+        });
+        all
     }
 
     /// Whether `nodes` only work on floats, with a root among it, and choose nothing: once for each
@@ -7211,7 +7255,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     other => other,
                 };
                 let dst = self.v(true);
-                self.emit(if op == "shl" || sign { Ins::Shift { left: op == "shl", wide: true, dst, a, count } } else { Ins::ShiftZeros { dst, a, count } });
+                self.emit(if op == "shl" || sign { Ins::Shift { left: op == "shl", wide: true, dst, a, count } } else { Ins::ShiftZeros { wide: true, dst, a, count } });
                 (Op::R(dst), out)
             }
             ("div", [a, b, out, sign, rest, message]) if number(sign).is_some() && number(rest).is_some() => {
@@ -7269,7 +7313,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         self.jump(end);
         self.start(big);
         let half = self.v(true);
-        self.emit(Ins::ShiftZeros { dst: half, a, count: Op::I(1) });
+        self.emit(Ins::ShiftZeros { wide: true, dst: half, a, count: Op::I(1) });
         let last = self.wide_arith(BinOp::And, Op::R(a), Op::I(1));
         let odd = self.wide_arith(BinOp::Or, Op::R(half), last);
         let (odd, x) = (self.reg(odd, true), self.fv());
@@ -7310,7 +7354,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             Op::R(_) => {
                 let (a, up, dst) = (self.wide_reg(op), self.v(true), self.v(true));
                 self.emit(Ins::Shift { left: true, wide: true, dst: up, a, count: Op::I(32) });
-                self.emit(Ins::ShiftZeros { dst, a: up, count: Op::I(32) });
+                self.emit(Ins::ShiftZeros { wide: true, dst, a: up, count: Op::I(32) });
                 Op::R(dst)
             }
         }
@@ -7445,7 +7489,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 return a;
             }
             let dst = this.v(true);
-            this.emit(Ins::ShiftZeros { dst, a, count: Op::I(i64::from(count)) });
+            this.emit(Ins::ShiftZeros { wide: true, dst, a, count: Op::I(i64::from(count)) });
             dst
         };
         // (as it is, or with `d`'s factors of 2 taken off both first)
@@ -7501,7 +7545,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 return self.wide_arith(BinOp::And, a, Op::I(c.wrapping_sub(1)));
             }
             let (a, dst) = (self.reg(a, true), self.v(true));
-            self.emit(Ins::ShiftZeros { dst, a, count: Op::I(i64::from((c as u64).trailing_zeros())) });
+            self.emit(Ins::ShiftZeros { wide: true, dst, a, count: Op::I(i64::from((c as u64).trailing_zeros())) });
             return Op::R(dst);
         }
         let known = match b {
@@ -7589,7 +7633,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     let m = self.reg(Op::I(m), true);
                     let product = self.wide_arith(BinOp::Mul, Op::R(a), Op::R(m));
                     let (product, dst) = (self.reg(product, true), self.v(true));
-                    self.emit(Ins::ShiftZeros { dst, a: product, count: Op::I(k) });
+                    self.emit(Ins::ShiftZeros { wide: true, dst, a: product, count: Op::I(k) });
                     dst
                 }
                 // (else 2^64 / d rounded up, always exact for a u32: the product's high half)
@@ -7626,6 +7670,21 @@ impl<'c, 'a> Lower<'c, 'a> {
             && let [a, b, message] = args
         {
             return self.unsigned_division(a, b, name == U32_REM, message);
+        }
+        // (a `u32` shifted right by what isn't a number written: one instruction, which takes the count's low 5 bits)
+        if name == U32_SHR
+            && let [a, n] = args
+        {
+            let (a, n) = (self.expr(a), self.expr(n));
+            let count = match n {
+                Op::I(c) if c & 31 == 0 => return a,
+                Op::I(c) => Op::I(c & 31),
+                other => other,
+            };
+            let a = self.reg(a, false);
+            let dst = self.v(false);
+            self.emit(Ins::ShiftZeros { wide: false, dst, a, count });
+            return Op::R(dst);
         }
         // (a 64-bit number's operation, its result put where the call says)
         if let Some((value, out)) = self.wide_result(name, args) {
@@ -7885,7 +7944,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.emit(Ins::Shift { left: true, wide: false, dst: times, a: size_a, count: Op::I(2) });
             self.emit(Ins::Bin { op: BinOp::Add, wide: false, dst: count, a: times, b: Op::I(4) });
             let (bytes, moved) = (self.v(true), self.v(true));
-            self.emit(Ins::ShiftZeros { dst: bytes, a: b, count: Op::I(8) });
+            self.emit(Ins::ShiftZeros { wide: true, dst: bytes, a: b, count: Op::I(8) });
             self.emit(Ins::Shift { left: true, wide: true, dst: moved, a: bytes, count: Op::R(count) });
             let (low_b, first_b, less) = (self.v(false), self.v(false), self.v(false));
             self.emit(Ins::Mov { dst: low_b, src: Op::R(b) });
@@ -12394,7 +12453,7 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
             }
             // (a shift takes the count's low bits; any other number must fit in 32)
             let shift = match ins {
-                Ins::Shift { wide: false, .. } => Some(31),
+                Ins::Shift { wide: false, .. } | Ins::ShiftZeros { wide: false, .. } => Some(31),
                 Ins::Shift { .. } | Ins::ShiftZeros { .. } => Some(63),
                 _ => None,
             };
@@ -12447,7 +12506,8 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                     })
                 }
                 Ins::Shift { left, wide: true, dst, a, count: Op::I(k) } => known.get(a).map(|a| (*dst, if *left { a << (k & 63) } else { a >> (k & 63) })),
-                Ins::ShiftZeros { dst, a, count: Op::I(k) } => known.get(a).map(|a| (*dst, ((*a as u64) >> (k & 63)) as i64)),
+                Ins::ShiftZeros { wide: true, dst, a, count: Op::I(k) } => known.get(a).map(|a| (*dst, ((*a as u64) >> (k & 63)) as i64)),
+                Ins::ShiftZeros { wide: false, dst, a, count: Op::I(k) } => known.get(a).map(|a| (*dst, i64::from(((*a as u32) >> (k & 31)) as i32))),
                 Ins::Bin { op, wide: false, dst, a, b: Op::I(b) } => known.get(a).map(|a| {
                     let value = match op {
                         BinOp::Add => a.wrapping_add(*b),
@@ -13015,7 +13075,8 @@ fn at_most(v: V, ways: &HashMap<V, Vec<Option<Ins>>>, seen: &mut Vec<V>) -> Opti
     for way in ways.get(&v)? {
         most = most.max(match way.as_ref()? {
             Ins::Bin { op: BinOp::And, b: Op::I(c @ 0..=0x7FFF_FFFF), .. } => *c,
-            Ins::ShiftZeros { count: Op::I(k @ 33..=63), .. } => (1 << (64 - k)) - 1,
+            Ins::ShiftZeros { wide: true, count: Op::I(k @ 33..=63), .. } => (1 << (64 - k)) - 1,
+            Ins::ShiftZeros { wide: false, count: Op::I(k @ 1..=31), .. } => (1 << (32 - k)) - 1,
             Ins::Load { size: 1, signed: false, .. } | Ins::Narrow { size: 1, signed: false, .. } => 255,
             Ins::Load { size: 2, signed: false, .. } | Ins::Narrow { size: 2, signed: false, .. } => 65535,
             Ins::Set { .. } => 1,
@@ -13303,8 +13364,7 @@ fn counts_unmasked(f: &mut Func) {
     for b in f.order.clone() {
         for ins in &mut f.blocks[b].ins {
             let (count, bits) = match ins {
-                Ins::Shift { wide, count: Op::R(count), .. } => (count, if *wide { 63 } else { 31 }),
-                Ins::ShiftZeros { count: Op::R(count), .. } => (count, 63),
+                Ins::Shift { wide, count: Op::R(count), .. } | Ins::ShiftZeros { wide, count: Op::R(count), .. } => (count, if *wide { 63 } else { 31 }),
                 _ => continue,
             };
             if let Some((whole, mask)) = masked.get(count)
@@ -14907,22 +14967,51 @@ fn steps_by_bools(f: &mut Func) {
     f.clean();
 }
 
+/// Which of `ins` makes `v`, for the instruction at `before` alone: one a little before it.
+fn made_once(ins: &[Ins], v: V, before: usize, reads: &[u32], writes: &[u32]) -> Option<usize> {
+    (reads[v] == 1 && writes[v] == 1).then(|| (before.saturating_sub(6)..before).rev().find(|k| ins[*k].defs().contains(&v))).flatten()
+}
+
+/// A `u32` shifted right by a number, `sar` and then `and` of what came in from the sign: one `shr`.
+fn shifted_zeros(f: &mut Func) {
+    let (reads, writes) = counts(f);
+    for b in f.order.clone() {
+        let ins = &mut f.blocks[b].ins;
+        let mut i = 1;
+        while i < ins.len() {
+            if let Ins::Bin { op: BinOp::And, wide: false, dst, a: shifted, b: Op::I(mask) } = ins[i]
+                && let Some(k) = made_once(ins, shifted, i, &reads, &writes)
+                && let Ins::Shift { left: false, wide: false, a, count: Op::I(by @ 1..=31), .. } = ins[k]
+                && mask == (1i64 << (32 - by)) - 1
+                && !ins[k + 1..i].iter().any(|between| between.defs().contains(&a))
+            {
+                ins[i] = Ins::ShiftZeros { wide: false, dst, a, count: Op::I(by) };
+                ins.remove(k);
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
 /// The 32 bits of a `u32` as 64, made with an extension and two shifts (see `Lower::zeros_above`): one `mov eax, ecx`, which
 /// clears the upper half, or nothing where that's clear already.
+///
+/// And one that's no more than an int holds is made a float as an int is, straight from its register.
 fn zeros_by_itself(f: &mut Func) {
     let (reads, writes) = counts(f);
     for b in f.order.clone() {
         let ins = &mut f.blocks[b].ins;
         let mut i = 2;
         while i < ins.len() {
-            let Ins::ShiftZeros { dst, a: up, count: Op::I(32) } = ins[i] else {
+            let Ins::ShiftZeros { wide: true, dst, a: up, count: Op::I(32) } = ins[i] else {
                 i += 1;
                 continue;
             };
-            let made = |ins: &[Ins], v: V, before: usize| (reads[v] == 1 && writes[v] == 1).then(|| (before.saturating_sub(6)..before).rev().find(|k| ins[*k].defs().contains(&v))).flatten();
+            let made = |ins: &[Ins], v: V, before: usize| made_once(ins, v, before, &reads, &writes);
             let from = made(ins, up, i).and_then(|k| match ins[k] {
                 Ins::Shift { left: true, wide: true, a, count: Op::I(32), .. } => made(ins, a, k).and_then(|j| match ins[j] {
-                    Ins::Ext { src, .. } if !ins[j + 1..i].iter().any(|between| between.defs().contains(&src)) => Some((j, k, src)),
+                    Ins::Ext { src, .. } | Ins::Range { src, checked: false, .. } if !ins[j + 1..i].iter().any(|between| between.defs().contains(&src)) => Some((j, k, src)),
                     // (read from memory: read as 64 bits with zeros above, nothing more to do)
                     Ins::Load { size: 4, signed: true, .. } => Some((j, k, a)),
                     _ => None,
@@ -14936,13 +15025,29 @@ fn zeros_by_itself(f: &mut Func) {
                         ins[i] = Ins::Mov { dst, src: Op::R(src) };
                         ins.remove(k);
                     } else {
-                        ins[i] = Ins::Range { dst, src, len: 1 << 32, at: String::new(), checked: false };
+                        let len = if let Ins::Range { len, .. } = ins[j] { len.min(1 << 32) } else { 1 << 32 };
+                        ins[i] = Ins::Range { dst, src, len, at: String::new(), checked: false };
                         ins.remove(k);
                         ins.remove(j);
                         i -= 1;
                     }
                 }
                 None => i += 1,
+            }
+        }
+        let mut i = 1;
+        while i < ins.len() {
+            if let Ins::FFromInt { wide: true, dst, src: whole } = ins[i]
+                && let Some((k, src)) = made_once(ins, whole, i, &reads, &writes).and_then(|k| match ins[k] {
+                    Ins::Range { src, len, checked: false, .. } if len <= 1 << 31 => Some((k, src)),
+                    _ => None,
+                })
+                && !ins[k + 1..i].iter().any(|between| between.defs().contains(&src))
+            {
+                ins[i] = Ins::FFromInt { wide: false, dst, src };
+                ins.remove(k);
+            } else {
+                i += 1;
             }
         }
     }
@@ -17193,8 +17298,8 @@ enum Known {
     High(bool, Op, V),
     /// a shift: left or right, on 64 bits or not, of what, by what
     Shift(bool, bool, V, Op),
-    /// a shift right of 64 bits, zeros coming in
-    ShiftZeros(V, Op),
+    /// a shift right, zeros coming in: on 64 bits or not, of what, by what
+    ShiftZeros(bool, V, Op),
     /// an address worked out from registers
     Lea(Addr),
     /// arithmetic on floats, in a function that calls Surf's math (what it's called with, twice)
@@ -17238,7 +17343,7 @@ fn known_reads(k: &Known) -> Vec<V> {
             addr.uses(&mut used);
             used
         }
-        Known::Bin(_, _, a, b) | Known::Shift(_, _, a, b) | Known::ShiftZeros(a, b) | Known::High(_, b, a) => match b {
+        Known::Bin(_, _, a, b) | Known::Shift(_, _, a, b) | Known::ShiftZeros(_, a, b) | Known::High(_, b, a) => match b {
             Op::R(b) => vec![*a, *b],
             Op::I(_) => vec![*a],
         },
@@ -17444,7 +17549,7 @@ fn reuse(f: &mut Func) {
                 Ins::MulHigh { signed, a, b: by, .. } => Some(Known::High(*signed, number_in(&numbers, Op::R(*a)), *by)),
                 Ins::FLoad { addr, single, .. } => Some(Known::FLoad(addr.clone(), *single)),
                 Ins::Shift { left, wide, a, count, .. } => Some(Known::Shift(*left, *wide, *a, *count)),
-                Ins::ShiftZeros { a, count, .. } => Some(Known::ShiftZeros(*a, *count)),
+                Ins::ShiftZeros { wide, a, count, .. } => Some(Known::ShiftZeros(*wide, *a, *count)),
                 Ins::Lea { addr, .. } => Some(Known::Lea(addr.clone())),
                 Ins::Cmov { cc, wide, cmp: Cmp::Regs(a, b), yes, no, long, .. } => Some(Known::Pick(*cc, *wide, *a, *b, [*yes, *no], *long)),
                 Ins::Mov { dst, src: Op::I(c) } if small && *c != 0 => Some(Known::Number(*c, wide[*dst])),
@@ -17948,7 +18053,7 @@ impl PartialEq for Known {
             (Known::Load(a, size, signed, wide), Known::Load(b, size2, signed2, wide2)) => a == b && size == size2 && signed == signed2 && wide == wide2,
             (Known::Bin(op, wide, a, b), Known::Bin(op2, wide2, a2, b2)) => op == op2 && wide == wide2 && a == a2 && b == b2,
             (Known::High(signed, a, b), Known::High(signed2, a2, b2)) => signed == signed2 && a == a2 && b == b2,
-            (Known::ShiftZeros(a, b), Known::ShiftZeros(a2, b2)) => a == a2 && b == b2,
+            (Known::ShiftZeros(wide, a, b), Known::ShiftZeros(wide2, a2, b2)) => wide == wide2 && a == a2 && b == b2,
             (Known::Shift(left, wide, a, b), Known::Shift(left2, wide2, a2, b2)) => left == left2 && wide == wide2 && a == a2 && b == b2,
             (Known::Lea(a), Known::Lea(b)) => a == b,
             (Known::FLoad(a, single), Known::FLoad(b, single2)) => a == b && single == single2,
@@ -18250,7 +18355,7 @@ impl Graph {
                         g.hints[*rem].push(Hint::Reg(RDX));
                     }
                     // the count of a shift is in cl
-                    Ins::Shift { dst, a, count: Op::R(count), .. } | Ins::ShiftZeros { dst, a, count: Op::R(count) } => {
+                    Ins::Shift { dst, a, count: Op::R(count), .. } | Ins::ShiftZeros { dst, a, count: Op::R(count), .. } => {
                         changed = bit(RCX);
                         spared = Some(*count);
                         g.forbidden[*dst] |= changed;
@@ -18997,7 +19102,7 @@ fn unclean(f: &Func) -> Vec<bool> {
         .iter()
         .flat_map(|b| &f.blocks[*b].ins)
         .filter_map(|ins| match ins {
-            Ins::ShiftZeros { dst, count: Op::I(32..=63), .. } | Ins::Bin { op: BinOp::And, dst, b: Op::I(0..=0x7FFF_FFFF), .. } if writes[*dst] == 1 => Some(*dst),
+            Ins::ShiftZeros { wide: true, dst, count: Op::I(32..=63), .. } | Ins::Bin { op: BinOp::And, dst, b: Op::I(0..=0x7FFF_FFFF), .. } if writes[*dst] == 1 => Some(*dst),
             _ => None,
         })
         .collect();
@@ -20484,18 +20589,19 @@ impl Emit<'_, '_, '_> {
                     self.emit(&format!("mov {}, {}", self.r(*dst, 4), name(result, 4)));
                 }
             }
-            Ins::ShiftZeros { dst, a, count } => {
+            Ins::ShiftZeros { wide, dst, a, count } => {
+                let size = if *wide { 8 } else { 4 };
                 if let Op::R(count) = count
                     && self.reg[*count] != RCX
                 {
                     self.emit(&format!("mov ecx, {}", self.r(*count, 4)));
                 }
                 if self.reg[*dst] != self.reg[*a] {
-                    self.emit(&format!("mov {}, {}", self.r(*dst, 8), self.r(*a, 8)));
+                    self.emit(&format!("mov {}, {}", self.r(*dst, size), self.r(*a, size)));
                 }
                 match count {
-                    Op::I(c) => self.emit(&format!("shr {}, {c}", self.r(*dst, 8))),
-                    Op::R(_) => self.emit(&format!("shr {}, cl", self.r(*dst, 8))),
+                    Op::I(c) => self.emit(&format!("shr {}, {c}", self.r(*dst, size))),
+                    Op::R(_) => self.emit(&format!("shr {}, cl", self.r(*dst, size))),
                 }
             }
             Ins::Turn { wide, dst, a, by } => {
@@ -22595,6 +22701,7 @@ fn finish(f: &mut Func) {
     or_tests(f);
     chains(f);
     scaled_indexes(f);
+    shifted_zeros(f);
     zeros_by_itself(f);
     leas(f);
     // (and the addresses those made, `[base+index*4]` of a `u32`)
@@ -22916,8 +23023,10 @@ fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: boo
     }
     // (the callee-saved vector registers it uses: 16 bytes each in the frame)
     let mut saved_xmm = Vec::new();
+    // (a vector loop picks its own, see `Emit::kernel`: on Windows its callers count on those above the first six too)
+    let own = if returns && callee_saved(os) & ALL_XMM != 0 { kernels_registers(cg, &f, &reg, &slot_at) } else { 0 };
     for r in float_preference(os) {
-        if returns && callee_saved(os) & bit(*r) != 0 && reg.contains(r) {
+        if returns && callee_saved(os) & bit(*r) != 0 && (reg.contains(r) || own & bit(*r) != 0) {
             saved_xmm.push((*r, 0));
         }
     }

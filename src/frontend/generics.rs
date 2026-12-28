@@ -469,6 +469,12 @@ fn lists_written(mut tokens: Vec<Tok>, own_range: bool) -> (Vec<Tok>, bool) {
             let of = out.len() >= 2 && matches!(out[out.len() - 2].0, Token::Dot | Token::ColonColon);
             if of || !matches!(f.as_str(), "any" | "all") {
                 let end = tokens[close].1;
+                // (`list(...)` of one: the list itself)
+                if f == "list" && !of {
+                    out.pop();
+                    (tokens[i].0, tokens[close].0) = (Token::LBracket, Token::RBracket);
+                    continue;
+                }
                 tokens.insert(close, (Token::RBracket, end));
                 tokens.insert(i + 1, (Token::LBracket, span));
                 out.push(taken(&mut tokens[i]));
@@ -501,7 +507,8 @@ fn lists_written(mut tokens: Vec<Tok>, own_range: bool) -> (Vec<Tok>, bool) {
         // made, `sum(range(n))` and `x in range(a, b)`
         if name == Some("range") && !own_range && next(1) == Some(&Token::LParen) {
             let before = out.last().map(|(t, _)| t);
-            let summed = before == Some(&Token::LParen) && word(out.len().checked_sub(2).and_then(|k| out.get(k))) == Some("sum") && !(out.len() >= 3 && out[out.len() - 3].0 == Token::Dot);
+            let given_to = |f: &str| before == Some(&Token::LParen) && word(out.len().checked_sub(2).and_then(|k| out.get(k))) == Some(f) && !(out.len() >= 3 && out[out.len() - 3].0 == Token::Dot);
+            let (summed, listed) = (given_to("sum"), given_to("list"));
             let alone = || {
                 let mut depth = 0;
                 let close = (i + 1..tokens.len()).find(|&k| {
@@ -532,8 +539,8 @@ fn lists_written(mut tokens: Vec<Tok>, own_range: bool) -> (Vec<Tok>, bool) {
             };
             if let Some(made) = made {
                 any = true;
-                if summed && made.starts_with("__sf_range_sum") {
-                    // (`sum(...)` around it stays as brackets)
+                if summed && made.starts_with("__sf_range_sum") || listed && alone() {
+                    // (`sum(...)` around it stays as brackets, and so does `list(...)`: it's the list itself)
                     out.remove(out.len() - 2);
                 }
                 out.push((Token::Identifier(made.to_string()), span));
