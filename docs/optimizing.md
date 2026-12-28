@@ -80,15 +80,15 @@ Snake's executables at each level (bytes):
 
 | Target | Backend | `-O0` | `-O2` | `-O2 --no-checks` | `-O3` | `-O3 --no-checks` | `-Os` | `-Os --no-checks` |
 |---|---|---|---|---|---|---|---|---|
-| `windows-x64` | `masm` | 7,680 | 7,680 | 5,120 | 7,680 | 5,120 | 5,632 | 4,096 |
-| `windows-x64` | `nasm` | 8,192 | 8,192 | 5,632 | 8,192 | 5,632 | 5,632 | 4,096 |
-| `windows-x64` | `fasm` | 7,680 | 7,168 | 5,632 | 7,168 | 5,632 | 5,632 | 4,608 |
-| `windows-x86` | `masm` | 15,872 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
-| `windows-x86` | `nasm` | 15,872 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
-| `windows-x86` | `fasm` | 15,872 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
+| `windows-x64` | `masm` | 7,168 | 6,656 | 5,120 | 6,656 | 5,120 | 6,144 | 4,096 |
+| `windows-x64` | `nasm` | 7,168 | 6,656 | 5,120 | 6,656 | 5,120 | 6,144 | 4,096 |
+| `windows-x64` | `fasm` | 7,168 | 6,656 | 5,632 | 6,656 | 5,632 | 5,632 | 4,096 |
+| `windows-x86` | `masm` | 13,824 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
+| `windows-x86` | `nasm` | 13,824 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
+| `windows-x86` | `fasm` | 13,824 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
 
 [`plain.sf`](../examples/snake/plain.sf), the same game written as `snake.c` is, compares the two
-compilers on one program (64-bit Windows): its executable is 6,656 bytes at `-Os` (3,072 with
-`--no-checks`), where gcc's of `snake.c` is 11,776 (Cygwin, which needs its DLL) or 19,968
+compilers on one program (64-bit Windows): its executable is 5,120 bytes at `-Os` (3,072 with
+`--no-checks`), where gcc's of `snake.c` is 11,264 (Cygwin, which needs its DLL) or 19,456
 (MinGW), most of it C's start-up code. The code alone, for it and four more programs, is compared
 in [Programs written twice](benchmarks.md#programs-written-twice-surf-and-gcc-compared).
