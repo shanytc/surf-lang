@@ -15,10 +15,13 @@ the tables of SSE2.
     python3 scripts/rivals.py --only intmap,sort # some of them
     python3 scripts/rivals.py --levels O0,O1,O2,O3,Os --cpus sse2,avx2
     python3 scripts/rivals.py --surf path/to/surf.exe --runs 3
+    python3 scripts/rivals.py --levels O2 --cpus sse2 --readme   # and put them in README.md and docs/benchmarks.md
 
 Rivals that aren't installed are left out. Only the standard library of Python 3.8 or later.
 """
 import argparse
+import json
+import math
 import os
 import shutil
 import statistics
@@ -33,6 +36,8 @@ PROGRAMS = ["bytes", "fib", "intmap", "sort", "strings", "wordcount", "trees", "
 WINDOWS = os.name == "nt"
 EXE = ".exe" if WINDOWS else ""
 LIMIT = 60
+# (the last run's numbers for the README)
+SAVED = ROOT / "target" / "rivals.json"
 # (the core each run is pinned to: `--core`, or one in the last half, away from the first few, which
 # the system and other programs use most, and in many CPUs with a cache of its own)
 CORE = (os.cpu_count() or 4) * 5 // 8
@@ -172,8 +177,14 @@ def main():
     parser.add_argument("--levels", default="O3,Os", help=f"of {','.join(LEVELS)}, with commas between")
     parser.add_argument("--cpus", default="sse2,avx2", help=f"of {','.join(CPUS)}, with commas between")
     parser.add_argument("--core", type=int, default=CORE, help="the core each run is pinned to: a quiet one")
+    parser.add_argument("--readme", action="store_true", help="write the tables into docs/benchmarks.md and what they come to into README.md (every program and rival, at one level and for one kind of CPU)")
+    parser.add_argument("--saved", action="store_true", help="with --readme: the numbers of the last run, not new ones")
     args = parser.parse_args()
+    if args.readme and (args.only or args.rivals or "," in args.levels + args.cpus):
+        sys.exit("--readme writes every program's numbers against every rival, at one level and for one kind of CPU")
     globals()["CORE"] = args.core
+    if args.readme and args.saved:
+        return write_readme(**json.loads(SAVED.read_text(encoding="utf-8")))
     programs = args.only.split(",") if args.only else PROGRAMS
     surf = str(Path(args.surf).resolve()) if args.surf else None
     if not surf:
@@ -181,7 +192,11 @@ def main():
         surf = str(Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release" / f"surf{EXE}")
     for level in args.levels.split(","):
         for cpu in args.cpus.split(","):
-            compare(surf, programs, level, cpu, args.runs, args.rivals and args.rivals.split(","))
+            measured = compare(surf, programs, level, cpu, args.runs, args.rivals and args.rivals.split(","))
+            if args.readme:
+                numbers = {"measured": measured, "level": level, "cpu": cpu, "times_run": args.runs}
+                SAVED.write_text(json.dumps(numbers), encoding="utf-8")
+                write_readme(**numbers)
 
 
 def compare(surf, programs, level, cpu, times_run, rivals=None):
@@ -247,6 +262,85 @@ def compare(surf, programs, level, cpu, times_run, rivals=None):
         print("\n".join("| " + " | ".join(row) + " |" for row in table) + "\n")
     if cpu == "sse2" and any(name.startswith("MSVC") for name, _ in made):
         print("(MSVC's own library looks for AVX2 as it runs, to copy memory with; the program's code is SSE2's.)\n")
+    return [name for name, _ in made], {"time": times, "memory": memories, "size": sizes, "build": build_times}
+
+
+def number(cell):
+    """The number in a table's cell, or None (a program that isn't there, or that failed)."""
+    try:
+        return float(cell.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def standing(rows):
+    """How many of `rows` Surf (its first numbers) wins, ties and loses against the best of the others, as the numbers are shown."""
+    won = tied = lost = 0
+    for row in rows:
+        own, others = number(row[1]), [n for n in map(number, row[2:]) if n is not None]
+        if own is None or not others:
+            lost += own is None
+            continue
+        best = min(others)
+        won, tied, lost = won + (own < best), tied + (own == best), lost + (own > best)
+    return won, tied, lost
+
+
+def times_surf(rows, column):
+    """What the compiler in `column` takes for each 1 that Surf does: the geometric mean over the rows both have."""
+    ratios = [math.log(theirs / own) for row in rows for own, theirs in [(number(row[1]), number(row[column]))] if own and theirs]
+    return math.exp(sum(ratios) / len(ratios)) if ratios else None
+
+
+def written_between(path, name, lines):
+    """`lines` put in the file at `path` between its marks `<!-- name:start -->` and `<!-- name:end -->`."""
+    text = path.read_bytes().decode()
+    newline = "\r\n" if "\r\n" in text else "\n"
+    text = text.replace("\r\n", "\n")
+    start, end = f"<!-- {name}:start -->\n", f"<!-- {name}:end -->"
+    if start not in text or end not in text:
+        sys.exit(f"{path.name} has no `{start.strip()}` ... `{end}` section")
+    before, rest = text.split(start, 1)
+    text = before + start + "\n".join(lines) + "\n" + end + rest.split(end, 1)[1]
+    path.write_bytes(text.replace("\n", newline).encode())
+    print(f"(written into {path.relative_to(ROOT)})")
+
+
+def write_readme(measured, level, cpu, times_run):
+    """What the tables come to (what Surf loses too) and the programs' speed in README.md, and every number in docs/benchmarks.md."""
+    names, tables = measured
+    short = [name.split()[0] + ("+" if name.endswith("adjusted") else "") for name in names]
+    flags = ", ".join(f"{s} `{n.split()[1]}`" for s, n in zip(short, names) if not s.endswith("+"))
+    kinds = [("time", "Speed", "milliseconds a run takes"), ("memory", "Memory", "the most a run holds at once, MB"), ("size", "File size", "the program's file, KB"), ("build", "Build time", "milliseconds to compile it")]
+
+    def table_of(kind, up, variations):
+        lines = [f"| Program | {' | '.join(short)} |", "|---|" + "---:|" * len(short)]
+        for row in tables[kind]:
+            name, *varied = row[0].split(" ", 1)
+            if varied and not variations:
+                continue
+            best = min((n for n in map(number, row[1:]) if n is not None), default=None)
+            cells = [f"**{c}**" if number(c) is not None and number(c) == best else c for c in row[1:]]
+            lines.append(f"| [{name}]({up}bench/{name}){' ' + varied[0] if varied else ''} | " + " | ".join(cells) + " |")
+        return lines
+
+    how = (f"Flags: {flags}, for the same kind of CPU ({cpu.upper()}). Each number is the median of {times_run} runs on one core of the same machine (64-bit Windows); "
+           "build times are the quickest of three clean builds (Zig and Blood: one). Rust+ is Rust with what a Rust programmer would change for speed.")
+    rows = len(tables["time"])
+    front = [f"{rows // 2} programs, each with a variation on other data, so {rows} results for each compiler. Surf against the best of the others in each:", "",
+             "| | Won | Tied | Lost |", "|---|---:|---:|---:|"]
+    front += [f"| **{title}** | " + " | ".join(map(str, standing(tables[kind]))) + " |" for kind, title, _ in kinds]
+    front += ["", "What each compiler's programs take for every 1.00 that Surf's do (geometric mean; above 1.00, Surf is better):", "",
+              f"| | {' | '.join(short[1:])} |", "|---|" + "---:|" * (len(short) - 1)]
+    for kind, title, _ in kinds:
+        ratios = [times_surf(tables[kind], k) for k in range(2, len(short) + 1)]
+        front.append(f"| **{title}** | " + " | ".join("-" if r is None else f"{r:.2f}" for r in ratios) + " |")
+    front += ["", "Milliseconds a run takes, the quickest in bold:", "", *table_of("time", "", False), "", how]
+    written_between(ROOT / "README.md", "rivals", front)
+    full = [how]
+    for kind, title, what in kinds:
+        full += ["", f"### {title}: {what}", "", *table_of(kind, "../", True)]
+    written_between(ROOT / "docs" / "benchmarks.md", "rivals", full)
 
 
 if __name__ == "__main__":

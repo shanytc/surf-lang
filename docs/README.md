@@ -10,9 +10,13 @@ How to build, run and test Surf programs with the `surf` compiler, on Windows, L
 | [Targets](targets.md) | Windows, Linux and macOS, 32- and 64-bit; what each needs; building for another system |
 | [Backends and linkers](backends-and-linkers.md) | MASM, NASM and FASM; the `masm`, `msvc`, `lld`, `golink`, `direct` and `cc` linkers; defaults; where tools are found |
 | [Installing tools (`--setup`)](setup.md) | What `--setup` downloads, from where, how it is verified and where it goes |
+| [Language guide](guide/README.md) | The language by example, a page for each part of it |
+| [Example programs](examples.md) | A game, algorithms, twelve sorts |
+| [Benchmarks](benchmarks.md) | Surf measured against gcc, MSVC, Rust, FTLC, Zig and Blood |
+| [Optimizing](optimizing.md) | What each level does, and the code it makes |
 | [Testing](testing.md) | The test suite: comparison against C on every target, random programs, CLI and README checks, CI |
 
-The language itself is shown by example in the [main README](../README.md).
+The language itself is shown by example in the [language guide](guide/README.md).
 
 ## In one minute
 

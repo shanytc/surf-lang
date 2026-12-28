@@ -1,5 +1,5 @@
-//! The README and the docs are the language's de facto spec: every ```c example in README.md
-//! and docs/*.md must be followed by a ```bash block holding its output, and compiling and
+//! The README and the docs are the language's de facto spec: every ```c example in README.md,
+//! docs/*.md and docs/guide/*.md must be followed by a ```bash block holding its output, and compiling and
 //! running the example with every backend must print that output (compared line by line,
 //! ignoring trailing whitespace and trailing blank lines).
 
@@ -17,9 +17,8 @@ struct Example {
 fn readme_examples_print_their_documented_output() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = vec![root.join("README.md")];
-    let mut docs: Vec<_> = std::fs::read_dir(root.join("docs"))
-        .map(|entries| entries.filter_map(|e| e.ok().map(|e| e.path())).collect())
-        .unwrap_or_default();
+    let folder = |name: &str| std::fs::read_dir(root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")).filter_map(|e| e.ok().map(|e| e.path()));
+    let mut docs: Vec<_> = folder("docs").chain(folder("docs/guide")).collect();
     docs.retain(|p| p.extension().is_some_and(|e| e == "md"));
     docs.sort();
     files.extend(docs);
@@ -30,7 +29,8 @@ fn readme_examples_print_their_documented_output() {
         let name = path.strip_prefix(root).unwrap().display().to_string().replace('\\', "/");
         examples.extend(extract_examples(&text, &name));
     }
-    assert!(!examples.is_empty(), "no ```c examples found in README.md or docs/");
+    // (the guide's are most of them: none found there would say that it moved)
+    assert!(examples.iter().filter(|e| e.file.starts_with("docs/guide/")).count() > 50, "few ```c examples found in docs/guide/");
 
     let failures: Vec<String> = common::parallel_map(&examples.iter().enumerate().collect::<Vec<_>>(), |(i, ex)| {
         let at = format!("\"{}\" ({} line {})", ex.title, ex.file, ex.line);

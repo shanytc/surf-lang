@@ -4385,7 +4385,7 @@ fn numpy_spellings(tokens: &mut Vec<Tok>, aliases: &[String], names: &[String], 
             ("linalg.matrix_rank", list) => method_of("rank", list),
             ("linalg.matrix_power", list) => method_of("power", list),
             _ => {
-                errors.push(Diagnostic::error(format!("numpy's `{function}` isn't one Surf has, as it's written here")).label(at, "called here").help("see the README's matrices: numpy's functions Surf has, and how they're written"));
+                errors.push(Diagnostic::error(format!("numpy's `{function}` isn't one Surf has, as it's written here")).label(at, "called here").help("see the guide's matrices (docs/guide/arrays-and-pointers.md): numpy's functions Surf has, and how they're written"));
                 None
             }
         };

@@ -86,7 +86,7 @@ On 32-bit targets ints and pointers are both 4 bytes. On 64-bit targets:
 - **Ints stay 32-bit.** Arithmetic is done on 32 bits and sign-extended, so `2147483647 + 1` wraps to
   `-2147483648` on every target, and `malloc(n * 4)` arrays of ints work everywhere.
 - **Pointers are 64-bit.** The compiler knows which values are pointers, and what they point to, from
-  their [types](../README.md#types): written ones (`p: **int`, `int* q`), and for variables declared
+  their [types](guide/types.md#types): written ones (`p: **int`, `int* q`), and for variables declared
   without one, from how values are made and used (`&x`, `malloc(...)`, `*p` and `p[i]`, stores
   through pointers, values passed to and returned from functions). So `(*pp)[0]` loads an 8-byte
   pointer and then a 4-byte int, and `p + 1` steps 8 bytes for a pointer to pointers but 4 for a

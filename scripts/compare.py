@@ -10,11 +10,11 @@ A run's time is its own: the processor's cycles it takes on Windows, the process
 elsewhere (not the time that passes, which other programs take some of), the least of seven;
 a program's builds, gcc's and Surf's, are run in turns, a run of each and then another, so
 what the rest of the machine does meanwhile (which slows the processor's clock) falls on all alike.
-It prints them as Markdown tables. With --readme it writes them into README.md, between the
+It prints them as Markdown tables. With --readme it writes them into docs/benchmarks.md, between the
 `<!-- compare:start -->` and `<!-- compare:end -->` lines.
 
     python3 scripts/compare.py              # print the tables
-    python3 scripts/compare.py --readme     # and put them in README.md
+    python3 scripts/compare.py --readme     # and put them in docs/benchmarks.md
     python3 scripts/compare.py --sizes      # sizes only (quick)
     python3 scripts/compare.py --only Sorts # one program
 
@@ -299,7 +299,7 @@ def best_of_built(ccs, built, costs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--readme", action="store_true", help="write the tables into README.md")
+    parser.add_argument("--readme", action="store_true", help="write the tables into docs/benchmarks.md")
     parser.add_argument("--sizes", action="store_true", help="measure sizes only")
     parser.add_argument("--surf", help="the surf executable to use")
     parser.add_argument("--only", metavar="NAME", help="measure this program only (as named in the tables)")
@@ -472,18 +472,18 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     print(table)
     if args.readme:
-        readme = ROOT / "README.md"
+        readme = ROOT / "docs" / "benchmarks.md"
         text = readme.read_bytes().decode()
         newline = "\r\n" if "\r\n" in text else "\n"
         text = text.replace("\r\n", "\n")
         start, end = "<!-- compare:start -->\n", "<!-- compare:end -->"
         if start not in text or end not in text:
-            sys.exit("README.md has no `<!-- compare:start -->` ... `<!-- compare:end -->` section")
+            sys.exit("docs/benchmarks.md has no `<!-- compare:start -->` ... `<!-- compare:end -->` section")
         before, rest = text.split(start, 1)
         after = rest.split(end, 1)[1]
         text = before + start + table + "\n" + end + after
         readme.write_bytes(text.replace("\n", newline).encode())
-        print("\n(written into README.md)")
+        print("\n(written into docs/benchmarks.md)")
 
 
 if __name__ == "__main__":

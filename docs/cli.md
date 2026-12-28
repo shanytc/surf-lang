@@ -18,7 +18,7 @@ target and backend, assembles it, and links it. Options can come in any order.
 | `-l`, `--linker <name>` | the backend's own toolchain | how the executable is made: `masm`, `direct`, `msvc`, `lld`, `golink` or `cc`; see [Linkers](#choosing-a-linker--l) |
 | `-o`, `--output <path>` | `FILE`'s name, in the current directory | where the result goes |
 | `--emit <asm\|obj\|exe>` | `exe` | stop after generating assembly, after assembling, or build the program |
-| `-O0`, `-O1`, `-O2`, `-O3` (`-O` is `-O2`) | `-O2` | how much to optimize: hardly (the quickest to build), all but doing several rounds of a loop at once, or everything (on 64-bit targets `-O2` and `-O3` make the same code); every level gives the same results; see [Optimizing](../README.md#optimizing) |
+| `-O0`, `-O1`, `-O2`, `-O3` (`-O` is `-O2`) | `-O2` | how much to optimize: hardly (the quickest to build), all but doing several rounds of a loop at once, or everything (on 64-bit targets `-O2` and `-O3` make the same code); every level gives the same results; see [Optimizing](optimizing.md) |
 | `--clean` | off | build all of the program: see [Building again after a change](#building-again-after-a-change---clean) |
 | `-r`, `--run` | off | run the program after building it, and exit with its exit code |
 | `-v`, `--verbose` | off | print the IR, the generated assembly and the tools used |
@@ -26,7 +26,7 @@ target and backend, assembles it, and links it. Options can come in any order.
 | `--linker-path <path>` | found automatically | use this linker executable |
 | `--no-checks` | off | don't check indexes, divisors and null pointers while the program runs, as C doesn't: smaller and faster code, but an index out of range, a division by zero or a null pointer used goes unnoticed (or crashes) instead of stopping the program with its message |
 | `--cpu <name>` | `sse2` | the x86 instruction sets the program may use, as gcc's `-march` says: `sse2` (every 64-bit processor has it), `avx2` (Intel since 2013, AMD since 2015), `avx512` (AVX-512 F, BW, DQ and VL), or `native` (what the machine compiling has). At `-O3` on 64-bit targets, loops through arrays are done as many elements at a time as its vector registers hold (16, 32 or 64 bytes); a program built for more than SSE2 checks the processor as it starts and stops with `error: this program needs a CPU with AVX2 (it was built with --cpu avx2)` if it hasn't them. Every `--cpu` gives the same results |
-| `-D NAME[=value]` (also `-DNAME`) | | define `NAME` (as `1`, or as `value`) for the program's `#ifdef`s and macros; see [the preprocessor](../README.md#the-preprocessor-and-macros) |
+| `-D NAME[=value]` (also `-DNAME`) | | define `NAME` (as `1`, or as `value`) for the program's `#ifdef`s and macros; see [the preprocessor](guide/programs.md#the-preprocessor-and-macros) |
 | `--setup [target]` | `all` | download and install tools, then exit; see [Installing tools](setup.md) |
 | `--force` | off | with `--setup`: reinstall even if already installed |
 | `-h`, `--help` | | print the usage text |

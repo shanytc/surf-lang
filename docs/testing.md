@@ -27,8 +27,8 @@ that can run on the machine:
 
 Each is built at every level that makes its code another way: unoptimized (`-O0`), at the
 default level (`-O2`) and, on 64-bit targets, at `-O1`, `-O3` and `-Os` (see
-[Optimizing](../README.md#optimizing)), so optimizing can't change what a program does: the
-cases, the fuzzer's programs, the README's examples and Snake all run at each level, and so do
+[Optimizing](optimizing.md)), so optimizing can't change what a program does: the
+cases, the fuzzer's programs, the guide's examples and Snake all run at each level, and so do
 the programs that must stop with an error (an index out of range, a division by zero); every
 case and Snake also assemble at each level for the targets the machine can't run. On 64-bit
 targets everything also runs at `-O3` with each wider `--cpu` (`avx2`, `avx512`) the machine's
@@ -79,7 +79,7 @@ two for each of gcc's numbers.
 | `tests/examples.rs` | the programs in `examples/`: Snake builds as a game in every configuration (and assembles for the other targets), and its demo (`-D DEMO`) prints exactly what `snake.c`'s demo does, for both of its Surf versions (`main.sf`, in every style Surf has, and `plain.sf`, written as `snake.c` is) |
 | `tests/demos.rs` | the programs written twice, in C and in Surf as the C is written (`examples/blocks`, `mines`, `words`, `crunch`), and `examples/sorts`, twelve sorts that are a file each in Surf and one file of C: each demo (`-D DEMO`) must print exactly what its C version's does, in every configuration and at every level; each program builds without `DEMO` too, and assembles for the targets this machine can't run |
 | `tests/memory.rs` | Linux only, under valgrind: the cases that hold strings (in variables, structs, classes, arrays, globals and the data of enums' values) give back every block they got by the time they end, and none reads or writes memory it doesn't hold, in every 64-bit configuration at every level. (A string freed too late or too early shows in no program's output.) Cases that leave their own `malloc`s unfreed, as their C twins do, are checked for bad reads and writes only; and two C programs with those mistakes check that valgrind reports them |
-| `tests/readme.rs` | every ```` ```c ```` example in `README.md` and `docs/*.md` is followed by a ```` ```bash ```` block with its output, and prints it in every configuration |
+| `tests/readme.rs` | every ```` ```c ```` example in `README.md`, `docs/*.md` and `docs/guide/*.md` is followed by a ```` ```bash ```` block with its output, and prints it in every configuration |
 | `tests/errors.rs` | every `tests/errors/<name>.sf` fails to compile with exactly the errors in `<name>.stderr` |
 | `tests/cli.rs` | the command line: every target × backend × linker combination that is installed, objects for every target, `--emit`, `-o`, `--run` exit codes, division by zero stopping a program (exit code 1, the message and its location on stderr), error messages, `--setup` |
 | `tests/masm32.rs` | MASM-specific checks of the generated 32-bit assembly (and that `-O2` folds constants away) |
