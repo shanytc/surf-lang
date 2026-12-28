@@ -39,7 +39,7 @@ pub(super) fn turns(f: &mut Func) {
                     }
                     // (what's turned is still what it was)
                     let first = *parts.iter().min()?;
-                    (!ins[first..i].iter().any(|n| n.defs().contains(&x))).then_some((x, bits - up, parts))
+                    (!ins[first..i].iter().any(|n| n.writes(x))).then_some((x, bits - up, parts))
                 };
                 turned(a, second).or_else(|| turned(second, a)).map(|(x, by, parts)| (Ins::Turn { wide, dst, a: x, by: by as u8 }, parts))
             } else {

@@ -97,7 +97,7 @@ pub(super) fn never_held(f: &mut Func, release: &[String]) {
                     if let Ins::Call { kept, .. } = ins {
                         kept.iter().flatten().for_each(|(slot, ..)| touch(*slot));
                     }
-                    for addr in ins.clone().addrs_mut() {
+                    for addr in ins.addrs() {
                         if let Base::Slot(slot) = addr.base {
                             touch(slot);
                         }

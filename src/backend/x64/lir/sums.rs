@@ -66,7 +66,7 @@ fn sums(f: &Func, ins: &[Ins], latch: &[V]) -> Vec<Sum> {
             if writes(on) != 1 || reads(on) != 1 {
                 break None;
             }
-            let Some(next) = (at + 1..ins.len()).find(|k| ins[*k].uses().contains(&on)) else { break None };
+            let Some(next) = (at + 1..ins.len()).find(|k| ins[*k].reads(on)) else { break None };
             on = match ins[next] {
                 Ins::Bin { op: BinOp::Add, wide: w, dst, a, b: Op::R(b) } if w == wide && a != b => {
                     first.get_or_insert(next);
@@ -122,18 +122,18 @@ fn turned(f: &mut Func, test: B) -> Option<()> {
     let up = ins.iter().position(|ins| matches!(ins, Ins::Bin { op: BinOp::Add, wide: false, dst, a, b: Op::I(1) } if *dst == i && *a == i))?;
     // (all else that reads the counter makes it 64 bits, before it's one more, for this round alone)
     let longer: Vec<(usize, V)> = ins.iter().enumerate().filter_map(|(at, ins)| if let Ins::Ext { dst, src } = ins && *src == i { Some((at, *dst)) } else { None }).collect();
-    let here = |v: V| ins.iter().map(|ins| ins.uses().iter().filter(|u| **u == v).count() as u32).sum::<u32>();
-    if longer.is_empty() || here(i) as usize != longer.len() + 1 || ins.iter().enumerate().any(|(at, ins)| at != up && ins.defs().contains(&i)) {
+    let here = |v: V| ins.iter().map(|ins| ins.times(v) as u32).sum::<u32>();
+    if longer.is_empty() || here(i) as usize != longer.len() + 1 || ins.iter().enumerate().any(|(at, ins)| at != up && ins.writes(i)) {
         return None;
     }
     if reads[i] != here(i) + 1 || longer.iter().any(|(at, v)| *at > up || writes[*v] != 1 || reads[*v] != here(*v)) {
         return None;
     }
-    if longer.iter().any(|(_, v)| ins.iter().enumerate().any(|(at, ins)| at > up && ins.uses().contains(v))) {
+    if longer.iter().any(|(_, v)| ins.iter().enumerate().any(|(at, ins)| at > up && ins.reads(*v))) {
         return None;
     }
     let end = match n {
-        Op::R(n) if !ins.iter().any(|ins| ins.defs().contains(&n)) => Some(n),
+        Op::R(n) if !ins.iter().any(|ins| ins.writes(n)) => Some(n),
         Op::I(_) => None,
         _ => return None,
     };
@@ -202,7 +202,7 @@ fn in_two_steps(f: &Func, ins: &[Ins], at: usize, reads: &[u32]) -> Option<(usiz
         return None;
     }
     for (k, one) in ins.iter().enumerate().skip(at + 1) {
-        if one.uses().contains(&product) {
+        if one.reads(product) {
             let Ins::Bin { op: BinOp::Add, wide: same, dst, a, b: Op::R(b) } = *one else { return None };
             let x = if a == product { b } else { a };
             // (the sum itself: what a round leaves for the next)
@@ -213,7 +213,7 @@ fn in_two_steps(f: &Func, ins: &[Ins], at: usize, reads: &[u32]) -> Option<(usiz
             let power = if less { by + 1 } else { by - 1 };
             return Some((k, (h, x, less, wide, dst, i64::from(power.trailing_zeros()))));
         }
-        if one.defs().contains(&h) || one.defs().contains(&product) {
+        if one.writes(h) || one.writes(product) {
             return None;
         }
     }
@@ -250,7 +250,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
     if block.ins.iter().any(|i| matches!(i, Ins::Call { .. } | Ins::Fill { .. })) {
         return None;
     }
-    let written = |v: V| block.ins.iter().filter(|ins| ins.defs().contains(&v)).count();
+    let written = |v: V| block.ins.iter().filter(|ins| ins.writes(v)).count();
     let end = match n {
         Op::R(n) if written(n) == 0 && n != i => Op::R(n),
         Op::I(n) => Op::I(n),
@@ -258,7 +258,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
     };
     // the counter, one more each round
     let up = |ins: &Ins, from: V, to: V| matches!(ins, Ins::Bin { op: BinOp::Add, wide: w, dst, a, b: Op::I(1) } if *w == wide && *a == from && *dst == to);
-    let step = block.ins.iter().find(|ins| ins.defs().contains(&i))?;
+    let step = block.ins.iter().find(|ins| ins.writes(i))?;
     let counts = match step {
         Ins::Mov { src: Op::R(next), .. } => written(*next) == 1 && block.ins.iter().any(|ins| up(ins, i, *next)),
         step => up(step, i, i),
@@ -303,9 +303,8 @@ fn four(f: &mut Func, head: B) -> Option<()> {
     let together = wide
         && bump.is_some()
         && block.ins.iter().enumerate().all(|(at, ins)| {
-            let mut ins = ins.clone();
-            let named = ins.addrs_mut().iter().filter(|a| matches!(a.base, Base::Reg(v) if v == i) || matches!(a.index, Some((v, _)) if v == i)).count();
-            Some(at) == bump || ins.uses().iter().filter(|v| **v == i).count() == named
+            let named = ins.addrs().filter(|a| matches!(a.base, Base::Reg(v) if v == i) || matches!(a.index, Some((v, _)) if v == i)).count();
+            Some(at) == bump || ins.times(i) == named
         });
     for round in 0..4 {
         for (at, ins_at) in block.ins.iter().enumerate() {

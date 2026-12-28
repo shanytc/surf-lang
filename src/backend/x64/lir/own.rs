@@ -102,7 +102,7 @@ fn fields(f: &Func, body: &HashSet<B>, names: &HashSet<V>) -> Option<Vec<(i64, H
                 Ins::Call { args, .. } if !args.iter().any(|(arg, _)| matches!(arg, Op::R(v) if names.contains(v))) => continue,
                 Ins::Call { .. } => return None,
                 Ins::Null { .. } | Ins::Mov { .. } => continue,
-                ins if ins.uses().iter().any(|v| names.contains(v)) => return None,
+                ins if ins.any_use(|v| names.contains(&v)) => return None,
                 _ => continue,
             };
             let (addr, how, written) = how?;
@@ -167,11 +167,11 @@ fn unseen(f: &Func, reaching: &HashSet<B>, names: &HashSet<V>) -> bool {
                 let safe = hardly_ever(symbol) || symbol.ends_with("__sf_str_release") || f.keep_not.contains(symbol) && ret.is_none_or(|r| !f.wide[r]);
                 args.iter().enumerate().all(|(i, (arg, _))| !matches!(arg, Op::R(v) if names.contains(v)) || safe && i == 0)
             }
-            ins => !ins.uses().iter().any(|v| names.contains(v)),
+            ins => !ins.any_use(|v| names.contains(&v)),
         }) && match &block.term {
             // (a test of whether it's null)
             Term::Br { cmp: Cmp::Regs(_, Op::I(_)) | Cmp::Test(..) | Cmp::Left(..) | Cmp::Right(..), .. } => true,
-            term => !term.uses().iter().any(|v| names.contains(v)),
+            term => !term.any_use(|v| names.contains(&v)),
         }
     })
 }
@@ -272,7 +272,7 @@ fn one_held(f: &mut Func, head: B, cells: &[V], named: &[HashSet<V>], held: &Has
         if held.contains(cell) || body.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| ins.defs().iter().any(|v| v == cell))) {
             continue;
         }
-        if !reaching.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| ins.defs().contains(cell))) {
+        if !reaching.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| ins.writes(*cell))) {
             continue;
         }
         let Some(fields) = fields(f, &body, names) else { continue };
@@ -320,7 +320,7 @@ fn through(f: &mut Func, head: B, body: &HashSet<B>, outside: &[B], cell: V, nam
     for &b in &f.order {
         if body.contains(&b) {
             for to in f.blocks[b].term.targets() {
-                let ends = matches!(f.blocks[to].term, Term::Never) && !f.blocks[to].ins.iter().any(|ins| ins.uses().iter().any(|v| names.contains(v)));
+                let ends = matches!(f.blocks[to].term, Term::Never) && !f.blocks[to].ins.iter().any(|ins| ins.any_use(|v| names.contains(&v)));
                 if !body.contains(&to) && !exits.contains(&to) && !ends {
                     exits.push(to);
                 }

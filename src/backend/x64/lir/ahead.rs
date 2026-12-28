@@ -92,14 +92,14 @@ fn asked(f: &Func, head: B, i: V, end: Op, wide: bool, whole: &[(V, i64)]) -> Op
     if ins.len() > 40 || !ins.iter().all(quiet) {
         return None;
     }
-    let given = |v: V| ins.iter().filter(|x| x.defs().contains(&v)).count();
+    let given = |v: V| ins.iter().filter(|x| x.writes(v)).count();
     match end {
         Op::R(n) if given(n) == 0 => {}
         Op::I(n) if n >= MANY => {}
         _ => return None,
     }
     // the counter, one more each round
-    let up = ins.iter().position(|x| x.defs().contains(&i))?;
+    let up = ins.iter().position(|x| x.writes(i))?;
     if given(i) != 1 || !matches!(ins[up], Ins::Bin { op: BinOp::Add, wide: w, dst, a, b: Op::I(1) } if w == wide && dst == i && a == i) {
         return None;
     }
@@ -120,7 +120,7 @@ fn asked(f: &Func, head: B, i: V, end: Op, wide: bool, whole: &[(V, i64)]) -> Op
             match given(v) {
                 0 => {}
                 1 => {
-                    let Some(made) = ins[..before].iter().position(|x| x.defs().contains(&v)) else {
+                    let Some(made) = ins[..before].iter().position(|x| x.writes(v)) else {
                         fine = false;
                         break;
                     };
@@ -176,7 +176,7 @@ fn asked(f: &Func, head: B, i: V, end: Op, wide: bool, whole: &[(V, i64)]) -> Op
                     again.push(one);
                     continue;
                 }
-                other if other.uses().iter().any(|u| counter.contains(u)) => fine = false,
+                other if other.any_use(|u| counter.contains(&u)) => fine = false,
                 Ins::Bin { op: BinOp::And, b: Op::I(mask @ 0..=0x7fff_ffff), .. } => {
                     most.insert(dst, *mask);
                 }

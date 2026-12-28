@@ -283,6 +283,9 @@ pub fn line_ends(text: &[char]) -> Vec<usize> {
     text.iter().enumerate().filter(|(_, c)| **c == '\n').map(|(i, _)| i).collect()
 }
 
+/// How many characters there's room for after a file's, when there's none.
+const ROOM: usize = 1 << 17;
+
 impl Sources {
     /// A program of one file.
     pub fn single(name: &str, text: &str) -> Sources {
@@ -312,7 +315,12 @@ impl Sources {
     /// `add`, with the text as characters, the line ending after it among them, and where its line endings are.
     pub fn add_read(&mut self, name: &str, chars: &[char], ends: &[usize]) -> usize {
         let start = self.text.len();
-        Arc::make_mut(&mut self.text).extend_from_slice(chars);
+        let text = Arc::make_mut(&mut self.text);
+        // (room for the files after it at once, what isn't used of it no memory: a text that grows is copied each time)
+        if text.capacity() - start < chars.len() {
+            text.reserve(chars.len() + ROOM);
+        }
+        text.extend_from_slice(chars);
         self.lines.extend(ends.iter().map(|at| start + at));
         self.files.push(SourceFile { name: name.to_string(), start, end: self.text.len(), library: false });
         self.files.len() - 1

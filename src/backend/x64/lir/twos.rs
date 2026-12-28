@@ -663,17 +663,17 @@ fn code_in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>, roots: 
             let there = code.iter().filter(|i| matches!(i, Ins::FSqrt { .. })).count();
             if if roots { there >= least } else { loops && there == 0 && code.iter().any(|i| matches!(i, Ins::FStore { .. })) } {
                 let mut live = live_out[b].clone();
-                f.blocks[b].term.uses().into_iter().for_each(|v| put(&mut live, v));
+                f.blocks[b].term.each_use(|v| put(&mut live, v));
                 for ins in f.blocks[b].ins[end..].iter().rev() {
                     ins.defs().into_iter().for_each(|d| take(&mut live, d));
-                    ins.uses().into_iter().for_each(|u| put(&mut live, u));
+                    ins.each_use(|u| put(&mut live, u));
                 }
                 let live: Vec<V> = ones(&live).filter(|v| *v < f.float.len() && f.float[*v]).collect();
                 f.pairing = b;
                 let others = others(f, b);
                 // (a loop of this one block: what a round leaves for the next)
                 // (not where a place is worked out in the round: what's read there can't be read before the loop)
-                let made = |v: V| f.blocks[b].ins.iter().any(|i| i.defs().contains(&v));
+                let made = |v: V| f.blocks[b].ins.iter().any(|i| i.writes(v));
                 let moves = code.iter().any(|i| matches!(i, Ins::FLoad { addr, .. } | Ins::FStore { addr, .. } if matches!(addr.base, Base::Reg(v) if made(v))));
                 let round = !moves && matches!(f.blocks[b].term, Term::Br { yes, no, .. } if yes == b || no == b);
                 if let Some((new, before)) = rewritten(f, &code, &live, &from, &others, round) {
@@ -700,7 +700,7 @@ fn others(f: &Func, b: B) -> Vec<(V, V, i64)> {
     let (_, writes) = counts(f);
     // element `index` of the array at `array`, elements of `bytes` bytes: (index, array, bytes)
     let element = |ins: &[Ins], pointer: V| -> Option<(V, V, i64)> {
-        let made = |v: V| if writes[v] == 1 { ins.iter().find(|i| i.defs().contains(&v)) } else { None };
+        let made = |v: V| if writes[v] == 1 { ins.iter().find(|i| i.writes(v)) } else { None };
         let Ins::Bin { op: BinOp::Add, wide: true, a: array, b: Op::R(offset), .. } = made(pointer)? else { return None };
         let Ins::Bin { op: BinOp::Mul, wide: true, a: index, b: Op::I(bytes), .. } = made(*offset)? else { return None };
         let Ins::Range { src, checked: false, .. } = made(*index)? else { return None };
@@ -719,10 +719,10 @@ fn others(f: &Func, b: B) -> Vec<(V, V, i64)> {
         }
         let (first, rounds) = (&f.blocks[before].ins, &f.blocks[b].ins);
         // (`i` is the same in all of the loop and the block before it)
-        let stays = |i: V| body.iter().chain([&before]).all(|x| f.blocks[*x].ins.iter().all(|ins| !ins.defs().contains(&i)));
+        let stays = |i: V| body.iter().chain([&before]).all(|x| f.blocks[*x].ins.iter().all(|ins| !ins.writes(i)));
         let above = |j: V, i: V| {
-            let starts = first.iter().filter(|ins| ins.defs().contains(&j)).count() == 1 && first.iter().any(|ins| matches!(ins, Ins::Bin { op: BinOp::Add, wide: false, dst, a, b: Op::I(1..=1_000_000) } if *dst == j && *a == i));
-            let mut steps = body.iter().flat_map(|x| &f.blocks[*x].ins).filter(|ins| ins.defs().contains(&j));
+            let starts = first.iter().filter(|ins| ins.writes(j)).count() == 1 && first.iter().any(|ins| matches!(ins, Ins::Bin { op: BinOp::Add, wide: false, dst, a, b: Op::I(1..=1_000_000) } if *dst == j && *a == i));
+            let mut steps = body.iter().flat_map(|x| &f.blocks[*x].ins).filter(|ins| ins.writes(j));
             let goes_up = steps.next().is_some_and(|ins| matches!(ins, Ins::Bin { op: BinOp::Add, wide: false, dst, a, b: Op::I(1) } if dst == a)) && steps.next().is_none();
             // (and stops before it could come round to `i` again)
             starts && goes_up && matches!(f.blocks[head].term, Term::Br { cc: Cc::L, wide: false, cmp: Cmp::Regs(v, _), yes, no } if v == j && body.contains(&yes) && !body.contains(&no))
@@ -752,7 +752,7 @@ fn places_first(ins: &mut [Ins]) {
         let mut to = at;
         while to > 0
             && matches!(ins[to - 1], Ins::FLoad { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FConst { .. })
-            && !ins[to - 1].uses().iter().any(|v| defs.contains(v))
+            && !ins[to - 1].any_use(|v| defs.contains(&v))
             && !ins[to - 1].defs().iter().any(|v| defs.contains(v) || uses.contains(v))
         {
             to -= 1;
@@ -786,7 +786,7 @@ fn enter(f: &mut Func, b: B, ins: Vec<Ins>) {
 /// The pointers written once that are a number of bytes from another place: from which, and how many.
 fn starts(f: &Func) -> HashMap<V, (Base, i64)> {
     let (_, writes) = counts(f);
-    let given = |v: V| f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter(|i| i.defs().contains(&v)).count() == 1;
+    let given = |v: V| f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter(|i| i.writes(v)).count() == 1;
     let mut from = HashMap::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
         match ins {

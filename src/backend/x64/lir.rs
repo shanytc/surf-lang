@@ -92,6 +92,31 @@ impl Few {
     }
 }
 
+/// What's told the registers an instruction reads or writes, one after another: a list of them (`Few`), or what's
+/// to be done with each (`Each`), without a list made.
+trait Told {
+    fn push(&mut self, v: usize);
+
+    fn push_all(&mut self, all: impl IntoIterator<Item = usize>) {
+        all.into_iter().for_each(|v| self.push(v));
+    }
+}
+
+impl Told for Few {
+    fn push(&mut self, v: usize) {
+        Few::push(self, v);
+    }
+}
+
+struct Each<F>(F);
+
+impl<F: FnMut(usize)> Told for Each<F> {
+    #[inline(always)]
+    fn push(&mut self, v: usize) {
+        self.0(v);
+    }
+}
+
 impl std::ops::Deref for Few {
     type Target = [usize];
 
@@ -363,7 +388,7 @@ impl Addr {
         Addr::at(Base::Slot(slot), 0)
     }
 
-    fn uses(&self, out: &mut Few) {
+    fn uses(&self, out: &mut impl Told) {
         if let Base::Reg(v) = self.base {
             out.push(v);
         }
@@ -509,7 +534,7 @@ enum Cmp {
 }
 
 impl Cmp {
-    fn uses(&self, out: &mut Few) {
+    fn uses(&self, out: &mut impl Told) {
         match self {
             Cmp::Regs(a, b) => {
                 out.push(*a);
@@ -850,6 +875,12 @@ impl Ins {
         matches!(self, Ins::Load { .. } | Ins::FLoad { .. } | Ins::BinMem { .. } | Ins::FBinMem { .. })
     }
 
+    /// Whether `v` is written.
+    fn writes(&self, v: V) -> bool {
+        self.defs().iter().any(|d| *d == v)
+    }
+
+    #[inline]
     fn defs(&self) -> Few {
         match self {
             Ins::Params(list) => list.iter().map(|(v, _)| *v).collect(),
@@ -990,47 +1021,79 @@ impl Ins {
 
     fn uses(&self) -> Few {
         let mut out = Few::new();
-        let op = |o: &Op, out: &mut Few| {
+        self.tell_uses(&mut out);
+        out
+    }
+
+    /// Each register read, as often as it is.
+    #[inline(always)]
+    fn each_use(&self, what: impl FnMut(V)) {
+        self.tell_uses(&mut Each(what));
+    }
+
+    /// How often `v` is read.
+    fn times(&self, v: V) -> usize {
+        let mut n = 0;
+        self.each_use(|u| n += (u == v) as usize);
+        n
+    }
+
+    /// Whether `v` is read.
+    fn reads(&self, v: V) -> bool {
+        self.times(v) > 0
+    }
+
+    /// Whether a register read is one `which` is true of.
+    #[inline(always)]
+    fn any_use(&self, mut which: impl FnMut(V) -> bool) -> bool {
+        let mut any = false;
+        self.each_use(|u| any = any || which(u));
+        any
+    }
+
+    #[inline]
+    fn tell_uses(&self, out: &mut impl Told) {
+        fn op(o: &Op, out: &mut impl Told) {
             if let Op::R(v) = o {
                 out.push(*v);
             }
-        };
+        }
         match self {
             Ins::Params(_) => {}
-            Ins::Mov { src, .. } => op(src, &mut out),
-            Ins::Lea { addr, .. } | Ins::Load { addr, .. } => addr.uses(&mut out),
+            Ins::Mov { src, .. } => op(src, out),
+            Ins::Lea { addr, .. } | Ins::Load { addr, .. } => addr.uses(out),
             Ins::Move16 { to, from } => {
-                to.uses(&mut out);
+                to.uses(out);
                 if let Some(from) = from {
-                    from.uses(&mut out);
+                    from.uses(out);
                 }
             }
-            Ins::Prefetch { addr } => addr.uses(&mut out),
+            Ins::Prefetch { addr } => addr.uses(out),
             Ins::Store { addr, src, .. } | Ins::MemBin { addr, src, .. } => {
-                addr.uses(&mut out);
-                op(src, &mut out);
+                addr.uses(out);
+                op(src, out);
             }
             Ins::Bin { a, b, .. } => {
                 out.push(*a);
-                op(b, &mut out);
+                op(b, out);
             }
             Ins::BinMem { a, addr, .. } => {
                 out.push(*a);
-                addr.uses(&mut out);
+                addr.uses(out);
             }
-            Ins::Set { cmp, .. } => cmp.uses(&mut out),
+            Ins::Set { cmp, .. } => cmp.uses(out),
             Ins::Adc { a, cmp, .. } => {
                 out.push(*a);
-                cmp.uses(&mut out);
+                cmp.uses(out);
             }
             Ins::Cmov { cmp, yes, no, .. } => {
-                cmp.uses(&mut out);
+                cmp.uses(out);
                 out.push(*yes);
                 out.push(*no);
             }
             Ins::Shift { a, count, .. } | Ins::ShiftZeros { a, count, .. } => {
                 out.push(*a);
-                op(count, &mut out);
+                op(count, out);
             }
             Ins::Un { a, .. } | Ins::Count { a, .. } | Ins::Turn { a, .. } => out.push(*a),
             Ins::Div { a, b, .. } | Ins::DivWide { a, b, .. } | Ins::MulHigh { a, b, .. } | Ins::DivRem { a, b, .. } => {
@@ -1040,28 +1103,28 @@ impl Ins {
             Ins::Ext { src, .. } | Ins::Narrow { src, .. } | Ins::Range { src, .. } | Ins::Zero { src, .. } | Ins::Null { src, .. } | Ins::Utf8 { src, .. } | Ins::DivBy { a: src, .. } => out.push(*src),
             Ins::Fill { to, from, .. } => {
                 out.push(*to);
-                out.extend(*from);
+                out.push_all(*from);
             }
             Ins::Call { args, .. } => {
                 for (arg, _) in args {
-                    op(arg, &mut out);
+                    op(arg, out);
                 }
             }
-            Ins::Vector(k) => k.uses(&mut out),
+            Ins::Vector(k) => k.uses(out),
             Ins::FConst { .. } => {}
             Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FAbs { a: src, .. } | Ins::FHead { a: src, .. } | Ins::FSteps { a: src, .. } | Ins::FPower { a: src, .. } | Ins::FSqrt { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FBits { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(*src),
             Ins::FWords { hi, lo, .. } => {
                 out.push(*hi);
-                out.extend(*lo);
+                out.push_all(*lo);
             }
-            Ins::FMulSub { a, b, c, .. } => out.extend([*a, *b, *c]),
+            Ins::FMulSub { a, b, c, .. } => out.push_all([*a, *b, *c]),
             Ins::FMantissa { a, .. } | Ins::FExponent { a, .. } | Ins::AddWide { a, .. } | Ins::PairSqrt { a, .. } | Ins::PairSecond { a, .. } => out.push(*a),
             Ins::PairConst { .. } => {}
-            Ins::PairOf { first, second, .. } | Ins::PairPick { a: first, b: second, .. } | Ins::PairMask { a: first, b: second, .. } => out.extend([*first, *second]),
+            Ins::PairOf { first, second, .. } | Ins::PairPick { a: first, b: second, .. } | Ins::PairMask { a: first, b: second, .. } => out.push_all([*first, *second]),
             Ins::PairZero { src, .. } => out.push(*src),
             Ins::PairLoad { first, second, .. } | Ins::Alike { first, second, .. } => {
-                first.uses(&mut out);
-                second.uses(&mut out);
+                first.uses(out);
+                second.uses(out);
             }
             Ins::Pair { a, b, .. } => {
                 out.push(*a);
@@ -1080,29 +1143,28 @@ impl Ins {
             Ins::FRaw { src, .. } | Ins::FOfRaw { src, .. } => out.push(*src),
             Ins::FBinMem { a, b, .. } => {
                 out.push(*a);
-                b.uses(&mut out);
+                b.uses(out);
             }
             Ins::FMulSubMem { a, b: other, c: mem, .. } | Ins::FMulMemSub { a, c: other, b: mem, .. } => {
-                out.extend([*a, *other]);
-                mem.uses(&mut out);
+                out.push_all([*a, *other]);
+                mem.uses(out);
             }
-            Ins::FLoad { addr, .. } => addr.uses(&mut out),
+            Ins::FLoad { addr, .. } => addr.uses(out),
             Ins::ExponentRow { a, at, .. } => {
                 out.push(*a);
-                at.uses(&mut out);
+                at.uses(out);
             }
             Ins::FStore { addr, src, .. } | Ins::PairStore { addr, src } => {
-                addr.uses(&mut out);
+                addr.uses(out);
                 out.push(*src);
             }
             Ins::FBin { a, b, .. } | Ins::FSet { a, b, .. } => {
                 out.push(*a);
                 out.push(*b);
             }
-            Ins::FSelect { a, b, yes, no, .. } => out.extend([*a, *b, *yes, *no]),
-            Ins::FSigned { a, of, .. } => out.extend([*a, *of]),
+            Ins::FSelect { a, b, yes, no, .. } => out.push_all([*a, *b, *yes, *no]),
+            Ins::FSigned { a, of, .. } => out.push_all([*a, *of]),
         }
-        out
     }
 
     fn uses_mut(&mut self) -> Vec<&mut V> {
@@ -1228,26 +1290,40 @@ impl Ins {
     }
 
     /// Its memory operands (and the address a `lea` makes).
-    fn addrs_mut(&mut self) -> Vec<&mut Addr> {
-        match self {
-            Ins::Lea { addr, .. } | Ins::Prefetch { addr } | Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::BinMem { addr, .. } | Ins::MemBin { addr, .. } | Ins::FLoad { addr, .. } | Ins::PairStore { addr, .. } | Ins::FStore { addr, .. } | Ins::ExponentRow { at: addr, .. } => vec![addr],
-            Ins::Set { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Cmov { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Adc { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } => vec![addr],
-            Ins::Move16 { to, from } => std::iter::once(to).chain(from.as_mut()).collect(),
-            Ins::PairLoad { first, second, .. } | Ins::Alike { first, second, .. } => vec![first, second],
-            Ins::FBinMem { b: FMem::At(addr), .. } | Ins::FMulSubMem { c: FMem::At(addr), .. } | Ins::FMulMemSub { b: FMem::At(addr), .. } => vec![addr],
-            _ => Vec::new(),
-        }
+    fn addrs(&self) -> impl Iterator<Item = &Addr> {
+        let both = match self {
+            Ins::Lea { addr, .. } | Ins::Prefetch { addr } | Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::BinMem { addr, .. } | Ins::MemBin { addr, .. } | Ins::FLoad { addr, .. } | Ins::PairStore { addr, .. } | Ins::FStore { addr, .. } | Ins::ExponentRow { at: addr, .. } => [Some(addr), None],
+            Ins::Set { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Cmov { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Adc { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } => [Some(addr), None],
+            Ins::Move16 { to, from } => [Some(to), from.as_ref()],
+            Ins::PairLoad { first, second, .. } | Ins::Alike { first, second, .. } => [Some(first), Some(second)],
+            Ins::FBinMem { b: FMem::At(addr), .. } | Ins::FMulSubMem { c: FMem::At(addr), .. } | Ins::FMulMemSub { b: FMem::At(addr), .. } => [Some(addr), None],
+            _ => [None, None],
+        };
+        both.into_iter().flatten()
+    }
+
+    fn addrs_mut(&mut self) -> impl Iterator<Item = &mut Addr> {
+        let both = match self {
+            Ins::Lea { addr, .. } | Ins::Prefetch { addr } | Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::BinMem { addr, .. } | Ins::MemBin { addr, .. } | Ins::FLoad { addr, .. } | Ins::PairStore { addr, .. } | Ins::FStore { addr, .. } | Ins::ExponentRow { at: addr, .. } => [Some(addr), None],
+            Ins::Set { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Cmov { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Adc { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } => [Some(addr), None],
+            Ins::Move16 { to, from } => [Some(to), from.as_mut()],
+            Ins::PairLoad { first, second, .. } | Ins::Alike { first, second, .. } => [Some(first), Some(second)],
+            Ins::FBinMem { b: FMem::At(addr), .. } | Ins::FMulSubMem { c: FMem::At(addr), .. } | Ins::FMulMemSub { b: FMem::At(addr), .. } => [Some(addr), None],
+            _ => [None, None],
+        };
+        both.into_iter().flatten()
     }
 
     /// The operands that can be numbers as well as registers.
-    fn numbers_mut(&mut self) -> Vec<&mut Op> {
-        match self {
-            Ins::Mov { src, .. } | Ins::Store { src, .. } | Ins::MemBin { src, .. } => vec![src],
-            Ins::Bin { b, .. } | Ins::Set { cmp: Cmp::Regs(_, b) | Cmp::Left(_, _, b), .. } | Ins::Cmov { cmp: Cmp::Regs(_, b) | Cmp::Left(_, _, b), .. } => vec![b],
-            Ins::Shift { count, .. } | Ins::ShiftZeros { count, .. } => vec![count],
-            Ins::Call { args, .. } => args.iter_mut().map(|(arg, _)| arg).collect(),
-            _ => Vec::new(),
-        }
+    fn numbers_mut(&mut self) -> impl Iterator<Item = &mut Op> {
+        let (one, args) = match self {
+            Ins::Mov { src, .. } | Ins::Store { src, .. } | Ins::MemBin { src, .. } => (Some(src), None),
+            Ins::Bin { b, .. } | Ins::Set { cmp: Cmp::Regs(_, b) | Cmp::Left(_, _, b), .. } | Ins::Cmov { cmp: Cmp::Regs(_, b) | Cmp::Left(_, _, b), .. } => (Some(b), None),
+            Ins::Shift { count, .. } | Ins::ShiftZeros { count, .. } => (Some(count), None),
+            Ins::Call { args, .. } => (None, Some(args)),
+            _ => (None, None),
+        };
+        one.into_iter().chain(args.into_iter().flatten().map(|(arg, _)| arg))
     }
 
     /// Whether it calls one of Surf's own math functions: nothing changes but its result.
@@ -1318,7 +1394,7 @@ enum FMem {
 }
 
 impl FMem {
-    fn uses(&self, out: &mut Few) {
+    fn uses(&self, out: &mut impl Told) {
         if let FMem::At(addr) = self {
             addr.uses(out);
         }
@@ -1334,12 +1410,43 @@ impl FMem {
 impl Term {
     fn uses(&self) -> Few {
         let mut out = Few::new();
+        self.tell_uses(&mut out);
+        out
+    }
+
+    /// Each register read, as often as it is.
+    #[inline(always)]
+    fn each_use(&self, what: impl FnMut(V)) {
+        self.tell_uses(&mut Each(what));
+    }
+
+    /// How often `v` is read.
+    fn times(&self, v: V) -> usize {
+        let mut n = 0;
+        self.each_use(|u| n += (u == v) as usize);
+        n
+    }
+
+    /// Whether `v` is read.
+    fn reads(&self, v: V) -> bool {
+        self.times(v) > 0
+    }
+
+    /// Whether a register read is one `which` is true of.
+    #[inline(always)]
+    fn any_use(&self, mut which: impl FnMut(V) -> bool) -> bool {
+        let mut any = false;
+        self.each_use(|u| any = any || which(u));
+        any
+    }
+
+    #[inline]
+    fn tell_uses(&self, out: &mut impl Told) {
         match self {
-            Term::Br { cmp, .. } => cmp.uses(&mut out),
+            Term::Br { cmp, .. } => cmp.uses(out),
             Term::Ret(Some(v)) => out.push(*v),
             Term::Ret(None) | Term::Open | Term::Never | Term::Jmp(_) => {}
         }
-        out
     }
 
     fn uses_mut(&mut self) -> Vec<&mut V> {
@@ -1556,7 +1663,7 @@ struct Kernel {
 }
 
 impl Kernel {
-    fn uses(&self, out: &mut Few) {
+    fn uses(&self, out: &mut impl Told) {
         out.push(self.counter);
         for last in &self.lasts {
             if let Op::R(v) = last {
@@ -1571,7 +1678,7 @@ impl Kernel {
                 out.push(*v);
             }
         }
-        out.extend(self.folds.iter().map(|f| f.from));
+        out.push_all(self.folds.iter().map(|f| f.from));
     }
 
     fn uses_mut<'a>(&'a mut self, out: &mut Vec<&'a mut V>) {
@@ -12426,10 +12533,10 @@ fn counts(f: &Func) -> (Vec<u32>, Vec<u32>) {
     for &b in &f.order {
         let block = &f.blocks[b];
         for ins in &block.ins {
-            ins.uses().into_iter().for_each(|u| reads[u] += 1);
+            ins.each_use(|u| reads[u] += 1);
             ins.defs().into_iter().for_each(|d| writes[d] += 1);
         }
-        block.term.uses().into_iter().for_each(|u| reads[u] += 1);
+        block.term.each_use(|u| reads[u] += 1);
     }
     (reads, writes)
 }
@@ -12464,15 +12571,50 @@ fn reverse_postorder(f: &Func) -> Vec<B> {
     order
 }
 
+/// The numbers registers are known to hold at a place in the code: those they hold all along (`always`: each written
+/// once), and those only from here on.
+struct Numbers<'a, T> {
+    here: HashMap<V, T>,
+    always: &'a HashMap<V, T>,
+}
+
+impl<T: Copy + PartialEq> Numbers<'_, T> {
+    fn get(&self, v: &V) -> Option<&T> {
+        self.always.get(v).or_else(|| self.here.get(v))
+    }
+
+    fn contains_key(&self, v: &V) -> bool {
+        self.get(v).is_some()
+    }
+
+    fn insert(&mut self, v: V, number: T) {
+        if !self.always.contains_key(&v) {
+            self.here.insert(v, number);
+        }
+    }
+
+    fn remove(&mut self, v: &V) {
+        self.here.remove(v);
+    }
+}
+
+impl<T: Copy + PartialEq> std::ops::Index<&V> for Numbers<'_, T> {
+    type Output = T;
+
+    fn index(&self, v: &V) -> &T {
+        self.get(v).expect("a register known to hold a number")
+    }
+}
+
 fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
     let mut changed = false;
     // (registers written once, with the address of a table no code changes: see `table_number`)
-    let (_, writes_once) = counts(f);
+    let (reads, writes) = counts(f);
     let mut symbols: HashMap<V, (String, i64)> = HashMap::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             if let Ins::Lea { dst, addr: Addr { base: Base::Symbol(s), index: None, disp } } = ins
-                && writes_once[*dst] == 1
+                && writes[*dst] == 1
                 && tables.contains_key(s)
             {
                 symbols.insert(*dst, (s.clone(), *disp));
@@ -12487,7 +12629,6 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
     }
     // a register written once, with a number, holds it wherever it's read: used in its place
     // where that's no longer (a small number, or the only use)
-    let (reads, writes) = counts(f);
     let mut always: HashMap<V, i64> = HashMap::default();
     // (and the floats that are one number all along)
     let mut numbers: HashMap<V, u64> = HashMap::default();
@@ -12502,7 +12643,7 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                 && writes[*dst] == 1
                 && (reads[*dst] == 1 || i8::try_from(*c).is_ok())
             {
-                always.insert(*dst, *c);
+                always.insert(*dst, if f.wide[*dst] { *c } else { CodeGen::int(*c) });
             }
         }
     }
@@ -12510,7 +12651,7 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
     let order = reverse_postorder(f);
     for i in 0..order.len() {
         let b = order[i];
-        let mut known: HashMap<V, i64> = match into[b][..] {
+        let known: HashMap<V, i64> = match into[b][..] {
             [only] if i > 0 => at_end[only].clone().unwrap_or_default(),
             // (where ways meet: the numbers every way seen gives alike; and where some are ways
             // round a loop not seen yet, only those in registers the loop doesn't write: a
@@ -12544,13 +12685,13 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
             }
             _ => HashMap::default(),
         };
-        known.extend(&always);
+        let mut known = Numbers { here: known, always: &always };
         let wide = &f.wide;
         let block = &mut f.blocks[b];
         // (divisor checks of numbers other than 0: they go)
         let mut sure = Vec::new();
         // the floats known here: a constant's negation is a constant too
-        let mut floats: HashMap<V, u64> = numbers.clone();
+        let mut floats = Numbers { here: HashMap::default(), always: &numbers };
         for (index, ins) in block.ins.iter_mut().enumerate() {
             match &*ins {
                 Ins::Zero { src, .. } if known.get(src).is_some_and(|c| *c != 0) => {
@@ -12722,9 +12863,7 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                 floats.insert(*dst, *bits);
             }
             for d in ins.defs() {
-                if !always.contains_key(&d) {
-                    known.remove(&d);
-                }
+                known.remove(&d);
             }
             if let Some((dst, c)) = copied {
                 known.insert(dst, c);
@@ -12754,7 +12893,7 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                 changed = true;
             }
         }
-        at_end[b] = Some(known);
+        at_end[b] = Some(known.here);
     }
     // (a division by a power of two is a multiplication by its inverse, to the last bit)
     for b in f.order.clone() {
@@ -12776,7 +12915,7 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
 /// The number at `addr` (`size` bytes, sign-extended if `signed`), if it's in one of `tables`
 /// (whose symbols the registers in `symbols` hold) at a place known: what the table starts with
 /// there, since no code changes it (see `read_only_tables`).
-fn table_number(addr: &Addr, size: u8, signed: bool, known: &HashMap<V, i64>, symbols: &HashMap<V, (String, i64)>, tables: &HashMap<String, (Vec<u8>, i64)>) -> Option<i64> {
+fn table_number(addr: &Addr, size: u8, signed: bool, known: &Numbers<i64>, symbols: &HashMap<V, (String, i64)>, tables: &HashMap<String, (Vec<u8>, i64)>) -> Option<i64> {
     let (symbol, start) = match &addr.base {
         Base::Symbol(s) => (s, 0),
         Base::Reg(r) => {
@@ -13316,7 +13455,7 @@ fn never_null_again(f: &mut Func) {
         let ins = &mut f.blocks[b].ins;
         for k in 1..ins.len() {
             let Ins::Null { src, .. } = ins[k] else { continue };
-            let first = (0..k).rev().take_while(|j| ins[*j].pure() && !ins[*j].defs().contains(&src)).filter(|j| matches!(ins[*j], Ins::Mov { src: Op::R(from), .. } if from == src)).last();
+            let first = (0..k).rev().take_while(|j| ins[*j].pure() && !ins[*j].writes(src)).filter(|j| matches!(ins[*j], Ins::Mov { src: Op::R(from), .. } if from == src)).last();
             if let Some(j) = first {
                 ins[j..=k].rotate_right(1);
             }
@@ -13564,7 +13703,7 @@ fn checked_again(f: &mut Func) {
     let made_of = |b: B, x: V, f: &Func| {
         let ins = &f.blocks[b].ins;
         let (mut root, mut added, mut end) = (x, 0i32, ins.len());
-        while let Some(i) = (0..end).rev().find(|i| ins[*i].defs().contains(&root)) {
+        while let Some(i) = (0..end).rev().find(|i| ins[*i].writes(root)) {
             let (from, more) = match &ins[i] {
                 Ins::Bin { op: BinOp::Add, wide: false, a, b: Op::I(c), .. } => (*a, *c as i32),
                 Ins::Bin { op: BinOp::Sub, wide: false, a, b: Op::I(c), .. } => (*a, (*c as i32).wrapping_neg()),
@@ -13572,7 +13711,7 @@ fn checked_again(f: &mut Func) {
                 _ => break,
             };
             // (what it's made from still the same at the block's end)
-            if f.wide[from] || ins[i..].iter().any(|ins| ins.defs().contains(&from)) {
+            if f.wide[from] || ins[i..].iter().any(|ins| ins.writes(from)) {
                 break;
             }
             (root, added, end) = (from, added.wrapping_add(more), i);
@@ -13677,7 +13816,7 @@ fn folded_addresses(f: &mut Func) {
                     continue;
                 }
             };
-            let user = (i + 1..ins.len()).find(|j| ins[*j].uses().contains(&t));
+            let user = (i + 1..ins.len()).find(|j| ins[*j].reads(t));
             let mut registers = Few::new();
             place.uses(&mut registers);
             // (the comparison the block ends with reads what's there)
@@ -13707,8 +13846,8 @@ fn folded_addresses(f: &mut Func) {
                 // (and for the faster code, for up to four instructions: a table's row read a column
                 // at a time, `[base+index*8+8]`, costs no `lea`)
                 _ if !f.small && place.index.is_some() && f.wide[t] && (2..=4).contains(&reads[t]) && writes[t] == 1 => {
-                    let users: Vec<usize> = (i + 1..ins.len()).filter(|j| ins[*j].uses().contains(&t)).collect();
-                    let whole = users.iter().map(|j| ins[*j].uses().iter().filter(|u| **u == t).count() as u64).sum::<u64>() == reads[t] as u64;
+                    let users: Vec<usize> = (i + 1..ins.len()).filter(|j| ins[*j].reads(t)).collect();
+                    let whole = users.iter().map(|j| ins[*j].times(t) as u64).sum::<u64>() == reads[t] as u64;
                     let last = users.last().copied().unwrap_or(i);
                     let steady = !ins[i + 1..last.max(i + 1)].iter().any(|between| between.defs().iter().any(|d| registers.contains(d)));
                     let mut made: Vec<Ins> = users.iter().map(|j| ins[*j].clone()).collect();
@@ -13745,7 +13884,7 @@ fn rows_read(f: &mut Func) {
             let mut found = 0;
             for &from in &f.order {
                 for (at, ins) in f.blocks[from].ins.iter().enumerate() {
-                    let uses = ins.uses().iter().filter(|u| **u == t).count() as u64;
+                    let uses = ins.times(t) as u64;
                     let mut new = ins.clone();
                     if uses > 0 && fold_address(&mut new, t, &place) {
                         found += uses;
@@ -13774,10 +13913,9 @@ const FINE_TEST: u64 = 0x3F67_FFFF_FFFF_FF00;
 /// Instruction `ins`'s memory operands based on `t` made from address `place` instead (see
 /// `folded_addresses`), if `ins` uses `t` only so and each can be written that way.
 fn fold_address(ins: &mut Ins, t: V, place: &Addr) -> bool {
-    let uses = ins.uses().iter().filter(|u| **u == t).count();
-    let addrs = ins.addrs_mut();
-    let bases = addrs.iter().filter(|a| a.base == Base::Reg(t)).count();
-    let fine = addrs.iter().all(|a| {
+    let uses = ins.times(t);
+    let bases = ins.addrs().filter(|a| a.base == Base::Reg(t)).count();
+    let fine = ins.addrs().all(|a| {
         !matches!(a.index, Some((i, _)) if i == t)
             && (a.base != Base::Reg(t)
                 || (fits(a.disp + place.disp) && (a.index.is_none() || place.index.is_none()) && (a.index.is_none() || !matches!(place.base, Base::Symbol(_)))))
@@ -13785,7 +13923,7 @@ fn fold_address(ins: &mut Ins, t: V, place: &Addr) -> bool {
     if uses == 0 || uses != bases || !fine {
         return false;
     }
-    for a in addrs {
+    for a in ins.addrs_mut() {
         if a.base == Base::Reg(t) {
             *a = Addr { base: place.base.clone(), index: a.index.or(place.index), disp: a.disp + place.disp };
         }
@@ -13928,7 +14066,7 @@ fn carried_loads(f: &mut Func) {
             _ => (y_block, y_at),
         };
         let unchanged = |r: V, (b, k): (B, usize), to: usize| {
-            let kept = |from: &[Ins]| !from.iter().any(|ins| ins.defs().contains(&r));
+            let kept = |from: &[Ins]| !from.iter().any(|ins| ins.writes(r));
             if b == latch {
                 k < to && kept(&latch_ins[k + 1..to])
             } else {
@@ -14029,7 +14167,7 @@ fn made_where_rare(f: &mut Func) {
             let ins = f.blocks[b].ins.remove(i);
             f.blocks[to].ins.insert(0, ins);
             if let Some(from) = copied
-                && !f.order.iter().any(|x| *x != to && (f.blocks[*x].ins.iter().any(|ins| ins.uses().contains(&from)) || f.blocks[*x].term.uses().contains(&from)))
+                && !f.order.iter().any(|x| *x != to && (f.blocks[*x].ins.iter().any(|ins| ins.reads(from)) || f.blocks[*x].term.reads(from)))
             {
                 reader.insert(from, Some(to));
             }
@@ -14145,7 +14283,7 @@ fn hoist(f: &mut Func) {
         for &b in &chain {
             let mut kept = Vec::new();
             for ins in std::mem::take(&mut f.blocks[b].ins) {
-                let outer = !ins.uses().iter().any(|v| defined[*v]) && ins.defs().iter().all(|d| writes[*d] == 1);
+                let outer = !ins.any_use(|v| defined[v]) && ins.defs().iter().all(|d| writes[*d] == 1);
                 let goes = outer
                     && match &ins {
                         ins if ins.pure() => true,
@@ -14210,7 +14348,7 @@ fn hoist(f: &mut Func) {
                             Ins::FLoad { addr, .. } => safe && unchanged(addr),
                             ins => ins.math(),
                         };
-                let goes = may && !ins.uses().iter().any(|v| defined[*v]) && ins.defs().iter().all(|d| writes[*d] == 1);
+                let goes = may && !ins.any_use(|v| defined[v]) && ins.defs().iter().all(|d| writes[*d] == 1);
                 if goes {
                     for d in ins.defs() {
                         defined[d] = false;
@@ -14550,7 +14688,7 @@ fn still_read(f: &Func, places: &[(usize, i64, i64)]) -> Vec<Vec<bool>> {
                     if let Ins::Utf8 { slot, .. } = other {
                         note(first, *slot, None, false);
                     }
-                    for addr in other.clone().addrs_mut() {
+                    for addr in other.addrs() {
                         if let Base::Slot(slot) = addr.base {
                             note(first, slot, None, false);
                         }
@@ -14595,14 +14733,18 @@ fn still_read(f: &Func, places: &[(usize, i64, i64)]) -> Vec<Vec<bool>> {
 fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, HashSet<String>>, HashSet<String>), only: Option<&HashSet<usize>>) -> Vec<V> {
     let escaping = escaping_places(f);
     let mut made = Vec::new();
+    // (the ways into each block, looked for again only once a loop was changed)
+    let mut preds: Vec<Vec<B>> = Vec::new();
     for head in f.heads.clone().into_iter().rev() {
         if !f.order.contains(&head) {
             continue;
         }
-        let mut preds: HashMap<B, Vec<B>> = HashMap::default();
-        for &b in &f.order {
-            for to in f.blocks[b].term.targets() {
-                preds.entry(to).or_default().push(b);
+        if preds.is_empty() {
+            preds.resize(f.blocks.len(), Vec::new());
+            for &b in &f.order {
+                for to in f.blocks[b].term.targets() {
+                    preds[to].push(b);
+                }
             }
         }
         // the loop, as in `hoist`
@@ -14614,13 +14756,13 @@ fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, H
             }
         }
         let mut body = HashSet::from_iter([head]);
-        let mut todo: Vec<B> = preds.get(&head).into_iter().flatten().copied().filter(|p| !around.contains(p)).collect();
+        let mut todo: Vec<B> = preds[head].iter().copied().filter(|p| !around.contains(p)).collect();
         while let Some(b) = todo.pop() {
             if body.insert(b) {
-                todo.extend(preds.get(&b).into_iter().flatten().copied());
+                todo.extend(preds[b].iter().copied());
             }
         }
-        let outside: Vec<B> = preds.get(&head).into_iter().flatten().copied().filter(|p| around.contains(p) && *p != head).collect();
+        let outside: Vec<B> = preds[head].iter().copied().filter(|p| around.contains(p) && *p != head).collect();
         if outside.is_empty() {
             continue;
         }
@@ -14692,7 +14834,7 @@ fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, H
                         note(key(addr).unwrap(), (!single).then_some((8, true)), if *single { 4 } else { 8 });
                     }
                     _ => {
-                        for addr in ins.clone().addrs_mut() {
+                        for addr in ins.addrs() {
                             touch_other(addr, &mut note);
                         }
                     }
@@ -14810,6 +14952,7 @@ fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, H
             None => f.order.iter().position(|b| *b == head).unwrap(),
         };
         f.order.insert(place, pre);
+        preds.clear();
     }
     made
 }
@@ -15146,7 +15289,7 @@ fn steps_by_bools(f: &mut Func) {
 
 /// Which of `ins` makes `v`, for the instruction at `before` alone: one a little before it.
 fn made_once(ins: &[Ins], v: V, before: usize, reads: &[u32], writes: &[u32]) -> Option<usize> {
-    (reads[v] == 1 && writes[v] == 1).then(|| (before.saturating_sub(6)..before).rev().find(|k| ins[*k].defs().contains(&v))).flatten()
+    (reads[v] == 1 && writes[v] == 1).then(|| (before.saturating_sub(6)..before).rev().find(|k| ins[*k].writes(v))).flatten()
 }
 
 /// A `u32` shifted right by a number, `sar` and then `and` of what came in from the sign: one `shr`.
@@ -15160,7 +15303,7 @@ fn shifted_zeros(f: &mut Func) {
                 && let Some(k) = made_once(ins, shifted, i, &reads, &writes)
                 && let Ins::Shift { left: false, wide: false, a, count: Op::I(by @ 1..=31), .. } = ins[k]
                 && mask == (1i64 << (32 - by)) - 1
-                && !ins[k + 1..i].iter().any(|between| between.defs().contains(&a))
+                && !ins[k + 1..i].iter().any(|between| between.writes(a))
             {
                 ins[i] = Ins::ShiftZeros { wide: false, dst, a, count: Op::I(by) };
                 ins.remove(k);
@@ -15188,7 +15331,7 @@ fn zeros_by_itself(f: &mut Func) {
             let made = |ins: &[Ins], v: V, before: usize| made_once(ins, v, before, &reads, &writes);
             let from = made(ins, up, i).and_then(|k| match ins[k] {
                 Ins::Shift { left: true, wide: true, a, count: Op::I(32), .. } => made(ins, a, k).and_then(|j| match ins[j] {
-                    Ins::Ext { src, .. } | Ins::Range { src, checked: false, .. } if !ins[j + 1..i].iter().any(|between| between.defs().contains(&src)) => Some((j, k, src)),
+                    Ins::Ext { src, .. } | Ins::Range { src, checked: false, .. } if !ins[j + 1..i].iter().any(|between| between.writes(src)) => Some((j, k, src)),
                     // (read from memory: read as 64 bits with zeros above, nothing more to do)
                     Ins::Load { size: 4, signed: true, .. } => Some((j, k, a)),
                     _ => None,
@@ -15219,7 +15362,7 @@ fn zeros_by_itself(f: &mut Func) {
                     Ins::Range { src, len, checked: false, .. } if len <= 1 << 31 => Some((k, src)),
                     _ => None,
                 })
-                && !ins[k + 1..i].iter().any(|between| between.defs().contains(&src))
+                && !ins[k + 1..i].iter().any(|between| between.writes(src))
             {
                 ins[i] = Ins::FFromInt { wide: false, dst, src };
                 ins.remove(k);
@@ -15260,7 +15403,7 @@ fn products_apart(f: &mut Func) {
             let (at, wide, n) = (*at, *wide, *n);
             let mut carried: Vec<V> = Vec::new();
             let mut ended = false;
-            let mut fine = f.wide[n] == wide && !f.blocks[b].term.uses().contains(&n);
+            let mut fine = f.wide[n] == wide && !f.blocks[b].term.reads(n);
             for (i, ins) in ins.iter().enumerate() {
                 let uses = ins.uses();
                 let through = uses.iter().filter(|v| carried.contains(v)).count();
@@ -15288,11 +15431,11 @@ fn products_apart(f: &mut Func) {
                         fine &= reads[d] == 1 && writes[d] == 1;
                         carried.push(d);
                     }
-                } else if ins.defs().contains(&n) {
+                } else if ins.writes(n) {
                     fine = false;
                 }
             }
-            fine && ended && !f.blocks[b].term.uses().iter().any(|v| carried.contains(v))
+            fine && ended && !f.blocks[b].term.any_use(|v| carried.contains(&v))
         };
         // (any other, a hash's `h = (h ^ c) * k` say: each round goes on from the last one's, and the pointer alone is moved once)
         let product = product.filter(sum);
@@ -15318,10 +15461,10 @@ fn products_apart(f: &mut Func) {
         let moved = ins.iter().enumerate().find_map(|(i, one)| match one {
             Ins::Bin { op: BinOp::Add, wide: true, dst, a, b: Op::I(by @ 1..=64) }
                 if dst == a
-                    && ins.iter().filter(|x| x.defs().contains(dst)).count() == 1
-                    && !f.blocks[b].term.uses().contains(dst)
+                    && ins.iter().filter(|x| x.writes(*dst)).count() == 1
+                    && !f.blocks[b].term.reads(*dst)
                     && ins.iter().enumerate().all(|(k, x)| {
-                        k == i || !x.uses().contains(dst) || matches!(x, Ins::Load { addr: Addr { base: Base::Reg(p), index, .. }, .. } if p == dst && index.is_none_or(|(v, _)| v != *dst))
+                        k == i || !x.reads(*dst) || matches!(x, Ins::Load { addr: Addr { base: Base::Reg(p), index, .. }, .. } if p == dst && index.is_none_or(|(v, _)| v != *dst))
                     }) =>
             {
                 Some((i, *dst, *by))
@@ -15411,16 +15554,16 @@ fn sums_of_products(f: &mut Func) {
             if reads[t] != 1 || writes[t] != 1 || f.wide[t] != wide || f.wide[x] != wide {
                 continue;
             }
-            let Some(j) = (i + 1..ins.len()).find(|j| ins[*j].uses().contains(&t)) else { continue };
+            let Some(j) = (i + 1..ins.len()).find(|j| ins[*j].reads(t)) else { continue };
             let Ins::Bin { op: BinOp::Add, wide: w, dst, a, b: Op::R(y) } = ins[j] else { continue };
             if w != wide || f.wide[dst] != wide || a == y {
                 continue;
             }
             let other = if a == t { y } else { a };
             // (a number added to, or taken from, the other side for this alone)
-            let near = (i.min(j).saturating_sub(8)..j).rev().find(|n| ins[*n].defs().contains(&other)).and_then(|n| match ins[n] {
+            let near = (i.min(j).saturating_sub(8)..j).rev().find(|n| ins[*n].writes(other)).and_then(|n| match ins[n] {
                 Ins::Bin { op: op @ (BinOp::Add | BinOp::Sub), wide: w, dst: o, a: from, b: Op::I(c) }
-                    if w == wide && o == other && from != other && reads[o] == 1 && writes[o] == 1 && f.wide[from] == wide && !ins[n + 1..j].iter().any(|between| between.defs().contains(&from)) =>
+                    if w == wide && o == other && from != other && reads[o] == 1 && writes[o] == 1 && f.wide[from] == wide && !ins[n + 1..j].iter().any(|between| between.writes(from)) =>
                 {
                     Some((n, from, if op == BinOp::Add { c } else { -c }))
                 }
@@ -15503,9 +15646,9 @@ fn copies_seen_through(f: &mut Func) {
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             ins.defs().into_iter().for_each(|d| { writers.entry(d).or_default().insert(b); });
-            ins.uses().into_iter().for_each(|u| { readers.entry(u).or_default().insert(b); });
+            ins.each_use(|u| { readers.entry(u).or_default().insert(b); });
         }
-        f.blocks[b].term.uses().into_iter().for_each(|u| { readers.entry(u).or_default().insert(b); });
+        f.blocks[b].term.each_use(|u| { readers.entry(u).or_default().insert(b); });
     }
     for b in f.order.clone() {
         let mut i = 0;
@@ -15534,13 +15677,13 @@ fn copies_seen_through(f: &mut Func) {
                         if at == b && k == i {
                             continue 'ways;
                         }
-                        if stale && ins.uses().contains(&to) {
+                        if stale && ins.reads(to) {
                             same = false;
                             break 'ways;
                         }
-                        stale |= ins.defs().contains(&from);
+                        stale |= ins.writes(from);
                     }
-                    if stale && f.blocks[at].term.uses().contains(&to) {
+                    if stale && f.blocks[at].term.reads(to) {
                         same = false;
                         break;
                     }
@@ -15590,12 +15733,12 @@ fn merge_copies(f: &mut Func) {
                 f.blocks[b].ins.remove(i);
                 continue;
             }
-            let mentions = |ins: &Ins, v: V| ins.uses().contains(&v) || ins.defs().contains(&v);
+            let mentions = |ins: &Ins, v: V| ins.reads(v) || ins.writes(v);
             // `from` made just for this: by an instruction before, in this block, with `to` not
             // read or written in between (a value that must have a register, read from the frame for
             // one instruction, isn't made any earlier or read any later: many at once wouldn't fit)
             if writes[from] == 1 && reads[from] == 1 && !f.float[from] == !f.float[to] {
-                let made = (0..i).rev().find(|j| ins[*j].defs().contains(&from));
+                let made = (0..i).rev().find(|j| ins[*j].writes(from));
                 if let Some(j) = made
                     && (j + 1 == i || !f.unspillable[to])
                     && ins[j].defs().len() == 1
@@ -15610,14 +15753,14 @@ fn merge_copies(f: &mut Func) {
                 }
             }
             // `to` a copy read only by what follows in this block, before `from` changes
-            if writes[to] == 1 && !f.blocks[b].term.uses().contains(&to) {
+            if writes[to] == 1 && !f.blocks[b].term.reads(to) {
                 let after = &ins[i + 1..];
-                let used = after.iter().map(|later| later.uses().iter().filter(|u| **u == to).count() as u32).sum::<u32>();
-                let last = after.iter().rposition(|later| later.uses().contains(&to));
+                let used = after.iter().map(|later| later.times(to) as u32).sum::<u32>();
+                let last = after.iter().rposition(|later| later.reads(to));
                 if used == reads[to]
                     && let Some(last) = last
                     && (last == 0 || !f.unspillable[from])
-                    && !after[..last].iter().any(|later| later.defs().contains(&from))
+                    && !after[..last].iter().any(|later| later.writes(from))
                 {
                     let block = &mut f.blocks[b];
                     for later in &mut block.ins[i + 1..=i + 1 + last] {
@@ -15656,7 +15799,7 @@ fn chains(f: &mut Func) {
                     continue;
                 }
             };
-            let first = (0..i).rev().find(|j| ins[*j].defs().contains(&t));
+            let first = (0..i).rev().find(|j| ins[*j].writes(t));
             let Some(j) = first.filter(|_| reads[t] == 1 && writes[t] == 1 && f.wide[t] == wide) else {
                 i += 1;
                 continue;
@@ -15670,7 +15813,7 @@ fn chains(f: &mut Func) {
                 }
             };
             // (`x` the same in between)
-            if ins[j + 1..i].iter().any(|between| between.defs().contains(&x)) {
+            if ins[j + 1..i].iter().any(|between| between.writes(x)) {
                 i += 1;
                 continue;
             }
@@ -15841,8 +15984,8 @@ fn differences(f: &mut Func) {
             let Term::Br { cc, wide, cmp: Cmp::Regs(x, y), yes, no } = f.blocks[b].term.clone() else { break };
             // (what `x` and `y` are made of in this block, unchanged since)
             let ins = &f.blocks[b].ins;
-            let made = |v: V| ins.iter().rposition(|i| i.defs().contains(&v)).map(|at| (at, &ins[at]));
-            let kept = |at: usize, v: V| !ins[at..].iter().any(|i| i.defs().contains(&v));
+            let made = |v: V| ins.iter().rposition(|i| i.writes(v)).map(|at| (at, &ins[at]));
+            let kept = |at: usize, v: V| !ins[at..].iter().any(|i| i.writes(v));
             let copied = |v: V| match made(v) {
                 Some((at, Ins::Mov { src: Op::R(a), .. })) if f.wide[*a] == f.wide[v] && kept(at, *a) => Some(*a),
                 _ => None,
@@ -15939,20 +16082,20 @@ fn scaled_indexes(f: &mut Func) {
             let mut left = reads[t] as usize;
             let mut fine = true;
             for later in ins[i..].iter_mut() {
-                let uses = later.uses().iter().filter(|u| **u == t).count();
+                let uses = later.times(t);
                 if uses > 0 {
-                    fine &= later.addrs_mut().iter().filter(|a| scaled(a)).count() == uses;
+                    fine &= later.addrs().filter(|a| scaled(a)).count() == uses;
                     left -= uses.min(left);
                 }
-                if !fine || left == 0 || later.defs().contains(&x) {
+                if !fine || left == 0 || later.writes(x) {
                     break;
                 }
             }
             let last = match &*term {
-                Term::Br { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } if scaled(addr) && term.uses().iter().filter(|u| **u == t).count() == left => true,
+                Term::Br { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } if scaled(addr) && term.times(t) == left => true,
                 _ => false,
             };
-            if !fine || (left > 0 && !(last && !ins[i..].iter().any(|later| later.defs().contains(&x)))) {
+            if !fine || (left > 0 && !(last && !ins[i..].iter().any(|later| later.writes(x)))) {
                 continue;
             }
             let new = |addr: &mut Addr| {
@@ -16121,7 +16264,7 @@ fn dead_stores(f: &mut Func) {
                 }
                 Ins::Vector(_) => vector = true,
                 other => {
-                    for addr in other.clone().addrs_mut() {
+                    for addr in other.addrs() {
                         if let Base::Slot(slot) = addr.base {
                             read.insert(slot);
                         }
@@ -16255,7 +16398,7 @@ fn write_only(f: &mut Func) {
             if target(ins).is_some() {
                 continue;
             }
-            for addr in ins.clone().addrs_mut() {
+            for addr in ins.addrs() {
                 if let Base::Slot(slot) = addr.base {
                     read.insert(slot);
                 }
@@ -16428,7 +16571,7 @@ fn known_zero(f: &mut Func) {
             && (index == counter || Some(index) == widened)
             && let [before] = into[b].iter().copied().filter(|p| *p != b).collect::<Vec<B>>()[..]
             && matches!(f.blocks[before].term, Term::Jmp(to) if to == b)
-            && f.blocks[before].ins.iter().rev().find(|ins| ins.defs().contains(&counter)).is_some_and(|ins| matches!(ins, Ins::Mov { src: Op::I(0), .. }))
+            && f.blocks[before].ins.iter().rev().find(|ins| ins.writes(counter)).is_some_and(|ins| matches!(ins, Ins::Mov { src: Op::I(0), .. }))
             && let Some((slot, d)) = match addr.base {
                 Base::Slot(slot) => Some((slot, 0)),
                 Base::Reg(v) => alias.get(&v).copied(),
@@ -16486,7 +16629,7 @@ fn known_zero(f: &mut Func) {
             }
             // (a place's address anywhere but in an address: it's somewhere else now)
             let mut addressing = Few::new();
-            for addr in ins.clone().addrs_mut() {
+            for addr in ins.addrs() {
                 addr.uses(&mut addressing);
             }
             if let Ins::Fill { to, from, .. } = ins {
@@ -16924,7 +17067,7 @@ fn float_divisions(f: &mut Func) {
                     continue;
                 }
             };
-            let changes = body.iter().any(|x| f.blocks[*x].ins.iter().any(|ins| ins.defs().contains(&a)));
+            let changes = body.iter().any(|x| f.blocks[*x].ins.iter().any(|ins| ins.writes(a)));
             if changes || f.wide[a] || f.wide[d] || a == d {
                 i += 1;
                 continue;
@@ -17365,11 +17508,11 @@ fn made_where_read(f: &mut Func) {
                 continue;
             }
             // (read nowhere else)
-            let here: usize = ins[i + 1..].iter().map(|x| x.uses().iter().filter(|u| **u == made).count()).sum();
+            let here: usize = ins[i + 1..].iter().map(|x| x.times(made)).sum();
             if here != reads[made] as usize {
                 continue;
             }
-            let Some(first) = ins[i + 1..].iter().position(|x| x.uses().contains(&made)).map(|k| i + 1 + k) else { continue };
+            let Some(first) = ins[i + 1..].iter().position(|x| x.reads(made)).map(|k| i + 1 + k) else { continue };
             let passed = f.small && here == 1 && matches!(&ins[i], Ins::Lea { addr: Addr { base: Base::Slot(_), .. }, .. }) && matches!(&ins[first], Ins::Call { .. });
             if passed && first > i + 1 || ins[i + 1..first].iter().any(|x| matches!(x, Ins::Call { .. })) {
                 ins[i..first].rotate_left(1);
@@ -17884,7 +18027,7 @@ fn sines_and_cosines(f: &mut Func) -> bool {
                     && a == angle
                     && ret != first
                     && Op::R(ret) != angle
-                    && !ins[at + 1..i].iter().any(|x| x.uses().contains(&ret) || x.defs().contains(&ret))
+                    && !ins[at + 1..i].iter().any(|x| x.reads(ret) || x.writes(ret))
                 {
                     other = Some((i, ret));
                     break;
@@ -17967,7 +18110,7 @@ fn changed_in_place(ins: &[Ins], at: usize, value: V, addr: &Addr, size: u8, onc
         if !(next.pure() || matches!(next, Ins::Load { .. })) || next.defs().iter().any(|d| fixed.contains(d)) {
             return None;
         }
-        if next.uses().contains(&value) {
+        if next.reads(value) {
             let Ins::Bin { op, dst, a, b, .. } = *next else { return None };
             let src = if a == value && b != Op::R(value) {
                 b
@@ -17998,7 +18141,7 @@ fn fuse_double(ins: &mut [Ins], at: usize, value: V, mem: FMem) -> bool {
     let mut made_of = Few::new();
     mem.uses(&mut made_of);
     for next in &mut ins[at + 1..] {
-        if !next.uses().contains(&value) {
+        if !next.reads(value) {
             let kept = matches!(mem, FMem::Bits(_))
                 || !(matches!(next, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Move16 { .. } | Ins::Params(_) | Ins::Vector(_) | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::Utf8 { .. } | Ins::Fill { .. })
                     || next.defs().iter().any(|d| made_of.contains(d)));
@@ -18035,7 +18178,7 @@ fn extended_loads(f: &mut Func) {
             let Some(j) = (i + 1..ins.len()).find(|j| matches!(ins[*j], Ins::Ext { src, .. } if src == v)) else { continue };
             let Ins::Ext { dst: whole, .. } = ins[j] else { continue };
             // (those 64 bits may be read between the two: what they were the round before)
-            if writes[whole] != 1 || ins[i + 1..j].iter().any(|ins| ins.uses().contains(&whole)) {
+            if writes[whole] != 1 || ins[i + 1..j].iter().any(|ins| ins.reads(whole)) {
                 continue;
             }
             let Ins::Load { addr, .. } = ins[i].clone() else { continue };
@@ -18158,10 +18301,10 @@ fn fuse(f: &mut Func) {
             let mut reader = None;
             for j in i + 1..=block.ins.len() {
                 let Some(next) = block.ins.get(j) else {
-                    reader = block.term.uses().contains(&value).then_some(j);
+                    reader = block.term.reads(value).then_some(j);
                     break;
                 };
-                if next.uses().contains(&value) {
+                if next.reads(value) {
                     reader = Some(j);
                     break;
                 }
@@ -18330,10 +18473,10 @@ fn liveness(f: &Func) -> Vec<Bits> {
         let block = &f.blocks[b];
         let read = |v: V, reads: &mut [u64], writes: &[u64]| reads[v / 64] |= (1 << (v % 64)) & !writes[v / 64];
         for ins in &block.ins {
-            ins.uses().iter().for_each(|v| read(*v, reads, writes));
+            ins.each_use(|v| read(v, reads, writes));
             ins.defs().iter().for_each(|v| writes[v / 64] |= 1 << (v % 64));
         }
-        block.term.uses().iter().for_each(|v| read(*v, reads, writes));
+        block.term.each_use(|v| read(v, reads, writes));
     }
     settled(f, |b, live| {
         for ((word, reads), writes) in live.iter_mut().zip(&reads[b * words..]).zip(&writes[b * words..]) {
@@ -18348,9 +18491,7 @@ fn liveness(f: &Func) -> Vec<Bits> {
 fn faint(f: &Func) -> Vec<Bits> {
     settled(f, |b, live| {
         let block = &f.blocks[b];
-        for v in block.term.uses() {
-            put(live, v);
-        }
+        block.term.each_use(|v| put(live, v));
         for ins in block.ins.iter().rev() {
             let defs = ins.defs();
             let kept = !ins.pure() || defs.iter().any(|d| has(live, *d));
@@ -18358,9 +18499,7 @@ fn faint(f: &Func) -> Vec<Bits> {
                 take(live, d);
             }
             if kept {
-                for u in ins.uses() {
-                    put(live, u);
-                }
+                ins.each_use(|u| put(live, u));
             }
         }
     })
@@ -18394,9 +18533,7 @@ fn remove_dead(f: &mut Func, live_out: &[Bits]) -> bool {
     for &b in &f.order {
         let block = &mut f.blocks[b];
         let mut live = live_out[b].clone();
-        for v in block.term.uses() {
-            put(&mut live, v);
-        }
+        block.term.each_use(|v| put(&mut live, v));
         let mut kept = Vec::with_capacity(block.ins.len());
         for ins in std::mem::take(&mut block.ins).into_iter().rev() {
             let defs = ins.defs();
@@ -18408,9 +18545,7 @@ fn remove_dead(f: &mut Func, live_out: &[Bits]) -> bool {
             for d in defs {
                 take(&mut live, d);
             }
-            for u in ins.uses() {
-                put(&mut live, u);
-            }
+            ins.each_use(|u| put(&mut live, u));
             kept.push(ins);
         }
         kept.reverse();
@@ -18864,17 +18999,16 @@ impl Graph {
 /// the base of its memory operands; those then name the place itself (`mov [rsp+296], rbx` for
 /// `lea rax, [rsp+296]` / `mov [rax], rbx`), and the address needn't be made.
 fn named_directly(ins: &mut Ins, v: V, place: &Addr) -> bool {
-    let uses = ins.uses().iter().filter(|u| **u == v).count();
-    let addrs = ins.addrs_mut();
-    let bases = addrs.iter().filter(|a| a.base == Base::Reg(v)).count();
-    let fine = addrs.iter().all(|a| {
+    let uses = ins.times(v);
+    let bases = ins.addrs().filter(|a| a.base == Base::Reg(v)).count();
+    let fine = ins.addrs().all(|a| {
         !matches!(a.index, Some((i, _)) if i == v)
             && (a.base != Base::Reg(v) || (fits(a.disp + place.disp) && (a.index.is_none() || !matches!(place.base, Base::Symbol(_)))))
     });
     if uses == 0 || uses != bases || !fine {
         return false;
     }
-    for a in addrs {
+    for a in ins.addrs_mut() {
         if a.base == Base::Reg(v) {
             *a = Addr { base: place.base.clone(), index: a.index, disp: a.disp + place.disp };
         }
@@ -18895,11 +19029,11 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
         // number, read from the program's data where it's needed, however often, but for one of so
         // many arguments that a register for each at once isn't sure: a call passes what's kept in
         // the frame from there)
-        let made = f.order.iter().flat_map(|b| &f.blocks[*b].ins).find(|ins| ins.defs().contains(&v)).cloned();
+        let made = f.order.iter().flat_map(|b| &f.blocks[*b].ins).find(|ins| ins.writes(v)).cloned();
         let number = matches!(made, Some(Ins::FConst { .. }));
         // (the same of an address, where a call takes more than there are sure to be registers for)
         let at_once = if number { FLOAT_ARGS } else { 10 };
-        let one_of_many = f.order.iter().flat_map(|b| &f.blocks[*b].ins).any(|ins| matches!(ins, Ins::Call { args, .. } if args.len() > at_once && ins.uses().contains(&v)));
+        let one_of_many = f.order.iter().flat_map(|b| &f.blocks[*b].ins).any(|ins| matches!(ins, Ins::Call { args, .. } if args.len() > at_once && ins.reads(v)));
         let often = |ins: &Ins| match ins {
             Ins::Lea { addr: Addr { base: Base::Symbol(_), .. }, .. } => 6,
             _ => u32::MAX,
@@ -18908,7 +19042,7 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
             for b in 0..f.blocks.len() {
                 let mut ins_out = Vec::new();
                 for mut ins in std::mem::take(&mut f.blocks[b].ins) {
-                    if ins.defs().contains(&v) {
+                    if ins.writes(v) {
                         continue;
                     }
                     if let Ins::Lea { addr: place, .. } = &lea
@@ -18917,7 +19051,7 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
                         ins_out.push(ins);
                         continue;
                     }
-                    if ins.uses().contains(&v) {
+                    if ins.reads(v) {
                         let held = if number { f.fresh_float(true) } else { f.fresh(true, true) };
                         let mut again = lea.clone();
                         again.defs_mut().into_iter().for_each(|d| *d = held);
@@ -18926,7 +19060,7 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
                     }
                     ins_out.push(ins);
                 }
-                if f.blocks[b].term.uses().contains(&v) {
+                if f.blocks[b].term.reads(v) {
                     let held = if number { f.fresh_float(true) } else { f.fresh(true, true) };
                     let mut again = lea.clone();
                     again.defs_mut().into_iter().for_each(|d| *d = held);
@@ -18958,7 +19092,7 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
                         }
                     }
                 }
-                let (used, set) = (ins.uses().contains(&v), ins.defs().contains(&v));
+                let (used, set) = (ins.reads(v), ins.writes(v));
                 if !used && !set {
                     ins_out.push(ins);
                     continue;
@@ -18986,7 +19120,7 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
                     ins_out.push(store(held));
                 }
             }
-            if f.blocks[b].term.uses().contains(&v) {
+            if f.blocks[b].term.reads(v) {
                 let held = if float { f.fresh_float(true) } else { f.fresh(wide, true) };
                 ins_out.push(load(held));
                 f.blocks[b].term.uses_mut().into_iter().filter(|u| **u == v).for_each(|u| *u = held);
@@ -19013,9 +19147,7 @@ fn around_slow_calls(f: &mut Func, only: Option<&[V]>) -> Vec<usize> {
     let across = |f: &Func, b: B, visit: &mut dyn FnMut(usize, &Ins, &Bits)| {
         let block = &f.blocks[b];
         let mut live = live_out[b].clone();
-        for v in block.term.uses() {
-            put(&mut live, v);
-        }
+        block.term.each_use(|v| put(&mut live, v));
         for (k, ins) in block.ins.iter().enumerate().rev() {
             for d in ins.defs() {
                 take(&mut live, d);
@@ -19023,9 +19155,7 @@ fn around_slow_calls(f: &mut Func, only: Option<&[V]>) -> Vec<usize> {
             if matches!(ins, Ins::Call { symbol, .. } if only.is_some() || !quiet(f, symbol)) {
                 visit(k, ins, &live);
             }
-            for u in ins.uses() {
-                put(&mut live, u);
-            }
+            ins.each_use(|u| put(&mut live, u));
         }
     };
     let (mut rare, mut other) = (vec![false; n], vec![false; n]);
@@ -19094,7 +19224,7 @@ fn slots_named(f: &Func) -> Vec<bool> {
                 Ins::Vector(_) => return vec![true; f.slots.len()],
                 Ins::Call { kept, .. } => kept.iter().flatten().for_each(|(slot, ..)| named[*slot] = true),
                 Ins::Utf8 { slot, .. } => named[*slot] = true,
-                _ => ins.clone().addrs_mut().into_iter().for_each(|addr| note(&mut named, addr)),
+                _ => ins.addrs().for_each(|addr| note(&mut named, addr)),
             }
         }
         if let Term::Br { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } = &f.blocks[b].term {
@@ -22177,7 +22307,7 @@ fn parked(f: &mut Func, quick: impl Fn(&str) -> bool) -> bool {
         b != first && ends && matches!(block.ins.last(), Some(Ins::Call { symbol, .. }) if !quick(symbol))
     };
     let ways: Vec<B> = f.order.iter().copied().filter(|b| last_call(f, *b)).collect();
-    let given = |f: &Func, v: V| -> u32 { ways.iter().map(|b| f.blocks[*b].ins.last().map_or(0, |call| call.uses().iter().filter(|u| **u == v).count() as u32)).sum() };
+    let given = |f: &Func, v: V| -> u32 { ways.iter().map(|b| f.blocks[*b].ins.last().map_or(0, |call| call.times(v) as u32)).sum() };
     let mut any = false;
     let mut at = 0;
     while at < f.blocks[first].ins.len() {
@@ -22189,7 +22319,7 @@ fn parked(f: &mut Func, quick: impl Fn(&str) -> bool) -> bool {
             let calls = given(f, v);
             let elsewhere = ways.iter().any(|b| {
                 let ins = &f.blocks[*b].ins;
-                ins[..ins.len() - 1].iter().any(|i| i.uses().contains(&v)) || f.blocks[*b].term.uses().contains(&v)
+                ins[..ins.len() - 1].iter().any(|i| i.reads(v)) || f.blocks[*b].term.reads(v)
             });
             if calls == 0 || calls == reads[v] || elsewhere {
                 continue;
@@ -22199,7 +22329,7 @@ fn parked(f: &mut Func, quick: impl Fn(&str) -> bool) -> bool {
             at += 1;
             for b in &ways {
                 let end = f.blocks[*b].ins.len() - 1;
-                if f.blocks[*b].ins[end].uses().contains(&v) {
+                if f.blocks[*b].ins[end].reads(v) {
                     let back = f.fresh_float(false);
                     for u in f.blocks[*b].ins[end].uses_mut() {
                         if *u == v {
@@ -22240,7 +22370,7 @@ fn sooner_sums(f: &mut Func, paired: &HashSet<B>) {
         if h != h2 || l != l2 || e != e2 || from.get(&yes) != Some(&1) || writes[h] != 1 || writes[l] != 1 {
             continue;
         }
-        let Some(at) = f.blocks[yes].ins.iter().position(|ins| ins.uses().contains(&up)) else { continue };
+        let Some(at) = f.blocks[yes].ins.iter().position(|ins| ins.reads(up)) else { continue };
         let sooner = f.fresh_float(false);
         for v in f.blocks[yes].ins[at..].iter_mut().flat_map(Ins::uses_mut) {
             if *v == up {
@@ -22352,7 +22482,7 @@ fn soon_rounded(f: &mut Func, paired: &HashSet<B>, fused: bool) {
                             f.blocks[b].ins.retain(|i| !matches!(i, Ins::Mov { dst, .. } if *dst == low));
                         }
                         for b in f.order.clone() {
-                            if let Some(at) = f.blocks[b].ins.iter().position(|i| i.defs().contains(&steps)) {
+                            if let Some(at) = f.blocks[b].ins.iter().position(|i| i.writes(steps)) {
                                 f.blocks[b].ins.insert(at, Ins::Mov { dst: low, src: Op::R(kk) });
                             }
                         }
@@ -22437,7 +22567,7 @@ fn masked(steps: &[Step], v: V, depth: usize) -> bool {
     let mut found = false;
     for step in steps {
         let Step::Do(ins) = step else { continue };
-        if !ins.defs().contains(&v) {
+        if !ins.writes(v) {
             continue;
         }
         let from = match ins {
@@ -22491,7 +22621,7 @@ fn pair_rounds(f: &mut Func, head: B, usual: Usual) {
         // (a row's address)
         let Addr { base: Base::Reg(row), index: None, .. } = addr else { return false };
         let mut rows = steps.iter().filter_map(|step| match step {
-            Step::Do(ins) if ins.defs().contains(row) => Some(ins),
+            Step::Do(ins) if ins.writes(*row) => Some(ins),
             _ => None,
         });
         match (rows.next(), rows.next()) {
@@ -22860,7 +22990,7 @@ fn numbers_on_the_right(f: &mut Func) {
         if let Term::Br { cc, wide, cmp: Cmp::Regs(a, Op::R(other)), .. } = &mut block.term
             && a != other
             && !matches!(cc, Cc::P)
-            && let Some(Ins::Mov { src: Op::I(n), .. }) = block.ins.iter().rev().find(|ins| ins.defs().contains(a))
+            && let Some(Ins::Mov { src: Op::I(n), .. }) = block.ins.iter().rev().find(|ins| ins.writes(*a))
             && fits(*n)
             && f.wide[*a] == *wide
             && f.wide[*other] == *wide

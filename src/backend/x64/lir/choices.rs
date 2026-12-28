@@ -89,7 +89,7 @@ pub(super) fn two_numbers(f: &mut Func) -> bool {
 /// its last comparison (of registers `read`) doesn't either.
 fn given(f: &Func, b: B, v: V, read: &[V]) -> Option<(usize, i64)> {
     let ins = &f.blocks[b].ins;
-    let at = ins.iter().rposition(|i| i.defs().contains(&v) || i.uses().contains(&v))?;
+    let at = ins.iter().rposition(|i| i.writes(v) || i.reads(v))?;
     match ins[at] {
         Ins::Mov { dst, src: Op::I(n) } if dst == v && !read.contains(&v) => Some((at, n)),
         _ => None,

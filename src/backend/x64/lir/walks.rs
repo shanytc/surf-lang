@@ -92,7 +92,7 @@ pub(super) fn walks(f: &mut Func) {
             let whole = f.wide[v];
             for &b in &body {
                 for (k, ins) in f.blocks[b].ins.iter().enumerate() {
-                    if !ins.uses().contains(&v) || (b, k) == (update, at) {
+                    if !ins.reads(v) || (b, k) == (update, at) {
                         continue;
                     }
                     match ins {
@@ -104,7 +104,7 @@ pub(super) fn walks(f: &mut Func) {
                         _ => fine = false,
                     }
                 }
-                fine &= !f.blocks[b].term.uses().contains(&v);
+                fine &= !f.blocks[b].term.reads(v);
             }
             if whole {
                 made.push((update, 0, v));
@@ -117,7 +117,7 @@ pub(super) fn walks(f: &mut Func) {
             let reads = |ins: &[Ins]| ins.iter().any(|ins| ins.uses().iter().any(|u| made.iter().any(|(_, _, d)| d == u)));
             if !whole && (reads(&f.blocks[update].ins[at..])
                 || !f.blocks[update].term.targets().iter().all(|to| *to == head || !body.contains(to) || last(*to) && !reads(&f.blocks[*to].ins) && f.blocks[*to].term.uses().iter().all(|u| made.iter().all(|(_, _, d)| d != u)))
-                || made.iter().any(|(b, k, d)| f.blocks[*b].ins[..*k].iter().any(|ins| ins.uses().contains(d))))
+                || made.iter().any(|(b, k, d)| f.blocks[*b].ins[..*k].iter().any(|ins| ins.reads(*d))))
             {
                 continue;
             }
@@ -247,12 +247,12 @@ pub(super) fn sums_without_jumps(f: &mut Func) {
         let ins = &f.blocks[then].ins;
         let Some((Ins::Bin { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor), wide: long, dst: sum, a, b: Op::R(x) }, first)) = ins.split_last() else { continue };
         let (op, long, sum, x) = (*op, *long, *sum, *x);
-        let of_its_own = |v: V| writes[v] == 1 && first.iter().any(|ins| ins.defs().contains(&v)) && reads[v] as usize == ins.iter().map(|ins| ins.uses().iter().filter(|u| **u == v).count()).sum::<usize>();
+        let of_its_own = |v: V| writes[v] == 1 && first.iter().any(|ins| ins.writes(v)) && reads[v] as usize == ins.iter().map(|ins| ins.times(v)).sum::<usize>();
         let fine = *a == sum
             && x != sum
             && f.wide[x] == long
             && first.len() <= FEW
-            && first.iter().all(|ins| matches!(ins, Ins::Mov { .. } | Ins::Bin { .. } | Ins::Shift { .. } | Ins::Ext { .. } | Ins::Lea { .. } | Ins::Range { checked: false, .. }) && ins.pure() && ins.defs().iter().all(|d| of_its_own(*d) && !f.float[*d]) && !ins.uses().contains(&sum));
+            && first.iter().all(|ins| matches!(ins, Ins::Mov { .. } | Ins::Bin { .. } | Ins::Shift { .. } | Ins::Ext { .. } | Ins::Lea { .. } | Ins::Range { checked: false, .. }) && ins.pure() && ins.defs().iter().all(|d| of_its_own(*d) && !f.float[*d]) && !ins.reads(sum));
         if !fine {
             continue;
         }

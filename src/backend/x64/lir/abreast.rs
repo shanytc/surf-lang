@@ -99,11 +99,11 @@ fn inner(f: &Func, preds: &HashMap<B, Vec<B>>, head: B, blocks: &HashSet<B>) -> 
         let Term::Br { cc, cmp, yes, no, .. } = &block.term else { return None };
         if let (Cc::L, Cmp::Regs(counter, end), true) = (cc, cmp, *yes == head) {
             // one more each round, up to a number that stays
-            let steps: Vec<&Ins> = parts.iter().filter_map(|p| if let Part::Do(i) = p { Some(i) } else { None }).filter(|i| i.defs().contains(counter)).collect();
+            let steps: Vec<&Ins> = parts.iter().filter_map(|p| if let Part::Do(i) = p { Some(i) } else { None }).filter(|i| i.writes(*counter)).collect();
             let counts = matches!(steps[..], [Ins::Bin { op: BinOp::Add, dst, a, b: Op::I(1), .. }] if a == dst);
             let stays = match end {
                 Op::I(_) => true,
-                Op::R(end) => !parts.iter().any(|p| matches!(p, Part::Do(i) if i.defs().contains(end))),
+                Op::R(end) => !parts.iter().any(|p| matches!(p, Part::Do(i) if i.writes(*end))),
             };
             if !counts || !stays || seen != blocks.len() || blocks.contains(no) {
                 return None;
@@ -142,10 +142,10 @@ fn paired(ins: &Ins) -> bool {
 /// The registers read from block `b` on.
 pub(super) fn live_in(f: &Func, live_out: &[Bits], b: B) -> Bits {
     let mut live = live_out[b].clone();
-    f.blocks[b].term.uses().into_iter().for_each(|v| put(&mut live, v));
+    f.blocks[b].term.each_use(|v| put(&mut live, v));
     for ins in f.blocks[b].ins.iter().rev() {
         ins.defs().into_iter().for_each(|d| take(&mut live, d));
-        ins.uses().into_iter().for_each(|u| put(&mut live, u));
+        ins.each_use(|u| put(&mut live, u));
     }
     live
 }
@@ -309,13 +309,13 @@ fn four(f: &mut Func, head: B) -> Option<()> {
     let back: Vec<B> = preds[&outer].iter().copied().filter(|p| around.contains(p)).collect();
     let &[latch] = &back[..] else { return None };
     let Term::Br { cc: Cc::L, wide, cmp: Cmp::Regs(at, end), yes, .. } = f.blocks[latch].term.clone() else { return None };
-    let inside = |v: V| around.iter().flat_map(|b| &f.blocks[*b].ins).filter(|i| i.defs().contains(&v)).count();
+    let inside = |v: V| around.iter().flat_map(|b| &f.blocks[*b].ins).filter(|i| i.writes(v)).count();
     let up = f.blocks[latch].ins.iter().any(|i| matches!(i, Ins::Bin { op: BinOp::Add, wide: w, dst, a, b: Op::I(1) } if *w == wide && *dst == at && *a == at));
     if yes != outer || blocks.contains(&latch) || latch == outer || !up || inside(at) != 1 || matches!(end, Op::R(end) if inside(end) != 0) {
         return None;
     }
     let first = f.blocks[outer].ins.clone();
-    let loads = |i: &Ins| i.clone().addrs_mut().is_empty();
+    let loads = |i: &Ins| i.addrs().next().is_none();
     if !first.iter().all(|i| i.pure() && loads(i) && i.defs().len() == 1) {
         return None;
     }
@@ -341,7 +341,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
     loop {
         let before = differ.len();
         for i in start.iter().chain(loops.parts.iter().filter_map(|p| if let Part::Do(i) = p { Some(i) } else { None })) {
-            if i.uses().iter().any(|u| differ.contains(u)) {
+            if i.any_use(|u| differ.contains(&u)) {
                 differ.extend(i.defs());
             }
         }
@@ -398,7 +398,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
         if let Value::Reg(v) = v
             && !within.contains(v)
             && inside(*v) != 0
-            && !start.iter().any(|i| i.defs().contains(v))
+            && !start.iter().any(|i| i.writes(*v))
         {
             return None;
         }
@@ -637,9 +637,9 @@ enum Value {
 /// Whether the inner loop, or a way out of it, reads register `v`.
 fn loops_read(loops: &Inner, v: V) -> bool {
     loops.parts.iter().any(|p| match p {
-        Part::Do(i) => i.uses().contains(&v),
+        Part::Do(i) => i.reads(v),
         Part::Left { a, b, .. } => *a == v || *b == v,
-    }) || loops.ways.iter().flat_map(|w| &w.moves).any(|i| i.uses().contains(&v))
+    }) || loops.ways.iter().flat_map(|w| &w.moves).any(|i| i.reads(v))
         || loops.end == Op::R(v)
         || loops.counter == v
 }

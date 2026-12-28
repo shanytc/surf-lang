@@ -4959,7 +4959,7 @@ impl Pre {
     fn run(&mut self, tokens: &mut [Tok], dir: &Path, path: Option<&Path>) -> Vec<Span> {
         let mut skipped = Vec::new();
         let mut conds: Vec<Cond> = Vec::new();
-        let mut segment: Vec<Tok> = Vec::new();
+        let mut segment: Vec<Tok> = Vec::with_capacity(tokens.len());
         let mut depth = 0i64;
         let mut i = 0;
         while i < tokens.len() {
@@ -5016,7 +5016,10 @@ impl Pre {
         let expanded = if c_macros { self.expand(&tokens, &HashSet::default(), 0) } else { tokens };
         let rust = expanded.windows(2).any(|w| w[1].0 == Token::Bang && matches!(&w[0].0, Token::Identifier(name) if name == "macro_rules" || self.rules.contains_key(name)));
         let mut expanded = if rust { self.rust_macros(expanded, 0) } else { expanded };
-        self.out.reserve(expanded.len());
+        // (and what's to come after it, at once: a list that grows is copied each time)
+        if self.out.capacity() - self.out.len() < expanded.len() {
+            self.out.reserve(expanded.len() + (1 << 13));
+        }
         // `board::draw` is `draw`: a file's names are the program's
         let mut i = 0;
         while i < expanded.len() {

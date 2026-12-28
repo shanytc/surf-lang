@@ -1500,6 +1500,9 @@ impl Generics {
             self.done += 1;
             let copy = uses(instance(&name, &self.templates, self.kept.as_ref()), &self.templates, &mut self.made, &mut self.errors);
             let first = tokens.len();
+            if tokens.capacity() - first < copy.len() {
+                tokens.reserve(copy.len() + (1 << 13));
+            }
             tokens.extend(copy);
             self.copies.push((name, first, tokens.len()));
         }
