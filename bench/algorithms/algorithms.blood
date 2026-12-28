@@ -1,0 +1,127 @@
+// See algorithms.cpp: the same six jobs with Blood's own functions. (Its library has no nth element, partial sort or next
+// permutation: written out here; the least 100 are put first, then sorted, as in algorithms.rs.)
+// (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+fn numbers(mut x: u64, n: u64, below: u64) -> Vec<i32> {
+    let v: Vec<i32> = Vec.with_capacity<i32>(n)
+    for i in 0..n { v.push(((next(mut x) >> 33) % below).to_i32()) }
+    v
+}
+
+@derive(Copy)
+struct Order { id: i64, price: i32, count: i32 }
+
+// the value that belongs at `n` put there, none greater before it, none less after it
+fn select(mut v: [i32], n: u64) {
+    let from: i64 = 0
+    let to: i64 = v.len().to_i64() - 1
+    let at = n.to_i64()
+    while from < to {
+        let a = v[from.to_u64()]
+        let b = v[((from + to) / 2).to_u64()]
+        let c = v[to.to_u64()]
+        let middle = std.num.max(std.num.min(a, b), std.num.min(std.num.max(a, b), c))
+        let i = from
+        let j = to
+        while i <= j {
+            while v[i.to_u64()] < middle { i += 1 }
+            while v[j.to_u64()] > middle { j -= 1 }
+            if i <= j {
+                let kept = v[i.to_u64()]
+                v[i.to_u64()] = v[j.to_u64()]
+                v[j.to_u64()] = kept
+                i += 1
+                j -= 1
+            }
+        }
+        if at <= j { to = j } else if at >= i { from = i } else { break }
+    }
+}
+
+fn next_permutation(mut p: [i32; 10]) -> bool {
+    let i: u64 = 9
+    while i > 0 && p[i - 1] >= p[i] { i -= 1 }
+    let more = i > 0
+    if more {
+        let j: u64 = 9
+        while p[j] <= p[i - 1] { j -= 1 }
+        let kept = p[i - 1]
+        p[i - 1] = p[j]
+        p[j] = kept
+    }
+    let k: u64 = 9
+    while i < k {
+        let kept = p[i]
+        p[i] = p[k]
+        p[k] = kept
+        i += 1
+        k -= 1
+    }
+    more
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let x: u64 = 88172645463325252
+    if !VARIANT {
+        let v = numbers(mut x, 3000000, 1000000000)
+        v.sort_unstable_by { a, b => (a % 1000).cmp(b % 1000).then(a.cmp(b)) }
+        std.sys.Stdio.write_out("${v[0]} ${v[1500000]} ${v[2999999]}\n")?
+
+        let w = numbers(mut x, 8000000, 1000000000)
+        let m = w.clone()
+        select(mut m, 4000000)
+        std.sys.Stdio.write_out("${m[4000000]}\n")?
+        select(mut w, 100)
+        w.truncate(100)
+        w.sort_unstable()
+        std.sys.Stdio.write_out("${w[0]} ${w[99]}\n")?
+
+        let u = numbers(mut x, 8000000, 20)
+        u.retain { a => a % 5 != 0 }
+        u.dedup()
+        for i in 0..u.len() { u[i] = u[i] * 3 + 1 }
+        let sum: i32 = 0
+        let many: i32 = 0
+        for a in u {
+            sum += a
+            if a > 30 { many += 1 }
+        }
+        std.sys.Stdio.write_out("${u.len()} ${sum} ${many}\n")?
+
+        let p: [i32; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        let up: i32 = 0
+        while true {
+            if p[0] < p[9] { up += 1 }
+            if !next_permutation(mut p) { break }
+        }
+        std.sys.Stdio.write_out("${up}\n")?
+
+        v.sort_unstable()
+        let places: u64 = 0
+        for i in 0..3000000 {
+            let key = ((next(mut x) >> 33) % 1000000000).to_i32()
+            places += std.slice.partition_point(v, { a => a < key })
+        }
+        std.sys.Stdio.write_out("${places}\n")?
+    } else {
+        let orders: Vec<Order> = Vec.with_capacity<Order>(2000000)
+        for i in 0..2000000 {
+            let price = ((next(mut x) >> 33) % 100000).to_i32()
+            orders.push(Order { id: i.to_i64(), price: price, count: (i % 7).to_i32() })
+        }
+        orders.sort_by_key { o => o.price }
+        let sum: i64 = 0
+        for o in orders { sum = sum * 31 % 1000000007 + o.id + o.count.to_i64() }
+        std.sys.Stdio.write_out("${orders[0].price} ${orders[1000000].id} ${sum}\n")?
+    }
+}

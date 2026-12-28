@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Compare Surf with its rivals, Rust, gcc, MSVC and Blood, on the programs in bench/: each written in
-Surf, C, Rust and Blood as programs in that language are, all printing the same.
+"""Compare Surf with its rivals, Rust, gcc, MSVC, FTLC, Blood and Zig, on the programs in bench/: each written in
+Surf, C, Rust, Blood and Zig as programs in that language are, all printing the same.
 
 For each program, and a variation of it (VARIANT=1: other data, so that a win isn't one lucky
 case), it measures the time a run takes (milliseconds, the median of RUNS, pinned to one core, the
@@ -58,17 +58,18 @@ def msvc():
 # each level: Surf's and gcc's own flag, MSVC's nearest and Rust's. (MSVC has no /O3: /O2 is its
 # fastest, and /O1 its smallest, so each stands for two of the others'.)
 LEVELS = {
-    "O0": ("-O0", "-O0", "/Od", "0", ["--dev"]),
-    "O1": ("-O1", "-O1", "/O1", "1", ["--release", "--opt=1"]),
-    "O2": ("-O2", "-O2", "/O2", "2", ["--release", "--opt=2"]),
-    "O3": ("-O3", "-O3", "/O2", "3", ["--release"]),
-    "Os": ("-Os", "-Os", "/O1", "z", ["--release", "--opt=s"]),
+    "O0": ("-O0", "-O0", "/Od", "0", ["--dev"], "-O0", "Debug"),
+    "O1": ("-O1", "-O1", "/O1", "1", ["--release", "--opt=1"], "-O3", "ReleaseFast"),
+    "O2": ("-O2", "-O2", "/O2", "2", ["--release", "--opt=2"], "-O3", "ReleaseFast"),
+    "O3": ("-O3", "-O3", "/O2", "3", ["--release"], "-O3", "ReleaseFast"),
+    "Os": ("-Os", "-Os", "/O1", "z", ["--release", "--opt=s"], "-Os", "ReleaseSmall"),
 }
+# (FTLC's -O1 and -O2 are its -O3; Zig has one build for speed and one for size)
 # each kind of CPU: Surf's flags, gcc's, MSVC's and Rust's, and what Blood finds in its environment. (gcc would round a multiplication and an
 # addition once where the CPU can, which prints other last digits than the rest: not here)
 CPUS = {
-    "sse2": ([], [], [], [], {"BLOOD_CPU": "generic"}),
-    "avx2": (["--cpu", "avx2"], ["-march=x86-64-v3", "-ffp-contract=off"], ["/arch:AVX2"], ["-Ctarget-cpu=x86-64-v3"], {}),
+    "sse2": ([], [], [], [], {"BLOOD_CPU": "generic"}, ["-march=x86-64"], "x86_64"),
+    "avx2": (["--cpu", "avx2"], ["-march=x86-64-v3", "-ffp-contract=off"], ["/arch:AVX2"], ["-Ctarget-cpu=x86-64-v3"], {}, ["-march=x86-64-v3", "-ffp-contract=off"], "x86_64_v3"),
 }
 
 
@@ -80,7 +81,7 @@ def written_in(p):
 def builds(surf, level, cpu):
     """The builds to compare at `level` for `cpu`: (heading, function giving the command and its environment)."""
     made = []
-    (surf_level, gcc_level, cl_level, rust_level, blood_level), (surf_cpu, gcc_cpu, cl_cpu, rust_cpu, blood_cpu) = LEVELS[level], CPUS[cpu]
+    (surf_level, gcc_level, cl_level, rust_level, blood_level, ftlc_level, zig_level), (surf_cpu, gcc_cpu, cl_cpu, rust_cpu, blood_cpu, ftlc_cpu, zig_cpu) = LEVELS[level], CPUS[cpu]
     made.append((f"Surf {surf_level}", lambda p, v, out: ([surf, surf_level, "--clean", *surf_cpu, "-D", f"VARIANT={v}", "-o", out, f"{p}.sf"], None)))
     gcc = os.environ.get("MINGW_CC") or (next((c for c in (r"C:\msys64\ucrt64\bin\gcc.exe", r"C:\msys64\mingw64\bin\gcc.exe") if Path(c).exists()), None) if WINDOWS else None) or shutil.which("gcc")
     if gcc:
@@ -96,18 +97,35 @@ def builds(surf, level, cpu):
         target = ["+stable-x86_64-pc-windows-msvc", "--target", "x86_64-pc-windows-msvc"] if WINDOWS else []
         r = lambda *flags: lambda p, v, out: (["rustc", *target, "-Awarnings", f"-Copt-level={rust_level}", "-Cstrip=symbols", *rust_cpu, *flags, *(["--cfg", "variant"] if v else []), f"{p}.rs", "-o", out], None)
         made += [(f"Rust {rust_level}", r()), (f"Rust {rust_level} adjusted", r("--cfg", "adjusted"))]
+    ftlc = ROOT / "target" / "rivals_src" / "ftlc" / f"ftlc{EXE}"
+    if ftlc.exists():
+        made.append((f"FTLC {ftlc_level}", lambda p, v, out: ([str(ftlc), ftlc_level, *ftlc_cpu, "-w", f"-DVARIANT={v}", f"{p}.{written_in(p)}", "-o", out], None)))
+
+    def package_of(p, v, out, language):
+        """A folder of the program's own with its source, the variation's setting written in: Blood and Zig have no settings from outside."""
+        package = Path(out + ".package")
+        (package / "src").mkdir(parents=True, exist_ok=True)
+        text = (ROOT / "bench" / p / f"{p}.{language}").read_text(encoding="utf-8")
+        if v:
+            text = text.replace("const VARIANT: bool = false", "const VARIANT: bool = true").replace("const VARIANT = false;", "const VARIANT = true;")
+        (package / "src" / f"main.{language}").write_text(text, encoding="utf-8")
+        return package
+
+    zig = next(iter(sorted((ROOT / "target" / "rivals_src" / "zig").glob(f"*/zig{EXE}"))), None)
+    if zig:
+        def zig_build(p, v, out):
+            # (a cache of its own, new for each program)
+            package = package_of(p, v, out, "zig")
+            return [str(zig), "build-exe", "src/main.zig", "-O", zig_level, "-fstrip", "-mcpu", zig_cpu, "--cache-dir", str(package / "cache"), f"-femit-bin={out}"], None, package
+        made.append((f"Zig {zig_level}", zig_build))
     blood = ROOT / "target" / "rivals_src" / "blood" / "bin" / f"blood{EXE}"
     if blood.exists() and (cl or not WINDOWS):
         blood_env = {**{k: x for k, x in (cl[1] if WINDOWS else os.environ).items() if k != "BLOOD_CPU"}, **blood_cpu}
 
         def blood_build(p, v, out):
-            # (a package of its own for each program: Blood has no settings from outside, so the variation's is
-            # written in; and a database of its own, made anew)
-            package = Path(out + ".package")
-            (package / "src").mkdir(parents=True, exist_ok=True)
+            # (a database of its own, made anew)
+            package = package_of(p, v, out, "blood")
             (package / "package.blood").write_text('Package { name: "bench" }\n')
-            text = (ROOT / "bench" / p / f"{p}.blood").read_text(encoding="utf-8")
-            (package / "src" / "main.blood").write_text(text.replace("const VARIANT: bool = false", f"const VARIANT: bool = {'true' if v else 'false'}"), encoding="utf-8")
             return [str(blood), "build", "bench.main", *blood_level, "--db", str(package / "db"), "-o", out], blood_env, package
         made.append((f"Blood {blood_level[-1]}", blood_build))
     return made
@@ -149,6 +167,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--surf", help="the surf executable to use")
     parser.add_argument("--only", help="these programs only, with commas between")
+    parser.add_argument("--rivals", help="these rivals only (gcc,msvc,rust,ftlc,zig,blood), with commas between")
     parser.add_argument("--runs", type=int, default=7)
     parser.add_argument("--levels", default="O3,Os", help=f"of {','.join(LEVELS)}, with commas between")
     parser.add_argument("--cpus", default="sse2,avx2", help=f"of {','.join(CPUS)}, with commas between")
@@ -162,26 +181,27 @@ def main():
         surf = str(Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release" / f"surf{EXE}")
     for level in args.levels.split(","):
         for cpu in args.cpus.split(","):
-            compare(surf, programs, level, cpu, args.runs)
+            compare(surf, programs, level, cpu, args.runs, args.rivals and args.rivals.split(","))
 
 
-def compare(surf, programs, level, cpu, times_run):
+def compare(surf, programs, level, cpu, times_run, rivals=None):
     """The tables for one level and kind of CPU."""
     print(f"{level}, {cpu}", file=sys.stderr, flush=True)
-    made = builds(surf, level, cpu)
+    made = [m for m in builds(surf, level, cpu) if not rivals or m[0].split()[0].lower() in ["surf", *rivals]]
     times, memories, sizes, build_times = [], [], [], []
     with tempfile.TemporaryDirectory() as tmp:
         for p in programs:
             for v in (0, 1):
                 exes, results, took = {}, {}, {}
                 for name, command in made:
-                    if name.startswith("Blood") and not (ROOT / "bench" / p / f"{p}.blood").exists():
+                    language = {"Blood": "blood", "Zig": "zig"}.get(name.split()[0])
+                    if language and not (ROOT / "bench" / p / f"{p}.{language}").exists():
                         results[name] = "-"
                         continue
                     out = str(Path(tmp) / f"{p}{v}-{name.replace(' ', '-').replace('/', '')}{EXE}")
                     line, env, *folder = command(p, v, out)
                     # (built three times, the quickest counted: the first reads the compiler from the disk;
-                    # Blood, which keeps what it made, once)
+                    # Blood and Zig, which keep what they made, once)
                     for _ in range(1 if folder else 3):
                         start = time.perf_counter()
                         done = subprocess.run(line, cwd=folder[0] if folder else ROOT / "bench" / p, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")

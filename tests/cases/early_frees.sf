@@ -1,0 +1,122 @@
+// Lists let go of after their last use, not at their block's end: only where nothing that sees into them is left. After
+// each, more lists are made, which would write over one let go of too early.
+#include <algorithm>
+#include <vector>
+
+struct Point { int x; int y; };
+struct Holder { int* at; int n; };
+
+int* kept;
+void keep(std::vector<int>& v) { kept = &v[1]; }
+
+std::vector<int> filled(int n, int from) {
+    std::vector<int> v;
+    for (int i = 0; i < n; i++) { v.push_back(from + i); }
+    return v;
+}
+
+int garbage(int n) {
+    std::vector<int> v = filled(n, 1000000);
+    return v[n - 1] - v[0];
+}
+
+int through_pointer(int n) {
+    std::vector<int> v = filled(n, 5);
+    int* p = &v[2];
+    int more = garbage(n);
+    std::vector<int> w = filled(n, 700);
+    int sum = 0;
+    for (int i = 0; i < 4; i++) { sum += p[i]; }
+    return sum + w[0] + more;
+}
+
+int through_iterators(int n) {
+    std::vector<int> v = filled(n, 5);
+    auto from = v.begin();
+    auto to = v.end();
+    std::vector<int> w = filled(n, 700);
+    int sum = 0;
+    while (from != to) { sum += *from; ++from; }
+    return sum + w[1];
+}
+
+int through_struct(int n) {
+    std::vector<int> v = filled(n, 5);
+    Holder h = {&v[0], n};
+    std::vector<int> w = filled(n, 700);
+    int sum = 0;
+    for (int i = 0; i < h.n; i++) { sum += h.at[i]; }
+    return sum + w[2];
+}
+
+int through_global(int n) {
+    std::vector<int> v = filled(n, 5);
+    keep(v);
+    std::vector<int> w = filled(n, 700);
+    return *kept + w[3];
+}
+
+int through_lambda(int n) {
+    std::vector<int> v = filled(n, 5);
+    auto third = [&](int more) { return v[3] + more; };
+    std::vector<int> w = filled(n, 700);
+    return third(w[4]);
+}
+
+int through_list(int n) {
+    std::vector<int> v = filled(n, 5);
+    std::vector<int*> all;
+    all.push_back(&v[4]);
+    std::vector<int> w = filled(n, 700);
+    return *all[0] + w[5];
+}
+
+int in_loops(int n) {
+    int sum = 0;
+    for (int round = 0; round < 5; round++) {
+        std::vector<int> v = filled(n, round);
+        sum += v[round];
+        if (round == 3) { continue; }
+        std::vector<int> w = filled(n, 700);
+        if (w[0] + round == 704) { break; }
+        sum += w[round];
+        std::vector<Point> points;
+        for (int i = 0; i < n; i++) { Point p = {i, sum}; points.push_back(p); }
+        for (auto& p : points) { if (p.x == round) { sum += p.y; } }
+        std::vector<int> last = filled(n, 3);
+        sum += last[2];
+    }
+    return sum;
+}
+
+int returning(int n) {
+    std::vector<int> v = filled(n, 5);
+    if (v[1] == n) { return v[2]; }
+    std::vector<int> w = filled(n, 700);
+    if (w[1] == 700 + n) { return w[0]; }
+    std::vector<int> u = filled(n, 9);
+    return u[1] + u[2];
+}
+
+int main() {
+    printf("%d %d %d\n", through_pointer(1000), through_iterators(1000), through_struct(1000));
+    printf("%d %d %d\n", through_global(1000), through_lambda(1000), through_list(1000));
+    printf("%d %d %d\n", in_loops(100), returning(6), returning(1000));
+
+    // the same in main, whose lists are otherwise left to the system
+    std::vector<int> a = filled(100000, 1);
+    std::vector<int> b = a;
+    long long sum = 0;
+    for (int x : a) { sum += x; }
+    std::vector<int> c = filled(100000, 2);
+    b.push_back(7);
+    std::sort(c.begin(), c.end(), [](int p, int q) { return p > q; });
+    std::vector<std::vector<int>> rows;
+    for (int i = 0; i < 10; i++) { rows.push_back(filled(100, i)); }
+    int* row = &rows[3][0];
+    std::vector<int> d = filled(100000, 3);
+    printf("%lld %d %d %d %d\n", sum, (int)b.size() > 0, c[0], row[5], d[99999]);
+    std::vector<int> e = filled(10, 4);
+    printf("%d\n", e[9]);
+    return 0;
+}

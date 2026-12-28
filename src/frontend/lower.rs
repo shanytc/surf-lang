@@ -335,6 +335,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         still: HashSet::default(),
         fresh: HashSet::default(),
         loans: std::sync::Arc::new(super::loop_loans::loans(&nodes, &types, defs)),
+        keeps: crate::incremental::settle_flag("pointers kept", super::last_use::keeps(&nodes, &types, defs)),
     };
     (l.lends, l.self_readers) = super::lending::lent(&nodes, &types, defs, &l.closures);
     l.lends = crate::incremental::settle_flags("lent", std::mem::take(&mut l.lends));
@@ -675,6 +676,8 @@ struct Lowering<'a> {
     fresh: HashSet<String>,
     /// what loops' variables see in their lists, or hold (see `loop_loans`)
     loans: std::sync::Arc<super::loop_loans::Loans>,
+    /// whether a function of the program's may keep a pointer it's given (see `last_use`)
+    keeps: bool,
 }
 
 /// A scope's variables to clean up, newest last.
@@ -2740,6 +2743,7 @@ impl Lowering<'_> {
 
     fn statements(&mut self, stmts: &[IRNode]) -> Vec<IRNode> {
         let mut out = Vec::new();
+        let ends = self.early_ends(stmts);
         for (i, s) in stmts.iter().enumerate() {
             // `let s = ...`: a string variable declared, then given its first value
             if let (IRNode::VarDecl(locals), Some(IRNode::Assign { name, .. })) = (s, stmts.get(i + 1))
@@ -2775,8 +2779,31 @@ impl Lowering<'_> {
             if let IRNode::Assign { name, .. } = s {
                 self.fresh.remove(name);
             }
+            // (what nothing uses after this, let go of here)
+            for (_, v) in ends.iter().filter(|(last, _)| *last == i) {
+                if let Some(scope) = self.drop_scopes.last_mut()
+                    && let Some(at) = scope.owned.iter().position(|(n, _)| n == v)
+                {
+                    let owned = scope.owned.remove(at);
+                    out.extend(self.clean_up(&[owned]));
+                }
+            }
         }
         out
+    }
+
+    /// The variables of block `stmts` let go of before its end, each with its last statement (see `last_use`).
+    fn early_ends(&self, stmts: &[IRNode]) -> Vec<(usize, String)> {
+        if super::runtime::is_runtime(&self.func) || super::preprocess::library_code(&self.func) {
+            return Vec::new();
+        }
+        let look = super::last_use::Look { types: self.types, defs: self.defs, sees: &|v| self.loans.lent.contains(v) || self.defs.borrowed.contains(v), keeps: self.keeps, left: self.leave && self.func == "main" };
+        super::last_use::ends(stmts, &look, &|v, ty| {
+            matches!(ty, Ty::Cell(inner) if matches!(&**inner, Ty::Struct(s) if self.surfs_own(s)))
+                && self.only_frees(ty, &mut Vec::new())
+                && !self.loans.lent.contains(v)
+                && !super::cells::is_cell(v)
+        })
     }
 
     /// Statement `s` lowered, with what has to run before it (clearing the flags of variables

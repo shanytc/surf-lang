@@ -1,0 +1,119 @@
+// See random.sf: the same jobs. Blood's library has no random numbers for a seed, so the Mersenne Twister is written out here,
+// as in random.rs. (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+struct Twister { state: [u32; 624], at: u64 }
+
+@overflow(wrap)
+fn twister(key: u32) -> Twister {
+    let s: [u32; 624] = [0; 624]
+    s[0] = 19650218
+    let count: u32 = 1
+    for i in 1..624 {
+        s[i] = 1812433253 * (s[i - 1] ^ (s[i - 1] >> 30)) + count
+        count += 1
+    }
+    let i: u64 = 1
+    for k in 0..624 {
+        s[i] = (s[i] ^ ((s[i - 1] ^ (s[i - 1] >> 30)) * 1664525)) + key
+        i += 1
+        if i >= 624 {
+            s[0] = s[623]
+            i = 1
+        }
+    }
+    for k in 0..623 {
+        s[i] = (s[i] ^ ((s[i - 1] ^ (s[i - 1] >> 30)) * 1566083941)) - i.to_u32()
+        i += 1
+        if i >= 624 {
+            s[0] = s[623]
+            i = 1
+        }
+    }
+    s[0] = 2147483648
+    Twister { state: s, at: 624 }
+}
+
+@overflow(wrap)
+fn twist(a: u32, b: u32, c: u32) -> u32 {
+    let y = (a & 0x80000000) | (b & 0x7fffffff)
+    c ^ (y >> 1) ^ ((0 - (b & 1)) & 0x9908b0df)
+}
+
+fn more(mut g: Twister) {
+    for i in 0..227 { g.state[i] = twist(g.state[i], g.state[i + 1], g.state[i + 397]) }
+    for i in 227..623 { g.state[i] = twist(g.state[i], g.state[i + 1], g.state[i - 227]) }
+    g.state[623] = twist(g.state[623], g.state[0], g.state[396])
+    g.at = 0
+}
+
+fn next(mut g: Twister) -> u32 {
+    if g.at >= 624 { more(mut g) }
+    let y = g.state[g.at]
+    g.at += 1
+    y = y ^ (y >> 11)
+    y = y ^ ((y << 7) & 0x9d2c5680)
+    y = y ^ ((y << 15) & 0xefc60000)
+    y ^ (y >> 18)
+}
+
+fn random(mut g: Twister) -> f64 {
+    let a = next(mut g) >> 5
+    let b = next(mut g) >> 6
+    (a.to_f64() * 67108864.0 + b.to_f64()) * (1.0 / 9007199254740992.0)
+}
+
+fn below(mut g: Twister, n: u32) -> u32 {
+    let shift = n.leading_zeros()
+    let r = next(mut g) >> shift
+    while r >= n { r = next(mut g) >> shift }
+    r
+}
+
+fn shuffle(mut g: Twister, mut v: [i32]) {
+    let i = v.len() - 1
+    while i > 0 {
+        let j = below(mut g, (i + 1).to_u32()).to_u64()
+        let kept = v[i]
+        v[i] = v[j]
+        v[j] = kept
+        i -= 1
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let g = twister(42)
+    if !VARIANT {
+        let inside: i32 = 0
+        for i in 0..20000000 {
+            let x = random(mut g)
+            let y = random(mut g)
+            if x * x + y * y < 1.0 { inside += 1 }
+        }
+        std.sys.Stdio.write_out("${inside}\n")?
+
+        let counts: [i32; 7] = [0; 7]
+        for i in 0..30000000 { counts[1 + below(mut g, 6).to_u64()] += 1 }
+        std.sys.Stdio.write_out("${counts[1]} ${counts[2]} ${counts[3]} ${counts[4]} ${counts[5]} ${counts[6]}\n")?
+
+        let v: Vec<i32> = Vec.with_capacity<i32>(1000000)
+        for i in 0..1000000 { v.push(i.to_i32()) }
+        for k in 0..5 { shuffle(mut g, mut v) }
+        std.sys.Stdio.write_out("${v[0]} ${v[500000]} ${v[999999]}\n")?
+    } else {
+        let v: Vec<i32> = Vec.with_capacity<i32>(10000)
+        for i in 0..10000 { v.push((i * 7 % 1000).to_i32()) }
+        let sum: i64 = 0
+        for i in 0..5000000 { sum += v[below(mut g, 10000).to_u64()].to_i64() }
+        std.sys.Stdio.write_out("${sum}\n")?
+        let mixed: i64 = 0
+        for i in 0..16000000 { mixed = mixed ^ next(mut g).to_i64() }
+        std.sys.Stdio.write_out("${mixed}\n")?
+        let w: Vec<i32> = Vec.with_capacity<i32>(4000000)
+        for i in 0..4000000 { w.push(i.to_i32()) }
+        shuffle(mut g, mut w)
+        std.sys.Stdio.write_out("${w[0]} ${w[2000000]} ${w[3999999]}\n")?
+    }
+}

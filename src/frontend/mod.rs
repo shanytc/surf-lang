@@ -21,6 +21,7 @@ pub mod tuples;
 mod lending;
 mod loop_loans;
 mod room_ahead;
+mod last_use;
 pub mod preprocess;
 pub mod algorithms;
 mod bits;
