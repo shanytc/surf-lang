@@ -64,38 +64,38 @@ fn main() {
 | **Speed** | 33 | 3 | 0 |
 | **Memory** | 35 | 1 | 0 |
 | **File size** | 36 | 0 | 0 |
-| **Build time** | 0 | 0 | 36 |
+| **Build time** | 9 | 1 | 26 |
 
 What each compiler's programs take for every 1.00 that Surf's do (geometric mean; above 1.00, Surf is better):
 
 | | gcc | MSVC | Rust | Rust+ | FTLC | Zig | Blood |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **Speed** | 2.31 | 2.55 | 2.53 | 1.98 | 1.85 | 2.31 | 2.03 |
-| **Memory** | 1.35 | 1.29 | 1.40 | 1.39 | 1.30 | 1.28 | 1.35 |
-| **File size** | 2.93 | 20.37 | 19.34 | 19.28 | 4.56 | 84.32 | 16.99 |
-| **Build time** | 3.63 | 2.84 | 13.62 | 13.49 | 0.41 | 56.14 | 15.71 |
+| **Speed** | 2.34 | 2.56 | 2.53 | 1.99 | 1.85 | 2.32 | 2.03 |
+| **Memory** | 1.35 | 1.30 | 1.40 | 1.39 | 1.30 | 1.28 | 1.35 |
+| **File size** | 2.97 | 20.65 | 19.61 | 19.54 | 4.62 | 85.48 | 17.22 |
+| **Build time** | 5.83 | 4.71 | 22.36 | 22.05 | 0.66 | 91.30 | 25.79 |
 
 Milliseconds a run takes, the quickest in bold:
 
 | Program | Surf | gcc | MSVC | Rust | Rust+ | FTLC | Zig | Blood |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| [bytes](bench/bytes) | **49** | 170 | 501 | 555 | 56 | 593 | 503 | 554 |
-| [fib](bench/fib) | **271** | 357 | 998 | 554 | 555 | 293 | 650 | 565 |
-| [intmap](bench/intmap) | **126** | 151 | 158 | 300 | 160 | 160 | 191 | 143 |
-| [sort](bench/sort) | **105** | 1,362 | 1,220 | 286 | 198 | 836 | 550 | 175 |
-| [strings](bench/strings) | **70** | 324 | 326 | 393 | 393 | 130 | 210 | 124 |
-| [wordcount](bench/wordcount) | **137** | 429 | 432 | 612 | 306 | 216 | 215 | 214 |
-| [trees](bench/trees) | **97** | 719 | 782 | 781 | 780 | 122 | 307 | 168 |
-| [sieve](bench/sieve) | **103** | 123 | 143 | 325 | 324 | 151 | 158 | 171 |
-| [mandelbrot](bench/mandelbrot) | **59** | 176 | 184 | 177 | 176 | 175 | 176 | 176 |
-| [nbody](bench/nbody) | **162** | 262 | 281 | 270 | 270 | 239 | 165 | 260 |
-| [heapsort](bench/heapsort) | **309** | 425 | 394 | 430 | 426 | 484 | 395 | 452 |
-| [sum](bench/sum) | **310** | 559 | 363 | 346 | 333 | 362 | 2,180 | 381 |
-| [text](bench/text) | **99** | 155 | 186 | 399 | 254 | 166 | 169 | 160 |
-| [records](bench/records) | **84** | 248 | 246 | 248 | 253 | 182 | 287 | 248 |
-| [queues](bench/queues) | **62** | 65 | 68 | 71 | 71 | 67 | 79 | 88 |
-| [algorithms](bench/algorithms) | **263** | 854 | 948 | 441 | 394 | 593 | 667 | 937 |
-| [random](bench/random) | **227** | 403 | 491 | 342 | 271 | 429 | 332 | 469 |
+| [bytes](bench/bytes) | **49** | 173 | 511 | 567 | 57 | 600 | 510 | 567 |
+| [fib](bench/fib) | **274** | 355 | 1,011 | 563 | 563 | 297 | 659 | 574 |
+| [intmap](bench/intmap) | **128** | 165 | 170 | 298 | 173 | 164 | 203 | 158 |
+| [sort](bench/sort) | **108** | 1,394 | 1,238 | 292 | 200 | 856 | 561 | 181 |
+| [strings](bench/strings) | **71** | 329 | 328 | 399 | 406 | 126 | 212 | 126 |
+| [wordcount](bench/wordcount) | **139** | 436 | 440 | 624 | 309 | 219 | 219 | 218 |
+| [trees](bench/trees) | **99** | 983 | 779 | 796 | 811 | 105 | 311 | 170 |
+| [sieve](bench/sieve) | **105** | 126 | 146 | 331 | 331 | 153 | 164 | 164 |
+| [mandelbrot](bench/mandelbrot) | **61** | 179 | 188 | 180 | 179 | 179 | 179 | 180 |
+| [nbody](bench/nbody) | **166** | 269 | 288 | 276 | 277 | 246 | 169 | 268 |
+| [heapsort](bench/heapsort) | **327** | 466 | 409 | 442 | 461 | 511 | 419 | 469 |
+| [sum](bench/sum) | **316** | 570 | 372 | 350 | 383 | 390 | 2,233 | 385 |
+| [text](bench/text) | **102** | 158 | 190 | 405 | 256 | 167 | 168 | 164 |
+| [records](bench/records) | **88** | 256 | 293 | 270 | 258 | 189 | 326 | 263 |
+| [queues](bench/queues) | **63** | 67 | 70 | 73 | 73 | 68 | 79 | 89 |
+| [algorithms](bench/algorithms) | **270** | 873 | 969 | 449 | 394 | 610 | 683 | 954 |
+| [random](bench/random) | **231** | 408 | 498 | 347 | 278 | 438 | 341 | 477 |
 | [hello](bench/hello) | **8** | 9 | 9 | 9 | 9 | **8** | **8** | 9 |
 
 Flags: Surf `-O2`, gcc `-O2`, MSVC `/O2`, Rust `2`, FTLC `-O3`, Zig `ReleaseFast`, Blood `--opt=2`, for the same kind of CPU (SSE2). Each number is the median of 5 runs on one core of the same machine (64-bit Windows); build times are the quickest of three clean builds (Zig and Blood: one). Rust+ is Rust with what a Rust programmer would change for speed.
