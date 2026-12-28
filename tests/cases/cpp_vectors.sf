@@ -1,0 +1,77 @@
+// C++'s vectors: of vectors, of structs, of strings, given to functions; `using namespace std`.
+#include <vector>
+#include <algorithm>
+#include <numeric>
+#include <string>
+using namespace std;
+
+struct Edge { int a; int b; int w; };
+bool lighter(const Edge& x, const Edge& y) { return x.w < y.w; }
+bool even(int x) { return x % 2 == 0; }
+
+vector<int> squares(int n) {
+    vector<int> out(n);
+    for (int i = 0; i < n; i++) { out[i] = i * i; }
+    return out;
+}
+int total(const vector<int>& v) { return accumulate(v.begin(), v.end(), 0); }
+void twice(vector<int>& v) { for (auto& x : v) { x *= 2; } }
+
+int main() {
+    int n = 4, m = 3;
+    vector<vector<int>> grid(n, vector<int>(m, 7)), adj(n);
+    grid[1][2] = 5;
+    adj[0].push_back(3); adj[0].push_back(1); adj[2].push_back(9);
+    for (auto& row : grid) { for (int x : row) { printf("%d", x); } printf(" "); }
+    printf("\n%d %d %d\n", (int)adj[0].size(), (int)adj[1].size(), adj[2].back());
+    vector<vector<int>> t = {{1, 2, 3}, {4}, {}};
+    t.resize(5);
+    t[4].push_back(8);
+    t.back().push_back(6);
+    printf("%d %d %d %d\n", (int)t.size(), (int)t[0].size(), (int)t[2].size(), t[4][1]);
+    vector<Edge> es = {{0, 1, 5}, {1, 2, 3}, {2, 3, 4}};
+    sort(es.begin(), es.end(), lighter);
+    for (const auto& e : es) { printf("%d-%d:%d ", e.a, e.b, e.w); }
+    printf("\n");
+    vector<int> s = squares(6);
+    twice(s);
+    printf("%d %d\n", total(s), (int)count_if(s.begin(), s.end(), even));
+    vector<int> c(s), d(s.begin() + 1, s.begin() + 4);
+    c[0] = 100;
+    printf("%d %d %d %d\n", s[0], c[0], (int)d.size(), d[0]);
+    d.insert(d.begin() + 1, 42);
+    d.insert(d.end(), s.begin(), s.begin() + 2);
+    d.erase(d.begin());
+    for (int x : d) { printf("%d ", x); }
+    printf("\n");
+    d.back() += 5;
+    d.front() = 1;
+    printf("%d %d\n", d.back(), d[0]);
+    for_each(d.begin(), d.end(), [](int& x) { x += 1; });
+    int sum = 0;
+    for_each(d.begin(), d.end(), [&](int x) { sum += x; });
+    printf("%d\n", sum);
+    vector<double> h(3, 0.5);
+    printf("%.2f\n", accumulate(h.begin(), h.end(), 0.0));
+    vector<string> names = {"pear", "apple", "fig", "kiwi"};
+    sort(names.begin(), names.end());
+    for (auto& s : names) { printf("%s ", s.c_str()); }
+    sort(names.begin(), names.end(), [](const string& a, const string& b) { return a.size() < b.size(); });
+    printf("%s\n", names[0].c_str());
+    auto lo = lower_bound(s.begin(), s.end(), 18);
+    auto hi = upper_bound(s.begin(), s.end(), 18);
+    printf("%d %d %d\n", (int)(lo - s.begin()), (int)(hi - s.begin()), (int)binary_search(s.begin(), s.end(), 50));
+    vector<int> e = {1, 3, 5, 7}, f = {2, 3, 6}, g;
+    merge(e.begin(), e.end(), f.begin(), f.end(), back_inserter(g));
+    set_intersection(e.begin(), e.end(), f.begin(), f.end(), back_inserter(g));
+    for (int x : g) { printf("%d ", x); }
+    printf("\n");
+    swap(e, f);
+    printf("%d %d %d\n", (int)e.size(), max(3, 9), min(e[0], f[0]));
+    vector<int> adjs[3];
+    adjs[1].push_back(4);
+    printf("%d %d\n", (int)adjs[1].size(), (int)adjs[0].size());
+    g.assign(3, 9); g.clear();
+    printf("%d %d\n", (int)g.empty(), (int)(vector<int>(5, 2) == vector<int>{2, 2, 2, 2, 2}));
+    return 0;
+}

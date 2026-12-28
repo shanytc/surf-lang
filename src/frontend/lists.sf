@@ -634,6 +634,8 @@ fn list_forEach<T>(xs: List<T>, f: fn(T)) {
 fn list_iter<T>(xs: List<T>) -> List<T> { return xs; }
 fn list_into_iter<T>(xs: List<T>) -> List<T> { return xs; }
 fn list_collect<T>(xs: List<T>) -> List<T> { return xs; }
+// (`[[1, 2], []]`: the second, a list of as many as none of what the first has)
+fn list_none<T>(like: T) -> List<T> { return List<T>::new(); }
 // Rust's `.cloned()` and `.copied()` (`m.keys().cloned().collect()`): the values themselves.
 fn list_cloned<T>(xs: List<T>) -> List<T> { return xs; }
 fn list_copied<T>(xs: List<T>) -> List<T> { return xs; }

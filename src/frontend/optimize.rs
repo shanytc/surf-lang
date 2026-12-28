@@ -25,7 +25,7 @@ use crate::fast::{HashMap, HashSet};
 
 use super::lower::{COPY, INDEX, NONNULL, ZERO};
 use super::types::{Ty, Types};
-use super::{Expr, IRNode, Literal, PrintArg, Token};
+use super::{Expr, IRNode, Literal, PrintArg, Token, Type};
 
 /// Program `nodes` with each call of `__sf_speed()` (see `strings.sf`) the number it is: 1 where the
 /// code is made for speed, else 0 (for size, `-Os`), so the code the libraries choose for the
@@ -280,8 +280,8 @@ fn inlinable(program: &[IRNode], types: &Types) -> HashMap<String, (Vec<String>,
     let mut found: HashMap<String, (Vec<String>, Expr)> = program
         .iter()
         .filter_map(|n| match n {
-            // (a method's name begins as the runtime's do)
-            IRNode::Function { name, params, body, .. } if name != "main" && (!super::runtime::is_runtime(name) || name.starts_with("__sf_m") && name[6..].starts_with(|c: char| c.is_ascii_digit())) => {
+            // (a method's name begins as the runtime's do, a lambda's too: one called by its name, see `known`)
+            IRNode::Function { name, params, body, .. } if name != "main" && (!super::runtime::is_runtime(name) || name.starts_with("__sf_m") && name[6..].starts_with(|c: char| c.is_ascii_digit()) || name.starts_with("__sf_lambda") || name.starts_with("__sf_key")) => {
                 let [IRNode::Return(Some(value))] = &body[..] else { return None };
                 if params.last().is_some_and(|(p, _)| p == "__sf_ret") {
                     return None;
@@ -910,7 +910,8 @@ impl Optimizer<'_> {
                 self.tested(left);
                 self.tested(right);
             }
-            Expr::Unary { op: Token::Bang, expr } => self.tested(expr),
+            // (and a bool made a number: 1 or 0 already)
+            Expr::Unary { op: Token::Bang, expr } | Expr::Cast { expr, ty: Type::Int } => self.tested(expr),
             _ => {}
         }
         if let Some(inlined) = self.inlined(e).filter(|inlined| self.types.of(inlined).resolved() == self.types.of(e).resolved()) {
@@ -967,9 +968,11 @@ impl Optimizer<'_> {
         fn uses(e: &Expr, name: &str) -> usize {
             usize::from(matches!(e, Expr::Variable(v) if v == name)) + children(e).into_iter().map(|c| uses(c, name)).sum::<usize>()
         }
-        // (a comparison of its two values, `a < b`: they may be read from memory, in the same order as before)
+        // (a comparison of its two values, `a < b`: they may be read from memory, in the same order as before; and so may
+        // the one value of a lambda, nothing being done before that)
         let in_order = matches!((body, &params[..]), (Expr::Binary { left, op: Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual, right }, [a, b])
-            if matches!((&**left, &**right), (Expr::Variable(l), Expr::Variable(r)) if l == a && r == b));
+            if matches!((&**left, &**right), (Expr::Variable(l), Expr::Variable(r)) if l == a && r == b))
+            || name.starts_with("__sf_lambda") && params.len() == 2;
         let read = |e: &Expr| match e {
             Expr::Unary { op: Token::Star, expr } => in_order && free(expr),
             Expr::At { expr, .. } => in_order && matches!(&**expr, Expr::Unary { op: Token::Star, expr } if free(expr)),
@@ -1000,6 +1003,22 @@ impl Optimizer<'_> {
                     _ => return None,
                 };
                 return (self.types.of(kept) == self.types.of(e)).then(|| (**kept).clone());
+            }
+            // `!(a == b)`: `a != b` (but `!(a < b)` of floats, which holds where one is a NaN)
+            Expr::Unary { op: Token::Bang, expr } if number(expr).is_none() => {
+                let Expr::Binary { left, op, right } = &**expr else { return None };
+                let op = match op {
+                    Token::EqualEqual => Token::BangEqual,
+                    Token::BangEqual => Token::EqualEqual,
+                    Token::Less => Token::GreaterEqual,
+                    Token::GreaterEqual => Token::Less,
+                    Token::Greater => Token::LessEqual,
+                    Token::LessEqual => Token::Greater,
+                    _ => return None,
+                };
+                let other = Expr::Binary { left: left.clone(), op, right: right.clone() };
+                let float = |side: &Expr| matches!(self.types.of(side).resolved(), Ty::Float | Ty::F32);
+                return (!float(left) && !float(right) && self.types.of(&other).resolved() == self.types.of(e).resolved()).then_some(other);
             }
             Expr::Unary { op, expr } => {
                 let a = number(expr)?;

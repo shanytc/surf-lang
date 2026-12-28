@@ -54,6 +54,7 @@ What works today:
 - [Lists](#lists) that grow, in Python's, Rust's, C++'s, Java's and Go's styles: shared and freed automatically, with `map`/`filter`/`reduce`, comprehensions, slices, `split` and `join`
 - [Maps](#maps) and [sets](#sets) in Python's, Rust's, C++'s, Java's, C#'s and JavaScript's styles (maps in Go's too): their keys kept in the order they were added, shared and freed automatically; sets with union, intersection, difference, subsets, power sets and products; keys and values of any type (structs, lists, sets, big numbers, tuples)
 - [Queues, stacks and heaps](#queues-stacks-and-heaps) in Python's, Rust's, C++'s, Java's and C#'s styles: `deque`, `VecDeque`, `ArrayDeque`, `Queue`, `Stack`, `heapq`, `BinaryHeap`, `PriorityQueue`
+- [C++'s algorithms](#cs-algorithms): `std::sort`, `nth_element`, `lower_bound`, `next_permutation`, `remove_if` and the rest of `<algorithm>` and `<numeric>`, on vectors and arrays
 - [Tuples](#tuples) in Python's, Rust's, C#'s, C++'s and Go's styles: `(1, "a")`, `return a, b`, `a, b = b, a`, `let (q, r) = divmod(17, 5)`, `for i, (a, b) in enumerate(pairs)`, ordered as Python orders them
 - [Classes](#classes) in C++'s, Java's, TypeScript's and Python's styles, with `private` and `protected` members, [inheritance](#inheritance) whose overridden methods run through pointers and views, and [`new`, `delete`, destructors and values cleaned up where their block ends](#making-and-freeing-objects), as in Rust
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
@@ -3148,6 +3149,56 @@ bob dan 3
 5 home
 12 to town
 30 to the coast
+```
+
+### C++'s algorithms
+
+C++'s `<algorithm>` and `<numeric>` work as they do in C++, on a `std::vector` or an array, from one place to another
+(`v.begin()`, `v.end() - 1`, `std::begin(a)`, `p + 10`), with `std::` or after `using namespace std;`:
+
+- sorting: `sort`, `stable_sort`, `partial_sort`, `nth_element`, `is_sorted`, `next_permutation`, `prev_permutation`,
+  each also by a rule of your own (a lambda, a function, `std::greater<int>()`), or from the end (`v.rbegin(), v.rend()`);
+- searching: `find`, `find_if`, `search`, `adjacent_find`, `lower_bound`, `upper_bound`, `binary_search`, `min_element`,
+  `max_element`, `count`, `count_if`, `all_of`, `any_of`, `none_of`, `equal`;
+- changing: `transform`, `copy`, `copy_if`, `fill`, `iota`, `generate`, `replace`, `reverse`, `rotate`, `swap_ranges`,
+  `for_each`, `partition`, and `remove`, `remove_if` and `unique` with `v.erase(...)`; into a vector that grows with
+  `std::back_inserter(out)`;
+- adding up and putting together: `accumulate`, `inner_product`, `partial_sum`, `merge`, `set_union`,
+  `set_intersection`, `set_difference`.
+
+A function that's given a lambda or a function is made once more for that one, which then goes in its place. A rule that
+compares whole numbers, `a.price < b.price` or `a.x != b.x ? a.x < b.x : a.y > b.y`, isn't even called for each two
+values: it's turned into one number for each value, and those are sorted.
+
+```c
+#include <algorithm>
+#include <numeric>
+#include <vector>
+
+struct Order { int id; int price; };
+
+int main() {
+    std::vector<Order> orders = {{1, 30}, {2, 12}, {3, 30}, {4, 5}};
+    std::stable_sort(orders.begin(), orders.end(), [](const Order& a, const Order& b) { return a.price > b.price; });
+    for (const auto& o : orders) { printf("%d:%d ", o.id, o.price); }
+
+    std::vector<int> v = {5, 3, 9, 1, 7, 3, 8, 2, 3, 6};
+    std::sort(v.begin(), v.end());
+    v.erase(std::unique(v.begin(), v.end()), v.end());
+    printf("\n%d different, %d in all, 7 at %d\n", (int)v.size(), std::accumulate(v.begin(), v.end(), 0),
+           (int)(std::lower_bound(v.begin(), v.end(), 7) - v.begin()));
+
+    int p[3] = {1, 2, 3};
+    do { printf("%d%d%d ", p[0], p[1], p[2]); } while (std::next_permutation(p, p + 3));
+    printf("\n");
+    return 0;
+}
+```
+
+```bash
+1:30 3:30 2:12 4:5 
+8 different, 41 in all, 7 at 5
+123 132 213 231 312 321 
 ```
 
 ### Tuples

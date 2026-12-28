@@ -1,19 +1,33 @@
 // Searches by halves: where a value is, or would go, among values in order, a list's or an array's. Added to a
 // program that calls one, by any language's name for it (see `algorithms.rs`).
 
-// The first place whose value isn't less than `x`, `n` if every one is. (Each round leaves half of the
-// places, whatever the comparison says: which half is picked without a jump, see `halves` in `lir.rs`.)
+// The first place whose value isn't less than `x`, `n` if every one is. Each round leaves half of the places, whatever
+// the comparison says: which half is picked without a jump, as the processor would guess half the jumps wrong. Among so
+// many that they aren't in the nearest caches, a round waits for memory: meanwhile both places the next one may look
+// at are sent for, so one round's wait is two's.
 fn __sf_lower<T>(a: *T, n: int, x: T) -> int {
     if n == 0 {
         return 0;
     }
-    let from = 0;
-    while n > 1 {
-        let half = n div 2;
-        from = a[from + half - 1] < x ? from + half : from;
-        n -= half;
+    let at = a;
+    if n > 100000 {
+        while n > 32 {
+            let half = n >> 1;
+            let mid = at + half;
+            n -= half;
+            let next = n >> 1;
+            __sf_fetch((at + next) as *u8);
+            __sf_fetch((mid + next) as *u8);
+            at = *mid < x ? mid : at;
+        }
     }
-    return a[from] < x ? from + 1 : from;
+    while n > 1 {
+        let half = n >> 1;
+        let mid = at + half;
+        n -= half;
+        at = *mid < x ? mid : at;
+    }
+    return (at - a) as int + (*at < x) as int;
 }
 
 // The first place whose value is greater than `x`, `n` if none is.
@@ -21,29 +35,56 @@ fn __sf_upper<T>(a: *T, n: int, x: T) -> int {
     if n == 0 {
         return 0;
     }
-    let from = 0;
-    while n > 1 {
-        let half = n div 2;
-        from = x < a[from + half - 1] ? from : from + half;
-        n -= half;
+    let at = a;
+    if n > 100000 {
+        while n > 32 {
+            let half = n >> 1;
+            let mid = at + half;
+            n -= half;
+            let next = n >> 1;
+            __sf_fetch((at + next) as *u8);
+            __sf_fetch((mid + next) as *u8);
+            at = x < *mid ? at : mid;
+        }
     }
-    return x < a[from] ? from : from + 1;
+    while n > 1 {
+        let half = n >> 1;
+        let mid = at + half;
+        n -= half;
+        at = x < *mid ? at : mid;
+    }
+    return (at - a) as int + (!(x < *at)) as int;
 }
 
 // The first place whose value `f` says no of (it says yes of those before it), `n` if there's none.
 fn __sf_partition<T>(a: *T, n: int, f: fn(T) -> bool) -> int {
-    let from = 0;
-    while n > 0 {
-        let half = n div 2;
-        if f(a[from + half]) {
-            from += half + 1;
-            n -= half + 1;
-        } else {
-            n = half;
+    if n == 0 {
+        return 0;
+    }
+    let at = a;
+    if n > 100000 {
+        while n > 32 {
+            let half = n >> 1;
+            let mid = at + half;
+            n -= half;
+            let next = n >> 1;
+            __sf_fetch((at + next) as *u8);
+            __sf_fetch((mid + next) as *u8);
+            at = f(*mid) ? mid : at;
         }
     }
-    return from;
+    while n > 1 {
+        let half = n >> 1;
+        let mid = at + half;
+        n -= half;
+        at = f(*mid) ? mid : at;
+    }
+    return (at - a) as int + f(*at) as int;
 }
+
+// What's at `place` sent for from memory, for the cache: it's read soon. (One instruction, which the good code generator
+// puts in place of the call: see `lir.rs`; elsewhere it's not worth a call.)
+fn __sf_fetch(place: *u8) { }
 
 // `Ok` of the place of a value equal to `x`, or `Err` of the place where it would go (Rust's).
 fn __sf_binary<T>(a: *T, n: int, x: T) -> Result<int, int> {

@@ -404,6 +404,18 @@ fn lists_written(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
         let (token, span) = (&tokens[i].0, tokens[i].1);
         let next = |k: usize| tokens.get(i + k).map(|(t, _)| t);
         let name = word(tokens.get(i));
+        // `[[1, 2, 3], [4], []]`: a list of lists
+        if *token == Token::LBracket
+            && next(1) == Some(&Token::LBracket)
+            && let Some((made, close)) = list_of_lists(&tokens, i, &out)
+        {
+            any = true;
+            tokens.splice(i..=close, made);
+            // (its `[`, and on to what's in it)
+            out.push(taken(&mut tokens[i]));
+            i += 1;
+            continue;
+        }
         // Python's `[x * 2 for x in xs if x > 0]`: `(xs).filter(|x| x > 0).map(|x| x * 2)`
         if *token == Token::LBracket
             && let Some(parts) = comprehension(&tokens, i)
@@ -567,6 +579,129 @@ fn lists_written(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
         i += 1;
     }
     (out, any)
+}
+
+/// The values in brackets at `open`, each in brackets itself, as a list's of lists: `[list_collect<int>([1, 2]),
+/// List<int>::new()]`, and where they end. Where a list of lists goes (after `List<List<int>> xs =`, before it in `before`), or
+/// where they aren't all as long as each other, which an array's can't be; else `None`, an array of arrays.
+fn list_of_lists(tokens: &[Tok], open: usize, before: &[Tok]) -> Option<(Vec<Tok>, usize)> {
+    // (an index: `xs[[1, 2][0]]`)
+    if matches!(before.last(), Some((Token::RParen | Token::RBracket | Token::StringLiteral(_), _))) || word(before.last()).is_some_and(|w| !matches!(w, "return" | "in" | "else" | "yield" | "print")) {
+        return None;
+    }
+    let mut parts: Vec<&[Tok]> = Vec::new();
+    let mut counts = Vec::new();
+    let mut k = open + 1;
+    let close = loop {
+        if tokens.get(k)?.0 != Token::LBracket {
+            return None;
+        }
+        let (mut depth, mut many) = (0i32, 1);
+        let end = (k..tokens.len()).find(|&at| {
+            match tokens[at].0 {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                Token::Comma if depth == 1 && tokens[at + 1].0 != Token::RBracket => many += 1,
+                _ => {}
+            }
+            depth == 0
+        })?;
+        if tokens[k + 1..end].iter().any(|(t, _)| matches!(t, Token::SemiColon | Token::EOF)) || comprehension(tokens, k).is_some() {
+            return None;
+        }
+        counts.push(if end == k + 1 { 0 } else { many });
+        parts.push(&tokens[k..=end]);
+        match tokens.get(end + 1)?.0 {
+            Token::RBracket => break end + 1,
+            Token::Comma if tokens.get(end + 2)?.0 == Token::RBracket => break end + 2,
+            Token::Comma => k = end + 2,
+            _ => return None,
+        }
+    };
+    let element = list_element_before(before);
+    if element.is_none() && (counts.windows(2).all(|w| w[0] == w[1]) || counts.iter().all(|n| *n == 0)) {
+        return None;
+    }
+    let at = tokens[open].1;
+    let name = |w: &str| (Token::Identifier(w.to_string()), at);
+    // (what one of them has in it, for those of none)
+    let value: Vec<Tok> = parts.iter().filter(|part| part.len() > 2).map(|part| {
+        let mut depth = 0i32;
+        part[1..part.len() - 1].iter().take_while(|(t, _)| {
+            match t {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                _ => {}
+            }
+            depth > 0 || *t != Token::Comma
+        }).cloned().collect()
+    }).next().unwrap_or_default();
+    let mut made = vec![tokens[open].clone()];
+    for (n, part) in parts.iter().enumerate() {
+        if n > 0 {
+            made.push((Token::Comma, part[0].1));
+        }
+        match (&element, part.len()) {
+            (Some(ty), 2) => {
+                made.extend(ty.iter().cloned());
+                made.extend([(Token::ColonColon, at), name("new"), (Token::LParen, at), (Token::RParen, at)]);
+            }
+            (None, 2) => {
+                made.extend([name("list_none"), (Token::LParen, at)]);
+                made.extend(value.iter().cloned());
+                made.push((Token::RParen, at));
+            }
+            (ty, _) => {
+                made.push((Token::Identifier("list_collect".to_string()), part[0].1));
+                // (`List<int>`: the `<int>` of it)
+                made.extend(ty.iter().flat_map(|ty| ty[1..].iter().cloned()));
+                made.push((Token::LParen, part[0].1));
+                made.extend(part.iter().cloned());
+                made.push((Token::RParen, part[part.len() - 1].1));
+            }
+        }
+    }
+    made.push(tokens[close].clone());
+    Some((made, close))
+}
+
+/// The type of the values of the list written before what comes next, if they're lists too: `List<int>` after `xs: List<List<int>>
+/// =`, `List<List<int>> xs =` and `list_collect<List<int>>(`.
+fn list_element_before(before: &[Tok]) -> Option<Vec<Tok>> {
+    let mut end = before.len().checked_sub(1)?;
+    match before[end].0 {
+        Token::Assign if word(before.get(end.checked_sub(1)?)).is_some() => end -= 2,
+        Token::Assign | Token::LParen => end -= 1,
+        _ => return None,
+    }
+    // (`>>` closes two)
+    let mut depth = 0i32;
+    let mut k = end;
+    loop {
+        match before.get(k)?.0 {
+            Token::Greater => depth += 1,
+            Token::Shr => depth += 2,
+            Token::Less => depth -= 1,
+            Token::SemiColon | Token::LBrace | Token::RBrace | Token::Assign => return None,
+            _ => {}
+        }
+        if depth <= 0 {
+            break;
+        }
+        k = k.checked_sub(1)?;
+    }
+    if k == end || !matches!(word(before.get(k.checked_sub(1)?)), Some("List" | "list_collect")) || word(before.get(k + 1)) != Some("List") {
+        return None;
+    }
+    let mut ty = before[k + 1..=end].to_vec();
+    let at = ty.last()?.1;
+    match ty.last()?.0 {
+        Token::Shr => *ty.last_mut()? = (Token::Greater, at),
+        _ => {
+            ty.pop();
+        }
+    }
+    Some(ty)
 }
 
 /// The other half, for a program that has lists: new ones written with `List<...>` now, and Go's `append`.
@@ -739,7 +874,7 @@ pub const UNWRITTEN: &str = "__sf_unwritten";
 /// The libraries whose functions call generic ones with their types only (`list_sort<T>(xs)`, never
 /// `list_sort(xs)`): which copies those need is plain from their tokens. The bodies needn't be read to find out,
 /// as the program's own have to be (see `Parser::function_def`).
-pub const WRITTEN_OUT: [&str; 10] = ["result.sf", "search.sf", "heap.sf", "deque.sf", "args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf"];
+pub const WRITTEN_OUT: [&str; 12] = ["result.sf", "search.sf", "heap.sf", "deque.sf", "ranges.sf", "vectors.sf", "args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf"];
 
 /// The methods of the libraries' structs that the compiler itself has calls of, where the program names none.
 const FORESEEN: &[&str] = &[
@@ -1719,7 +1854,7 @@ fn written(template: &Template, base: &str, name: &str, types: &[String], kept: 
 mod tests {
     #[test]
     fn libraries_write_out_types() {
-        let texts = [include_str!("result.sf"), include_str!("search.sf"), include_str!("heap.sf"), include_str!("deque.sf"), include_str!("args.sf"), include_str!("lists.sf"), include_str!("arrays.sf"), include_str!("maps.sf"), include_str!("sets.sf"), include_str!("tuples.sf")];
+        let texts = [include_str!("result.sf"), include_str!("search.sf"), include_str!("heap.sf"), include_str!("deque.sf"), include_str!("ranges.sf"), include_str!("vectors.sf"), include_str!("args.sf"), include_str!("lists.sf"), include_str!("arrays.sf"), include_str!("maps.sf"), include_str!("sets.sf"), include_str!("tuples.sf")];
         let lines = || texts.iter().flat_map(|text| text.lines()).map(|line| line.split("//").next().unwrap_or_default());
         // (a name in a message, `heappop()`, is no call)
         // (each generic function, and the short name of one of a list's, a map's, ...: `sorted(xs)`)

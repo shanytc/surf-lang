@@ -74,7 +74,7 @@ fn reached(bodies: &HashMap<&str, &[IRNode]>, from: &str, on: impl Fn(&str) -> b
 
 /// The names in `body` that `to` gives others for replaced by them (variables' and functions'), and
 /// (`fused`) `__sf_fma()` by 1.
-fn renamed(body: &mut [IRNode], fused: bool, to: &dyn Fn(&str) -> Option<String>) {
+pub(super) fn renamed(body: &mut [IRNode], fused: bool, to: &dyn Fn(&str) -> Option<String>) {
     fn expr(e: &mut Expr, fused: bool, to: &dyn Fn(&str) -> Option<String>) {
         match e {
             Expr::Call { name, args } if fused && name == "__sf_fma" && args.is_empty() => {

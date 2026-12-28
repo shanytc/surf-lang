@@ -2718,6 +2718,10 @@ impl Checker<'_> {
         if matches!(op, Token::Plus | Token::Minus) && matches!(lt, Ty::Array(..)) && rt.is_integer() {
             return None;
         }
+        // (and `p - a`: how far into the array `p` is)
+        if *op == Token::Minus && (lt.is_ptr() || rt.is_ptr()) && lt.pointee() == rt.pointee() {
+            return None;
+        }
         let (lbase, rbase) = (self.types.newtype_base(lt), self.types.newtype_base(rt));
         if lbase.is_some() || rbase.is_some() {
             return self.newtype_operator(op, (lt, left, left_span, lbase), (rt, right, right_span, rbase));

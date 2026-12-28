@@ -23,6 +23,8 @@
 //! a `float` is 8-byte aligned on every target), the struct's size a multiple of its largest
 //! alignment. A trait view is a pointer, then the struct's number (an int).
 
+mod narrow;
+
 use crate::fast::{HashMap, HashSet};
 
 use super::format::{self, Hole, Piece};
@@ -186,7 +188,7 @@ fn runtime_back(mut nodes: Vec<IRNode>, mut aside: HashMap<String, Vec<IRNode>>)
 
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
-pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool, leave: bool) -> (Vec<IRNode>, Functions) {
+pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool, leave: bool, copies: bool) -> (Vec<IRNode>, Functions) {
     let printed = crate::small_c::Printed::default();
     // (vectors are arrays from here on, see `vectors`)
     // (and a struct's operators calls of their methods, see `operators`)
@@ -212,14 +214,17 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     let nodes = super::strings::part_loops(nodes);
     crate::fast::done("lowering: strings");
     let nodes = runtime_back(super::operators::expand(nodes, defs), aside);
-    let (nodes, functions, mut defs) = super::vectors::expand(nodes, functions, defs);
+    let (nodes, mut functions, mut defs) = super::vectors::expand(nodes, functions, defs);
     crate::fast::done("lowering: operators, vectors");
     // (a loop's rows of a matrix are new vectors, its own: see `matrices::Brackets::rows`)
     defs.borrowed.retain(|v| !matrices.rows.contains(v));
-    let (functions, defs) = (&functions, &defs);
     // (a variable shared by a function and its lambdas lives in a cell from here on)
-    let nodes = super::cells::share(nodes, defs);
+    let nodes = super::cells::share(nodes, &defs);
     crate::fast::done("lowering: cells");
+    // (a function given a lambda calls that itself, in a copy of its own)
+    let nodes = if copies { super::known::copies(nodes, &mut functions, &mut defs, small) } else { nodes };
+    crate::fast::done("lowering: copies for functions");
+    let (functions, defs) = (&functions, &defs);
     let mut types = Types::infer_with(&nodes, HashMap::default(), defs);
     types.share();
     crate::fast::done("lowering: types found");
@@ -1453,6 +1458,12 @@ impl Lowering<'_> {
             return self.convert(&apart, to);
         }
         let from = self.types.of(e);
+        if from == Ty::I128
+            && *to != Ty::I128
+            && let Some(value) = self.converted_from_64(e, to)
+        {
+            return value;
+        }
         let value = self.expr(e);
         self.converted(value, &from, to)
     }
@@ -1801,6 +1812,12 @@ impl Lowering<'_> {
                 return Some(bin(call("__sf_big_cmp_mixed", vec![a, b, int(4)]), op.clone(), int(0)));
             }
             // (a `u64` and a signed number of 64 bits or fewer: the same, not both made 128 bits)
+            if common == Ty::I128
+                && let Some(ty) = self.compared_as(left, right)
+            {
+                let (a, b) = (self.convert(left, &ty), self.convert(right, &ty));
+                return Some(bin(self.wide("cmp", &ty, vec![a, b, int(i64::from(ty == Ty::I64))]), op.clone(), int(0)));
+            }
             if common == Ty::I128 && l != Ty::I128 && r != Ty::I128 {
                 if signed(&r) {
                     if self.calls_nothing(left) && self.calls_nothing(right) {
@@ -1861,6 +1878,14 @@ impl Lowering<'_> {
                 if common.is_float() {
                     let (a, b) = (self.convert(left, &Ty::Float), self.convert(right, &Ty::Float));
                     return Some(located(bin(a, op.clone(), b)));
+                }
+                // (more bits than it takes: worked out in 64, and made as wide as its type after)
+                if common == Ty::I128 {
+                    let whole = Expr::Binary { left: Part::new(left.clone()), op: op.clone(), right: Part::new(right.clone()) };
+                    let whole = if let Some(at) = at { Expr::At { expr: Part::new(whole), at: at.clone() } } else { whole };
+                    if let Some(value) = self.converted_from_64(&whole, &common) {
+                        return Some(value);
+                    }
                 }
                 let (a, b) = (self.convert(left, &common), self.convert(right, &common));
                 if common == Ty::U32 {
@@ -3352,7 +3377,8 @@ impl Lowering<'_> {
                 let body = self.scoped(body_written, true);
                 self.nonnull = at_start;
                 self.here = written_at;
-                let step = self.scoped(step_written, false);
+                // (a `do { ... } while (c)` ends in its step: out of the loop from there, no further)
+                let step = self.scoped(step_written, true);
                 self.nonnull = known;
                 match cond {
                     // (a condition that makes values to clean up: worked out at the top of each
@@ -3509,6 +3535,15 @@ impl Lowering<'_> {
                     && (self.types.list_element(&self.types.of(&args[0])).is_some() || self.types.map_types(&self.types.of(&args[0])).is_some() || self.types.set_element(&self.types.of(&args[0])).is_some() || self.types.queue_element(&self.types.of(&args[0])).is_some()) =>
             {
                 self.method(&args[0], "len", &[])
+            }
+            // (how far a pointer is into an array, `p - a`: from its first value)
+            Expr::Binary { left, op: Token::Minus, right } if matches!((self.types.of(left), self.types.of(right)), (Ty::Array(..), p) | (p, Ty::Array(..)) if p.is_ptr()) => {
+                let sides = [left, right].map(|side| match self.types.of(side) {
+                    Ty::Array(elem, _) => self.first_value(side, &elem),
+                    _ => self.expr(side),
+                });
+                let [left, right] = sides;
+                bin(left, Token::Minus, right)
             }
             // arrays: as a pointer to their first value (`a[i]`, its index checked; `a + 1`), and their length
             Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } if matches!(self.types.of(left), Ty::Array(..)) => {
@@ -4581,6 +4616,19 @@ impl Lowering<'_> {
             panic!("a call of what isn't a function reached `lower`");
         };
         let function = self.string(callee);
+        // (the lambda it's known to be, see `known`: called by its name)
+        if let Expr::Variable(v) = callee
+            && let Some(lambda) = self.defs.known.get(v)
+        {
+            let mut lowered = vec![function];
+            lowered.extend(self.args(&params, args, (&[], false), None, false));
+            if returns.in_memory() {
+                let place = self.temp_record(&returns);
+                lowered.push(place.clone());
+                self.last_temp = Some(place);
+            }
+            return call(lambda, lowered);
+        }
         // (no function in it: the program stops, saying where)
         let said = Expr::Literal(Literal::String(self.here.clone()));
         let function = if super::runtime::is_runtime(&self.func) { function } else { call(NONNULL, vec![function, said]) };

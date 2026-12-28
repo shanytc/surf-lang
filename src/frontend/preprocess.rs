@@ -43,6 +43,10 @@ const SEARCH: &str = include_str!("search.sf");
 /// Heaps, written in Surf (added to a program that uses one).
 const HEAP: &str = include_str!("heap.sf");
 const DEQUE: &str = include_str!("deque.sf");
+/// what's done with the values from one place to another: C++'s `<algorithm>`, sorting in the program's own order (see `algorithms::ranges`)
+pub(super) const RANGES: &str = include_str!("ranges.sf");
+/// what C++'s vectors have that lists haven't by that name (see `algorithms::vectors`)
+const VECTORS: &str = include_str!("vectors.sf");
 /// Rust's `Result`, written in Surf (added to a program that uses it).
 const RESULT: &str = include_str!("result.sf");
 
@@ -80,7 +84,7 @@ fn built_in_module(name: &str) -> bool {
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 17] = ["result.sf", "search.sf", "heap.sf", "deque.sf", "args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+pub const LIBRARIES: [&str; 19] = ["result.sf", "search.sf", "heap.sf", "deque.sf", "ranges.sf", "vectors.sf", "args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
 
 /// Tuples as other languages write them, made Surf's `TupleN<...>` (see `tuples.sf`): Python's
 /// `tuple[int, str]` and `Tuple[int, str]`, C++'s `std::pair<A, B>` and `std::tuple<...>`;
@@ -1024,7 +1028,8 @@ fn cpp_maps(tokens: &mut Vec<Tok>) -> bool {
             if is_word(&tokens.get(k).map_or(Token::EOF, |t| t.0.clone()), "std") && is(tokens, k + 1, Token::ColonColon) {
                 k += 2;
             }
-            let inner = if is(tokens, k, Token::LBrace) {
+            // (a pair written `std::make_pair(k, v)` is the tuple `(k, v)` by now: see `algorithms::std_written`)
+            let inner = if is(tokens, k, Token::LBrace) || is(tokens, k, Token::LParen) && closing(tokens, k) + 1 == call_end && two_values(tokens, k) {
                 Some((k, closing(tokens, k)))
             } else if tokens.get(k).is_some_and(|(t, _)| is_word(t, "make_pair") || is_word(t, "pair")) {
                 let mut open = k + 1;
@@ -1051,6 +1056,19 @@ fn cpp_maps(tokens: &mut Vec<Tok>) -> bool {
     }
     *tokens = out;
     true
+}
+
+/// Whether the bracket at `tokens[open]` holds more than one value: a comma outside any other bracket.
+fn two_values(tokens: &[Tok], open: usize) -> bool {
+    let mut depth = 0i32;
+    tokens[open + 1..closing(tokens, open).min(tokens.len())].iter().any(|(t, _)| {
+        match t {
+            Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+            _ => {}
+        }
+        depth == 0 && *t == Token::Comma
+    })
 }
 
 /// `{{k1, v1}, {k2, v2}}` (from `tokens[open]` to its `}` at `close`) written as a map is,
@@ -1097,7 +1115,7 @@ pub fn library_struct(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let mut names = HashSet::default();
-        for text in [RESULT, SEARCH, HEAP, DEQUE, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [RESULT, SEARCH, HEAP, DEQUE, RANGES, VECTORS, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
                 if let Some(rest) = line.strip_prefix("struct ") {
@@ -1121,7 +1139,7 @@ pub fn library_function(name: &str) -> bool {
         let mut names = HashSet::default();
         // (the functions written at the top level: not the methods in an `impl`, whose IR names
         // are their struct's, as a program's own functions can be named the same)
-        for text in [RESULT, SEARCH, HEAP, DEQUE, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [RESULT, SEARCH, HEAP, DEQUE, RANGES, VECTORS, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 if let Some(rest) = line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")) {
                     let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -2169,7 +2187,7 @@ fn statement_end(tokens: &[Tok], at: usize) -> usize {
 }
 
 /// Tokens of Surf's own, written where `span` is (for code made of a program's).
-fn words(text: &str, span: Span) -> Vec<Tok> {
+pub(super) fn words(text: &str, span: Span) -> Vec<Tok> {
     let mut lexer = Lexer::new(text);
     let mut out = Vec::new();
     loop {
@@ -2191,12 +2209,19 @@ fn reference_params(tokens: &mut Vec<Tok>) -> bool {
         if tokens[i].0 == Token::LParen && matches!(out.last(), Some((Token::RBracket, _))) {
             let close = closing(tokens, i);
             let mut refs = Vec::new();
-            let mut params = Vec::new();
+            let mut params: Vec<Tok> = Vec::new();
+            let mut constants = false;
             for k in i..=close.min(tokens.len() - 1) {
                 let (t, s) = &tokens[k];
                 if *t == Token::Ampersand && matches!(tokens.get(k + 1), Some((Token::Identifier(_), _))) && matches!(tokens.get(k + 2), Some((Token::Comma | Token::RParen, _))) {
                     let constant = (i..k).rev().take_while(|&m| tokens[m].0 != Token::Comma && tokens[m].0 != Token::LParen).any(|m| is_word(&tokens[m].0, "const"));
-                    if !constant && let Some((Token::Identifier(name), _)) = tokens.get(k + 1) {
+                    if constant {
+                        let from = params.iter().rposition(|(t, _)| matches!(t, Token::Comma | Token::LParen)).unwrap_or(0);
+                        if let Some(at) = params[from..].iter().position(|(t, _)| is_word(t, "const")) {
+                            params.remove(from + at);
+                        }
+                        constants = true;
+                    } else if let Some((Token::Identifier(name), _)) = tokens.get(k + 1) {
                         refs.push(name.clone());
                         params.push((Token::Star, *s));
                     }
@@ -2204,7 +2229,7 @@ fn reference_params(tokens: &mut Vec<Tok>) -> bool {
                 }
                 params.push((t.clone(), *s));
             }
-            if !refs.is_empty() && tokens.get(close + 1).is_some_and(|(t, _)| *t == Token::LBrace) {
+            if (constants || !refs.is_empty()) && tokens.get(close + 1).is_some_and(|(t, _)| *t == Token::LBrace) {
                 found = true;
                 let body_end = closing(tokens, close + 1);
                 out.extend(params);
@@ -3227,8 +3252,19 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     if gives || found.has(&p.out, RESULTS) && super::algorithms::uses_result(&p.out) {
         p.file("result.sf", RESULT, &dir, None);
     }
-    if searches {
+    if found.has(&p.out, STD) {
+        super::algorithms::std_written(&mut p.out);
+    }
+    // (C++'s functions that go from one place to another)
+    let ranges = found.has(&p.out, STD) && super::algorithms::ranges(&mut p.out);
+    if searches || ranges {
         p.file("search.sf", SEARCH, &dir, None);
+    }
+    if ranges {
+        p.file("ranges.sf", RANGES, &dir, None);
+    }
+    if found.has(&p.out, STD) && super::algorithms::vectors(&mut p.out) || ranges {
+        p.file("vectors.sf", VECTORS, &dir, None);
     }
     if found.has(&p.out, HEAPS) && super::algorithms::heaps(&mut p.out, &p.imports) {
         p.file("heap.sf", HEAP, &dir, None);

@@ -2102,7 +2102,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     Token::Star if (l == Ty::Str && r.is_integer()) || (r == Ty::Str && l.is_integer()) => Ty::Str,
                     // two arrays of one type of value put together (Python's `a + b`): a list
                     Token::Plus if matches!((&l, &r), (Ty::Array(a, _), Ty::Array(b, _)) if a == b) => Ty::Cell(Box::new(Ty::Struct(format!("List<{}>", generic_arg(&l.pointee()))))),
-                    // an array is a pointer to its first element here (C): `a + 1`, `a[i]`
+                    // an array is a pointer to its first element here (C): `p - a`, `a + 1`, `a[i]`
+                    Token::Minus if matches!((&l, &r), (Ty::Array(..), other) | (other, Ty::Array(..)) if other.is_ptr()) => Ty::Int,
                     Token::Plus | Token::Minus if matches!(l, Ty::Array(..)) => Ty::ptr_to(l.pointee()),
                     // two lists put together, Python's `a + b`: a list (see `lists.sf`)
                     Token::Plus if self.list_element(&l).is_some() && l == r => l,

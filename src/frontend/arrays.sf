@@ -12,6 +12,10 @@
 
 // `x in a`, `a.contains(&x)` (Rust), `a.includes(x)` (JavaScript): whether a value equals `x`
 // (`__sf_same` compares two values of any type, as `==` does where it works).
+// C++'s `a.begin()` and `a.end()` (and `std::begin(a)`): where the first value is, and the place after the last.
+fn array_begin<T>(a: *T, n: int) -> *T { return a; }
+fn array_end<T>(a: *T, n: int) -> *T { return a + n; }
+
 fn array_contains<T>(a: *T, n: int, x: T) -> bool {
     for i in 0..n {
         if __sf_same(&a[i], &x) {
@@ -105,6 +109,10 @@ fn array_swap<T>(a: *T, n: int, i: int, j: int) {
         __sf_say(text);
         exit(1);
     }
+    array_exchange<T>(a, i, j);
+}
+// (the same where they're known to be in range)
+fn array_exchange<T>(a: *T, i: int, j: int) {
     if __sf_held(&a[0]) == 0 {
         let t = a[i];
         a[i] = a[j];

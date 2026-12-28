@@ -230,6 +230,8 @@ pub struct Defs {
     /// the generic structs the program makes a value of without its types (`BinaryHeap::new()`): how many types each
     /// takes, and what its methods say of them (see `Types::new_generic`)
     pub says: HashMap<String, (usize, super::generics::Says)>,
+    /// the parameters (IR names) that hold a lambda whose function is known, in the copies made for one (see `known`)
+    pub known: HashMap<String, String>,
     /// whether the program has vectors, once that's been looked for (see `vectors::used`)
     pub vectors: Option<bool>,
 }

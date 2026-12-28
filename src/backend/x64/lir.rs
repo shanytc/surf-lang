@@ -512,6 +512,8 @@ enum Ins {
     Div { rem: bool, dst: V, a: V, b: V },
     /// `dst` = `a >> count`, 64 bits, zeros coming in at the top
     ShiftZeros { dst: V, a: V, count: Op },
+    /// `dst` = `a` with the lowest `by` of its 32 (or `wide`: 64) bits moved round to the top: `ror`
+    Turn { wide: bool, dst: V, a: V, by: u8 },
     /// `dst` = `a / b` or (`rem`) `a % b`, 64 bits, `signed` (toward zero) or not
     DivWide { rem: bool, signed: bool, dst: V, a: V, b: V },
     /// `dst` = the high 64 bits of the product of `a` and `b`, `signed` or not
@@ -724,6 +726,7 @@ impl Ins {
             | Ins::DivWide { dst, .. }
             | Ins::MulHigh { dst, .. }
             | Ins::ShiftZeros { dst, .. }
+            | Ins::Turn { dst, .. }
             | Ins::DivBy { dst, .. }
             | Ins::Adc { dst, .. }
             | Ins::Cmov { dst, .. }
@@ -792,6 +795,7 @@ impl Ins {
             | Ins::DivWide { dst, .. }
             | Ins::MulHigh { dst, .. }
             | Ins::ShiftZeros { dst, .. }
+            | Ins::Turn { dst, .. }
             | Ins::DivBy { dst, .. }
             | Ins::Adc { dst, .. }
             | Ins::Cmov { dst, .. }
@@ -889,7 +893,7 @@ impl Ins {
                 out.push(*a);
                 op(count, &mut out);
             }
-            Ins::Un { a, .. } | Ins::Ctz { a, .. } => out.push(*a),
+            Ins::Un { a, .. } | Ins::Ctz { a, .. } | Ins::Turn { a, .. } => out.push(*a),
             Ins::Div { a, b, .. } | Ins::DivWide { a, b, .. } | Ins::MulHigh { a, b, .. } | Ins::DivRem { a, b, .. } => {
                 out.push(*a);
                 out.push(*b);
@@ -1006,7 +1010,7 @@ impl Ins {
                 out.push(a);
                 op(count, &mut out);
             }
-            Ins::Un { a, .. } | Ins::Ctz { a, .. } => out.push(a),
+            Ins::Un { a, .. } | Ins::Ctz { a, .. } | Ins::Turn { a, .. } => out.push(a),
             Ins::Div { a, b, .. } | Ins::DivWide { a, b, .. } | Ins::MulHigh { a, b, .. } | Ins::DivRem { a, b, .. } => {
                 out.push(a);
                 out.push(b);
@@ -1123,6 +1127,7 @@ impl Ins {
                 | Ins::Ctz { .. }
                 | Ins::Shift { .. }
                 | Ins::ShiftZeros { .. }
+                | Ins::Turn { .. }
                 | Ins::MulHigh { .. }
                 | Ins::Set { cmp: Cmp::Regs(..), .. }
                 | Ins::Cmov { cmp: Cmp::Regs(..), .. }
@@ -1345,6 +1350,8 @@ enum Fold {
     Sum,
     /// the lanes' sum as bytes, unsigned, into an int
     Bytes,
+    /// how many of a mask's lanes are set (each is -1: taken away)
+    Count,
     Max,
     Min,
     Any(i64),
@@ -2106,10 +2113,6 @@ impl Check<'_, '_> {
     }
 
     fn call(&self, name: &str) -> bool {
-        // (a call through a function value: the other generator's)
-        if name == crate::frontend::lower::CALL {
-            return false;
-        }
         let _ = callee(self.cg, name);
         true
     }
@@ -7863,6 +7866,14 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst: joined, a: with_bytes, b: Op::R(added) });
             return Op::R(joined);
         }
+        // (what a place holds sent for: `search.sf`'s `__sf_fetch`)
+        if name == "__sf_fetch"
+            && let [place] = args
+        {
+            let (base, disp) = self.base(place);
+            self.emit(Ins::Prefetch { addr: Addr::at(base, disp) });
+            return Op::I(0);
+        }
         // (the 0s a 64-bit number ends with: `strings.sf`'s `__sf_low_zeros`)
         if name == "__sf_low_zeros"
             && let [x] = args
@@ -8205,6 +8216,26 @@ impl<'c, 'a> Lower<'c, 'a> {
             let dst = self.fv();
             self.emit(Ins::FSqrt { dst, a });
             return Op::R(dst);
+        }
+        // (a call through a function value: the code whose address is where the first argument points, which is in the
+        // first register arguments go in; what it takes and gives isn't known, so each is passed whole. See `lower::CALL`)
+        if name == crate::frontend::lower::CALL
+            && let [Expr::Sizeof(result), args @ ..] = args
+        {
+            let mut passed = Vec::with_capacity(args.len());
+            for arg in args {
+                if self.cg.types.of(arg).resolved().is_float() {
+                    passed.push((Op::R(self.fexpr(arg)), true));
+                    continue;
+                }
+                let value = self.expr(arg);
+                passed.push((if self.is_ptr(arg) { self.wide(value) } else { value }, true));
+            }
+            let gives = Ty::from_declared(result).resolved();
+            let ret = used.then(|| if gives.is_float() { self.fv() } else { self.v(gives.is_ptr()) });
+            let code = self.cg.d.qword(if self.windows { "[rcx]" } else { "[rdi]" });
+            self.call_ins(code, passed, ret, false);
+            return ret.map_or(Op::I(0), Op::R);
         }
         let leaf = self.goes_here(name);
         // (in a function of the runtime's that seldom runs, only what's no bigger than a call, or
@@ -8873,8 +8904,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             // (bytes: what lands in each is its low 8 bits, which nothing that's done here
             // takes from higher ones)
+            Expr::At { expr, .. } => return self.lanes(expr, plan, changed),
             Expr::Cast { expr, ty } => match ty {
                 Type::Int | Type::U32 => return self.lanes(expr, plan, changed),
+                Type::Bool if truth(expr) => return self.lanes(expr, plan, changed),
                 Type::U8 | Type::I8 | Type::U16 | Type::I16 if plan.size == 1 => return self.lanes(expr, plan, changed),
                 _ => return None,
             },
@@ -8890,6 +8923,12 @@ impl<'c, 'a> Lower<'c, 'a> {
                     return None;
                 }
                 LanesOf::Shift { left: *op == Token::Shl, a: self.lanes(left, plan, changed)?, by: by as u8 }
+            }
+            // (a comparison as a number, `n += a[i] > 30`: 1 in the lanes where it holds, else 0)
+            Expr::Binary { op, .. } if is_comparison(op) || matches!(op, Token::AndAnd | Token::OrOr) => {
+                let mask = self.mask(e, plan, changed)?;
+                plan.values.push(LanesOf::Splat(&ONE_EXPR));
+                LanesOf::Bin(VBin::And, mask, plan.values.len() - 1)
             }
             Expr::Binary { left, op, right } => {
                 let op = match op {
@@ -9012,12 +9051,28 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// -1 in the lanes where comparison `cond` holds (of ints), 0 in the others.
     fn mask<'e>(&self, cond: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
-        let Expr::Binary { left, op, right } = cond else { return None };
+        let (left, op, right) = match cond {
+            Expr::At { expr, .. } => return self.mask(expr, plan, changed),
+            Expr::Cast { expr, ty: Type::Bool | Type::Int } if truth(expr) => return self.mask(expr, plan, changed),
+            // (both, or either: the sides of a kernel can't fail, nor do anything else)
+            Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } => {
+                let a = self.mask(left, plan, changed)?;
+                let b = self.mask(right, plan, changed)?;
+                plan.values.push(LanesOf::Bin(if *op == Token::AndAnd { VBin::And } else { VBin::Or }, a, b));
+                return Some(plan.values.len() - 1);
+            }
+            Expr::Binary { left, op, right } => (left, op, right),
+            _ => return None,
+        };
         if !is_comparison(op) || plan.size == 1 || [left, right].iter().any(|e| self.cg.types.of(e).resolved() != Ty::Int) {
             return None;
         }
         let a = self.lanes(left, plan, changed)?;
         let b = self.lanes(right, plan, changed)?;
+        // (an array of bytes met only now)
+        if plan.size == 1 || plan.float {
+            return None;
+        }
         plan.values.push(LanesOf::Mask { cc: Cc::of(op), a, b });
         Some(plan.values.len() - 1)
     }
@@ -9284,6 +9339,19 @@ impl<'c, 'a> Lower<'c, 'a> {
             };
             if !fine {
                 return None;
+            }
+            // (1 added for each element a comparison holds for)
+            if let Some((_, how @ Fold::Sum, value)) = plan.folds.last_mut()
+                && plan.size == 4
+                && *value + 1 == plan.values.len()
+                && let [.., LanesOf::Splat(one), LanesOf::Bin(VBin::And, mask, by)] = plan.values[..]
+                && by + 2 == plan.values.len()
+                && CodeGen::constant(one) == Some(1)
+                && all_or_none(&plan.values, mask)
+            {
+                *how = Fold::Count;
+                *value = mask;
+                plan.values.truncate(by);
             }
         }
         if plan.refs.is_empty() || (plan.stores.is_empty() && plan.folds.is_empty()) {
@@ -14474,8 +14542,8 @@ fn byte_tests(f: &mut Func) {
     for b in f.order.clone() {
         let block = &mut f.blocks[b];
         // (as an unsigned number)
-        if let Term::Br { cc, wide: false, cmp: Cmp::Regs(low, Op::I(c @ 1..=255)), .. } = block.term
-            && let Some(Ins::Bin { op: BinOp::And, wide: false, dst, a, b: Op::I(255) }) = block.ins.last()
+        if let Term::Br { cc, wide: false, cmp: Cmp::Regs(low, Op::I(c @ 0..=255)), .. } = block.term
+            && let Some(Ins::Bin { op: BinOp::And, wide: false, dst, a, b: Op::I(255) } | Ins::Narrow { signed: false, size: 1, dst, src: a }) = block.ins.last()
             && *dst == low
             && reads[low] == 1
         {
@@ -14563,6 +14631,128 @@ fn bit_tests(f: &mut Func) {
             }
         }
     }
+}
+
+/// Whether an int can be divided by a number, `x % 5 == 0`, without dividing it. An odd number `d` has an inverse: a number
+/// that times `d` is 1 in 32 bits. `x` times that is `x / d` where `d` divides `x`, one of the numbers from -m to m (m: the
+/// greatest int / d), each of which one `x` gives; what's left for any other `x` is another number. So: `imul`, an addition
+/// that makes -m 0, and one unsigned comparison. An even one is an odd one times 2^k: the product then ends with k 0 bits
+/// too, which `ror` moves to the top, where they'd make the number too great (Hacker's Delight, 10-17; as gcc does). By a
+/// power of two: whether the lowest bits are 0.
+fn divisible(f: &mut Func) {
+    let (reads, writes) = counts(f);
+    let mut tested = vec![0; reads.len()];
+    let zero = |cmp: &Cmp, cc: Cc, wide: bool| match cmp {
+        Cmp::Regs(v, Op::I(0)) if !wide && matches!(cc, Cc::E | Cc::Ne) => Some(*v),
+        _ => None,
+    };
+    for &b in &f.order {
+        for ins in &f.blocks[b].ins {
+            if let Ins::Set { cc, wide, cmp, .. } | Ins::Cmov { cc, wide, cmp, .. } = ins
+                && let Some(v) = zero(cmp, *cc, *wide)
+            {
+                tested[v] += 1;
+            }
+        }
+        if let Term::Br { cc, wide, cmp, .. } = &f.blocks[b].term
+            && let Some(v) = zero(cmp, *cc, *wide)
+        {
+            tested[v] += 1;
+        }
+    }
+    // (the most what's worked out can be where the number is divisible)
+    let mut most: HashMap<V, i64> = HashMap::default();
+    for b in f.order.clone() {
+        let mut i = 0;
+        while i < f.blocks[b].ins.len() {
+            let Ins::DivBy { rem: true, dst, a, by, positive, .. } = f.blocks[b].ins[i] else {
+                i += 1;
+                continue;
+            };
+            let d = i64::from(by as i32).unsigned_abs() as u32;
+            if d < 2 || reads[dst] != tested[dst] || writes[dst] != 1 || tested[dst] == 0 {
+                i += 1;
+                continue;
+            }
+            if d.is_power_of_two() {
+                f.blocks[b].ins[i] = Ins::Bin { op: BinOp::And, wide: false, dst, a, b: Op::I(i64::from(d - 1)) };
+                i += 1;
+                continue;
+            }
+            let (from, below, turned) = divisor_test(d, positive);
+            let mut made = Vec::new();
+            let mut last = f.fresh(false, false);
+            made.push(Ins::Bin { op: BinOp::Mul, wide: false, dst: last, a, b: Op::I(i64::from(inverse(d >> turned) as i32)) });
+            if from != 0 {
+                let sum = f.fresh(false, false);
+                made.push(Ins::Bin { op: BinOp::Add, wide: false, dst: sum, a: last, b: Op::I(i64::from(from)) });
+                last = sum;
+            }
+            if turned != 0 {
+                let end = f.fresh(false, false);
+                made.push(Ins::Turn { wide: false, dst: end, a: last, by: turned as u8 });
+                last = end;
+            }
+            made.push(Ins::Mov { dst, src: Op::R(last) });
+            most.insert(dst, i64::from(below));
+            let n = made.len();
+            f.blocks[b].ins.splice(i..=i, made);
+            i += n;
+        }
+    }
+    if most.is_empty() {
+        return;
+    }
+    let other = |cmp: &mut Cmp, cc: &mut Cc, wide: bool| {
+        if let Some(v) = zero(cmp, *cc, wide)
+            && let Some(below) = most.get(&v)
+        {
+            *cc = if *cc == Cc::E { Cc::Be } else { Cc::A };
+            *cmp = Cmp::Regs(v, Op::I(*below));
+        }
+    };
+    for b in f.order.clone() {
+        for ins in &mut f.blocks[b].ins {
+            if let Ins::Set { cc, wide, cmp, .. } | Ins::Cmov { cc, wide, cmp, .. } = ins {
+                other(cmp, cc, *wide);
+            }
+        }
+        if let Term::Br { cc, wide, cmp, .. } = &mut f.blocks[b].term {
+            other(cmp, cc, *wide);
+        }
+    }
+    merge_copies(f);
+}
+
+/// Whether `e` gives 0 or 1: a comparison, or some of them.
+fn truth(e: &Expr) -> bool {
+    match e {
+        Expr::At { expr, .. } | Expr::Unary { op: Token::Bang, expr } => truth(expr),
+        Expr::Binary { left, op: Token::AndAnd | Token::OrOr, right } => truth(left) && truth(right),
+        Expr::Binary { op, .. } => is_comparison(op),
+        _ => false,
+    }
+}
+
+/// The number that times the odd `d` is 1 in 32 bits.
+fn inverse(d: u32) -> u32 {
+    // (right in 3 bits, and in twice as many after each step)
+    let mut x = d;
+    for _ in 0..4 {
+        x = x.wrapping_mul(2u32.wrapping_sub(d.wrapping_mul(x)));
+    }
+    x
+}
+
+/// How `divisible` tests an int (one that can't be below 0, if `positive`) for `d`: what's added to its product with the
+/// inverse, the most that can be then, and how many bits it's turned by first.
+fn divisor_test(d: u32, positive: bool) -> (u32, u32, u32) {
+    let k = d.trailing_zeros();
+    if positive {
+        return (0, (i32::MAX as u32) / d, k);
+    }
+    let from = (i32::MAX as u32 / (d >> k)) & !((1 << k) - 1);
+    (from, if k == 0 { from * 2 } else { from >> (k - 1) }, k)
 }
 
 /// One small step done only if a bool holds that says something of the data (`let minus = *p == 45; if minus { p += 1; }`): done
@@ -15335,7 +15525,7 @@ fn worked_out_there(f: &mut Func) {
             while i > 0 {
                 i -= 1;
                 let ins = &f.blocks[b].ins[i];
-                if !matches!(ins, Ins::Mov { .. } | Ins::Bin { .. } | Ins::Shift { .. } | Ins::Lea { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::ShiftZeros { .. }) {
+                if !matches!(ins, Ins::Mov { .. } | Ins::Bin { .. } | Ins::Shift { .. } | Ins::Lea { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::ShiftZeros { .. } | Ins::Turn { .. }) {
                     continue;
                 }
                 let [d] = ins.defs()[..] else { continue };
@@ -15462,6 +15652,8 @@ fn scaled_indexes(f: &mut Func) {
 fn narrowed_twice(f: &mut Func) {
     let (_, writes) = counts(f);
     let mut made: HashMap<V, (bool, u8)> = HashMap::default();
+    // (what's a small number however it's made, as a comparison's 0 or 1: the most it can be)
+    let mut most: HashMap<V, Option<i64>> = HashMap::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             if let Ins::Narrow { signed, size, dst, .. } = ins
@@ -15469,13 +15661,26 @@ fn narrowed_twice(f: &mut Func) {
             {
                 made.insert(*dst, (*signed, *size));
             }
+            let (dst, here) = match ins {
+                Ins::Set { dst, .. } => (*dst, Some(1)),
+                Ins::Mov { dst, src: Op::I(c @ 0..=0xffff) } | Ins::Bin { op: BinOp::And, dst, b: Op::I(c @ 0..=0xffff), .. } => (*dst, Some(*c)),
+                Ins::Narrow { signed: false, size: size @ (1 | 2), dst, .. } | Ins::Load { signed: false, size: size @ (1 | 2), dst, .. } => (*dst, Some((1 << (8 * size)) - 1)),
+                _ => {
+                    for d in ins.defs() {
+                        most.insert(d, None);
+                    }
+                    continue;
+                }
+            };
+            let before = most.get(&dst).copied().unwrap_or(Some(0));
+            most.insert(dst, before.zip(here).map(|(a, b)| a.max(b)));
         }
     }
     for b in f.order.clone() {
         let mut read: HashMap<V, (bool, u8)> = HashMap::default();
         for ins in f.blocks[b].ins.iter_mut() {
             if let Ins::Narrow { signed, size, dst, src } = *ins
-                && (made.get(&src) == Some(&(signed, size)) || read.get(&src) == Some(&(signed, size)))
+                && (made.get(&src) == Some(&(signed, size)) || read.get(&src) == Some(&(signed, size)) || most.get(&src).is_some_and(|m| m.is_some_and(|m| m < 1 << (8 * u32::from(size) - u32::from(signed)))))
             {
                 *ins = Ins::Mov { dst, src: Op::R(src) };
             }
@@ -15607,6 +15812,7 @@ fn dead_stores(f: &mut Func) {
                     | Ins::DivWide { .. }
                     | Ins::MulHigh { .. }
                     | Ins::ShiftZeros { .. }
+                    | Ins::Turn { .. }
                     | Ins::DivRem { .. }
                     | Ins::DivBy { .. }
                     | Ins::FConst { .. }
@@ -15971,7 +16177,7 @@ fn forward_stores(f: &mut Func) {
                 stored = next;
                 continue;
             }
-            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairPick { .. } | Ins::PairMask { .. } | Ins::PairZero { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. } | Ins::Alike { .. });
+            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::Turn { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairPick { .. } | Ins::PairMask { .. } | Ins::PairZero { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. } | Ins::Alike { .. });
             if let Some((addr, src, ..)) = &stored {
                 let mut named = Vec::new();
                 addr.uses(&mut named);
@@ -17115,6 +17321,7 @@ fn reuse(f: &mut Func) {
                     | Ins::DivWide { .. }
                     | Ins::MulHigh { .. }
                     | Ins::ShiftZeros { .. }
+                    | Ins::Turn { .. }
                     | Ins::DivRem { .. }
                     | Ins::DivBy { .. }
                     | Ins::FConst { .. }
@@ -18011,7 +18218,7 @@ impl Graph {
                             g.same(*dst, *b);
                         }
                     }
-                    Ins::Un { dst, a, .. } | Ins::Shift { dst, a, .. } | Ins::ShiftZeros { dst, a, .. } | Ins::AddWide { dst, a, .. } => g.same(*dst, *a),
+                    Ins::Un { dst, a, .. } | Ins::Shift { dst, a, .. } | Ins::ShiftZeros { dst, a, .. } | Ins::Turn { dst, a, .. } | Ins::AddWide { dst, a, .. } => g.same(*dst, *a),
                     _ => {}
                 }
                 if changed != 0 {
@@ -19039,10 +19246,19 @@ impl VectorCode {
     }
 }
 
+/// Whether value `i` of a kernel is a mask: each lane 0 or -1.
+fn all_or_none<S>(values: &[LanesOf<S>], i: usize) -> bool {
+    match &values[i] {
+        LanesOf::Mask { .. } => true,
+        LanesOf::Bin(VBin::And | VBin::Or, a, b) => all_or_none(values, *a) && all_or_none(values, *b),
+        _ => false,
+    }
+}
+
 /// What puts two folds of the same kind together.
 fn fold_op(how: Fold) -> VBin {
     match how {
-        Fold::Sum | Fold::Bytes => VBin::Add,
+        Fold::Sum | Fold::Bytes | Fold::Count => VBin::Add,
         Fold::Max => VBin::Max,
         Fold::Min => VBin::Min,
         Fold::Any(_) => VBin::Or,
@@ -19499,7 +19715,7 @@ impl Emit<'_, '_, '_> {
         for (n, fold) in k.folds.iter().enumerate() {
             let acc = first_fold + n;
             match fold.how {
-                Fold::Sum | Fold::Bytes => code.line(format!("{move_word} xmm{acc}, {}", self.r(fold.from, lane))),
+                Fold::Sum | Fold::Bytes | Fold::Count => code.line(format!("{move_word} xmm{acc}, {}", self.r(fold.from, lane))),
                 Fold::Max | Fold::Min => code.splat(width, acc, self.r(fold.from, 4)),
                 Fold::Any(_) => code.bin(VBin::Xor, 4, width, acc, acc, acc),
             }
@@ -19527,6 +19743,7 @@ impl Emit<'_, '_, '_> {
                     code.bin(op, 4, width, acc, acc, 15);
                     continue;
                 }
+                let op = if fold.how == Fold::Count { VBin::Sub } else { op };
                 code.bin(op, lane, width, acc, acc, fold.value);
             }
             code.read_in_place(start);
@@ -19649,7 +19866,8 @@ impl Emit<'_, '_, '_> {
                         }
                     }
                     let (from, lane) = if fold.how == Fold::Bytes { (15, 4) } else { (fold.value, lane) };
-                    code.bin(fold_op(fold.how), lane, width, acc, acc, from);
+                    let op = if fold.how == Fold::Count { VBin::Sub } else { fold_op(fold.how) };
+                    code.bin(op, lane, width, acc, acc, from);
                 }
             }
             if let Some(i) = k.values.iter().position(|v| *v == Lanes::Counter) {
@@ -19967,6 +20185,7 @@ impl Emit<'_, '_, '_> {
             // (a byte's bits with the byte's register, shorter)
             Cmp::Test(a, bits) if (0..256).contains(bits) => self.emit(&format!("test {}, {bits}", self.r(*a, 1))),
             Cmp::Test(a, bits) => self.emit(&format!("test {}, {bits}", self.r(*a, 4))),
+            Cmp::Byte(a, 0) => self.emit(&format!("test {}, {}", self.r(*a, 1), self.r(*a, 1))),
             Cmp::Byte(a, c) => self.emit(&format!("cmp {}, {c}", self.r(*a, 1))),
             Cmp::Float(a, b) => self.emit(&format!("ucomisd {}, {}", self.r(*a, 8), self.r(*b, 8))),
         }
@@ -20153,6 +20372,13 @@ impl Emit<'_, '_, '_> {
                     Op::I(c) => self.emit(&format!("shr {}, {c}", self.r(*dst, 8))),
                     Op::R(_) => self.emit(&format!("shr {}, cl", self.r(*dst, 8))),
                 }
+            }
+            Ins::Turn { wide, dst, a, by } => {
+                let size = if *wide { 8 } else { 4 };
+                if self.reg[*dst] != self.reg[*a] {
+                    self.emit(&format!("mov {}, {}", self.r(*dst, size), self.r(*a, size)));
+                }
+                self.emit(&format!("ror {}, {by}", self.r(*dst, size)));
             }
             Ins::MulHigh { signed, dst, a, b } => {
                 if self.reg[*a] != RAX {
@@ -22238,6 +22464,7 @@ fn finish(f: &mut Func) {
     if parity(f) {
         f.clean();
     }
+    divisible(f);
     carries(f);
     or_tests(f);
     chains(f);
@@ -22667,6 +22894,26 @@ mod tests {
 
     /// Dividing by multiplying gives what `idiv` does, for every divisor that isn't a power of two
     /// from -1000 to 1000 and some larger ones, and numbers from all over the ints.
+    /// Whether an int can be divided by a number, told without dividing it.
+    #[test]
+    fn told_divisible() {
+        let holds = |n: i32, d: u32, positive: bool| {
+            let (from, below, turned) = divisor_test(d, positive);
+            (n as u32).wrapping_mul(inverse(d >> turned)).wrapping_add(from).rotate_right(turned) <= below
+        };
+        let divisors = (3..=1000).chain([1023, 4095, 6 << 20, 65537, 3 << 29, 1_000_000_007, i32::MAX as u32 - 1, i32::MAX as u32]).filter(|d: &u32| !d.is_power_of_two());
+        for d in divisors {
+            let ends = [0, 1, 2, i32::MAX, i32::MAX - 1, i32::MAX / 2, i32::MIN, i32::MIN + 1, i32::MIN / 2];
+            let near = (-70..=70).chain([i64::from(i32::MAX) / i64::from(d), -(i64::from(i32::MAX) / i64::from(d))]).flat_map(|q| (-3..=3).map(move |more| (q * i64::from(d) + more) as i32));
+            for n in ends.into_iter().chain(near) {
+                assert_eq!(holds(n, d, false), n % (d as i32) == 0, "{n} % {d}");
+                if n >= 0 {
+                    assert_eq!(holds(n, d, true), n % (d as i32) == 0, "{n} % {d}, not below 0");
+                }
+            }
+        }
+    }
+
     #[test]
     fn dividing_by_multiplying() {
         let mut divisors: Vec<i32> = (-1000..=1000).collect();

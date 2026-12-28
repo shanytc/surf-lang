@@ -643,7 +643,7 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
         if opt != Opt::O0 {
             surf_lang::frontend::fields::read(&mut ir, &parser.defs);
         }
-        let (mut ir, functions) = surf_lang::frontend::lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os, opt != Opt::O0 && !surf_lang::free_all());
+        let (mut ir, functions) = surf_lang::frontend::lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os, opt != Opt::O0 && !surf_lang::free_all(), opt != Opt::O0);
         // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
         surf_lang::fast::done("lowered");
         let unknown = surf_lang::frontend::clib::unknown(&ir, &functions);

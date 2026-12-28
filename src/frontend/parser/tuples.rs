@@ -133,7 +133,10 @@ impl Parser {
                 }
                 return self.unpacked(names, false, None).map(Some);
             }
-            return Ok(None);
+        }
+        // `a[i], a[j] = a[j], a[i]` (Python, Go)
+        if self.at_places() {
+            return self.places_given().map(Some);
         }
         // `(a, b) = ...`
         if self.cur_token == Token::LParen && name(&self.peek().clone()) && *self.peek_nth(1) == Token::Comma {
@@ -147,5 +150,96 @@ impl Parser {
             }
         }
         Ok(None)
+    }
+
+    /// Whether places with `,` between them and an `=` after the last start here: `a[i], b.x = ...`, `*p, *q = ...`.
+    fn at_places(&mut self) -> bool {
+        let token = |parser: &mut Self, k: usize| if k == 0 { parser.cur_token.clone() } else { parser.peek_nth(k - 1).clone() };
+        let name = |t: &Token| matches!(t, Token::Identifier(w) if !KEYWORDS.contains(&w.as_str()));
+        let (mut k, mut places) = (0, 1);
+        loop {
+            while token(self, k) == Token::Star {
+                k += 1;
+            }
+            if !name(&token(self, k)) {
+                return false;
+            }
+            k += 1;
+            loop {
+                match token(self, k) {
+                    Token::Dot | Token::Arrow if name(&token(self, k + 1)) => k += 2,
+                    Token::LBracket => {
+                        let mut depth = 0;
+                        loop {
+                            match token(self, k) {
+                                Token::LBracket | Token::LParen => depth += 1,
+                                Token::RBracket | Token::RParen => depth -= 1,
+                                Token::SemiColon | Token::LBrace | Token::RBrace | Token::EOF => return false,
+                                _ => {}
+                            }
+                            k += 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                    }
+                    Token::Comma => break,
+                    Token::Assign => return places > 1,
+                    _ => return false,
+                }
+            }
+            places += 1;
+            k += 1;
+        }
+    }
+
+    /// `a[i], a[j] = a[j], a[i]`: the values worked out first, then each put in its place.
+    fn places_given(&mut self) -> PResult<Vec<IRNode>> {
+        let mut places = Vec::new();
+        loop {
+            let start = self.cur_span.start;
+            let place = self.nested(Self::parse_logic)?;
+            places.push((place, Span::new(start, self.prev_end)));
+            if self.cur_token != Token::Comma {
+                break;
+            }
+            self.advance();
+        }
+        let equals = self.cur_span;
+        for (place, span) in &places {
+            self.check_assignable(place, *span, equals)?;
+        }
+        self.expect(Token::Assign, "`=` and the places' values")?;
+        let start = self.cur_span.start;
+        let mut values = vec![self.parse_logic()?];
+        while self.cur_token == Token::Comma {
+            self.advance();
+            values.push(self.parse_logic()?);
+        }
+        let span = Span::new(start, self.prev_end);
+        let mut nodes = Vec::new();
+        let mut kept = |parser: &mut Self, value: Expr| {
+            let var = parser.hidden("part");
+            nodes.push(IRNode::VarDecl(vec![local(&var, None)]));
+            nodes.push(assign(&var, value));
+            Expr::Variable(var)
+        };
+        let parts: Vec<Expr> = match values.len() {
+            // (one that's a tuple: `a[0], a[1] = f()`)
+            1 => {
+                let whole = kept(self, values.remove(0));
+                self.checks.push(Check::Unpacked { value: whole.clone(), names: places.len(), span });
+                (0..places.len()).map(|i| Expr::Field { base: Part::new(whole.clone()), field: format!("_{i}") }).collect()
+            }
+            n if n == places.len() => values.into_iter().map(|value| kept(self, value)).collect(),
+            n => {
+                let first = places[0].1;
+                return Err(Diagnostic::error(format!("{} places are given {n} values", places.len())).label(Span::new(first.start, self.prev_end), "each place needs a value of its own"));
+            }
+        };
+        for ((place, at), part) in places.into_iter().zip(parts) {
+            nodes.push(self.assignment(place, at, None, part, span));
+        }
+        Ok(nodes)
     }
 }

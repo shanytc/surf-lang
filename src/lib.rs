@@ -99,7 +99,7 @@ fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Forma
     if opt != Opt::O0 {
         frontend::fields::read(&mut ir, &p.defs);
     }
-    let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os, opt != Opt::O0 && !free_all());
+    let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os, opt != Opt::O0 && !free_all(), opt != Opt::O0);
     // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
     let unknown = frontend::clib::unknown(&ir, &functions);
     if !unknown.is_empty() {

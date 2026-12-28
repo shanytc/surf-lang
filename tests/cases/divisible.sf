@@ -1,0 +1,84 @@
+// Whether an int can be divided by a number (told without dividing: see `divisible` in lir.rs), and comparisons as
+// numbers in loops, which are done several values at a time.
+fn halves(x: int) -> int { return (x % 2 == 0) as int + (x % -2 != 0) as int * 2; }
+fn told(x: int) -> int {
+    let n = 0;
+    if x % 2 == 0 { n = n * 3 + 1; }
+    n = n * 2 + (x % 3 == 0) as int;
+    n = x % 4 != 0 ? n * 5 : n + 11;
+    n += (x % -5 != 0) as int;
+    if x % 6 == 0 { n = n * 3 + 1; }
+    n = n * 2 + (x % 7 == 0) as int;
+    n = x % 9 != 0 ? n * 5 : n + 11;
+    n += (x % 10 != 0) as int;
+    if x % -12 == 0 { n = n * 3 + 1; }
+    n = n * 2 + (x % 24 == 0) as int;
+    n = x % 60 != 0 ? n * 5 : n + 11;
+    n += (x % 100 != 0) as int;
+    if x % 365 == 0 { n = n * 3 + 1; }
+    n = n * 2 + (x % -641 == 0) as int;
+    n = x % 1000 != 0 ? n * 5 : n + 11;
+    n += (x % 1024 != 0) as int;
+    if x % 3072 == 0 { n = n * 3 + 1; }
+    n = n * 2 + (x % 65537 == 0) as int;
+    n = x % -1000000007 != 0 ? n * 5 : n + 11;
+    n += (x % 1610612736 != 0) as int;
+    if x % 2147483646 == 0 { n = n * 3 + 1; }
+    n = n * 2 + (x % 2147483647 == 0) as int;
+    return n;
+}
+// (a divisor of what can't be below 0)
+fn leap(year: int) -> bool { return year >= 0 && (year % 4 == 0 && year % 100 != 0 || year % 400 == 0); }
+
+struct Counts { over: int; same: int; small: int; far: int; }
+fn compared(a: list[int], b: list[int], out: list[int]) -> Counts {
+    let r = Counts { over: 0, same: 0, small: 0, far: 0 };
+    let over = 0; let same = 0; let small = 0; let far = 0;
+    for i in 0..a.len() { over += (a[i] > b[i]) as int; }
+    for i in 0..a.len() { same += (a[i] == b[i]) as int; }
+    for i in 0..a.len() { small += (a[i] < 10 && b[i] >= -5) as int; }
+    for i in 0..a.len() { far += (a[i] < -20 || b[i] > 20 || !(a[i] <= 28)) as int; }
+    for i in 0..a.len() { out[i] = (a[i] != b[i]) as int * 3 + (b[i] <= 4) as int; }
+    r.over = over; r.same = same; r.small = small; r.far = far;
+    return r;
+}
+fn others(n: int) -> int {
+    let bytes: list[u8] = []; let shorts: list[i16] = []; let wholes: list[u32] = []; let longs: list[i64] = []; let halfs: list[float] = [];
+    for i in 0..n {
+        let x = i * 7919 % 251;
+        bytes.push(x as u8); shorts.push((x * 200 - 25000) as i16); wholes.push(x as u32 * 17000000); longs.push(x as i64 * 10000000000 - 900000000000); halfs.push(x * 0.5);
+    }
+    let c = [0, 0, 0, 0, 0, 0];
+    for i in 0..n { c[0] += (bytes[i] > 100) as int; }
+    for i in 0..n { c[1] += (shorts[i] > 100) as int; }
+    for i in 0..n { c[2] += (wholes[i] > 2200000000) as int; }
+    for i in 0..n { c[3] += (longs[i] > 100) as int; }
+    for i in 0..n { c[4] += (halfs[i] > 100.0) as int; }
+    for i in 0..n { c[5] += !(halfs[i] <= 60.0 || bytes[i] == 250) as int; }
+    let bits = 0;
+    for i in 0..n { bits += (bytes[i] as int < shorts[i] as int) as int; }
+    return ((((((c[0] * 7 + c[1]) % 1000003 * 7 + c[2]) % 1000003 * 7 + c[3]) % 1000003 * 7 + c[4]) % 1000003 * 7 + c[5]) % 1000003) * 7 + bits;
+}
+
+fn main() {
+    let edges = [0, 1, 2, 3, 100, 2147483647, 2147483646, 2147483645, 1073741824, 1610612736, 1073741823, 65537, 131074, 1000000007];
+    for e in edges { printf("%d %d %d %d\n", told(e), told(-e), halves(e), halves(-e)); }
+    let least = -2147483647 - 1;
+    printf("%d %d %d\n", told(least), told(least + 2), halves(least));
+    let sum: u32 = 0;
+    for i in -3000..3000 { sum = sum * 31 + told(i) as u32; sum = sum * 31 + halves(i) as u32; }
+    let x = 12345;
+    for i in 0..200000 { x = x * 1103515245 + 12345; sum = sum * 31 + told(x) as u32; }
+    printf("%u\n", sum);
+    let leaps = 0;
+    for y in -8..2401 { leaps += leap(y) as int; }
+    printf("%d\n", leaps);
+    for n in [0, 1, 3, 4, 5, 8, 15, 16, 17, 33, 100, 1001] {
+        let a: list[int] = []; let b: list[int] = []; let out: list[int] = [];
+        for i in 0..n { a.push(i * 37 % 61 - 30); b.push(i * 53 % 59 - 29); out.push(0); }
+        let r = compared(a, b, out);
+        let mixed: u32 = 0;
+        for o in out { mixed = mixed * 31 + o as u32; }
+        printf("%d: %d %d %d %d %u %d\n", n, r.over, r.same, r.small, r.far, mixed, others(n));
+    }
+}

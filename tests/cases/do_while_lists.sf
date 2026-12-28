@@ -1,0 +1,39 @@
+// Lists and strings of the code around a `do ... while` loop are still there after it, and those made in it are given back.
+fn step(n: int) -> bool { return n < 3; }
+fn grown(n: int) -> list[int] {
+    let all: list[int] = [n];
+    let name = "n" + str(n);
+    let i = 0;
+    do {
+        let part: list[int] = [i, i + 1];
+        let word = name + "-" + str(i);
+        all.push(part[0] + part[1] + word.len());
+        i++;
+        if i == 5 { break; }
+        if i % 2 == 0 { continue; }
+        all.push(-1);
+    } while (i < 8);
+    all.push(name.len());
+    return all;
+}
+int main() {
+    let v: list[int] = [1, 2, 3];
+    let w = "abc" + str(v.len());
+    int n = 0;
+    do { n++; } while (step(n));
+    let u: list[int] = [7, 8, 9, 10];
+    printf("%d %d %d %s\n", n, v.len(), v[0], w);
+    int k = 0;
+    do { let t: list[int] = [k]; k += t.len(); } while (k < 4);
+    printf("%d %d %d\n", k, v[1], u[3]);
+    int sum = 0;
+    for i in 0..2000 { let g = grown(i); sum += g.len() * 100 + g[g.len() - 1] + g[2]; }
+    printf("%d\n", sum);
+    do {
+        int inner = 0;
+        do { let t = w + "!"; inner += t.len(); } while (inner < 12);
+        sum = inner;
+    } while (sum > 100);
+    printf("%d %s\n", sum, w);
+    return 0;
+}

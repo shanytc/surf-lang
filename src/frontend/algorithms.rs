@@ -54,8 +54,15 @@ fn declares(token: &Token) -> bool {
 fn values(tokens: &[Tok], open: usize) -> Option<(Vec<Vec<Tok>>, usize)> {
     let mut depth = 0i32;
     let mut parts: Vec<Vec<Tok>> = vec![Vec::new()];
+    // (between the bars of `|a, b| ...`)
+    let mut bars = false;
     for (k, tok) in tokens.iter().enumerate().skip(open) {
         match tok.0 {
+            Token::Pipe if depth == 1 => {
+                let first = parts.last().is_some_and(|p| p.iter().all(|(t, _)| matches!(t, Token::Identifier(w) if w == "move")));
+                bars = first && !bars;
+            }
+            Token::Comma if bars && depth == 1 => {}
             Token::LParen | Token::LBracket | Token::LBrace => {
                 depth += 1;
                 if depth == 1 {
@@ -635,4 +642,509 @@ fn reverses(tokens: &mut Vec<Tok>) {
         }
         i += 2;
     }
+}
+
+/// `using namespace std;` gone, and the names it's for written in full: `vector<int>` is `std::vector<int>`, `sort(a, b)`
+/// `std::sort(a, b)`, but for what the program has by that name itself.
+pub fn std_written(tokens: &mut Vec<Tok>) {
+    let using = |k: usize, tokens: &[Tok]| word(tokens, k) == Some("using") && word(tokens, k + 1) == Some("namespace") && word(tokens, k + 2) == Some("std") && is(tokens, k + 3, &Token::SemiColon);
+    let mut any = false;
+    let mut k = 0;
+    while k + 3 < tokens.len() {
+        if using(k, tokens) {
+            tokens.drain(k..k + 4);
+            any = true;
+        } else {
+            k += 1;
+        }
+    }
+    if !any {
+        return;
+    }
+    // (a function, a struct or a variable of the program's: its name after a type or another word)
+    let own: std::collections::HashSet<String> = tokens
+        .windows(3)
+        .filter(|w| match (&w[0].0, &w[2].0) {
+            (Token::Identifier(before), after) => !matches!(before.as_str(), "return" | "else" | "do" | "const" | "constexpr" | "static" | "inline" | "extern" | "new" | "case" | "not" | "and" | "or" | "in" | "print") && matches!(after, Token::LParen | Token::Assign | Token::SemiColon | Token::Comma | Token::LBracket | Token::LBrace | Token::Colon | Token::RParen | Token::Less),
+            (Token::Greater, after) => matches!(after, Token::Assign | Token::SemiColon | Token::Comma | Token::LBracket),
+            _ => false,
+        })
+        .filter_map(|w| word(w, 1).map(str::to_string))
+        .collect();
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len() + 64);
+    for (k, tok) in tokens.iter().enumerate() {
+        if let Token::Identifier(name) = &tok.0
+            && !matches!(out.last(), Some((Token::Dot | Token::Arrow | Token::ColonColon, _)))
+            && match tokens.get(k + 1).map(|t| &t.0) {
+                Some(Token::Less) => matches!(name.as_str(), "vector" | "map" | "unordered_map" | "multimap" | "set" | "unordered_set" | "multiset" | "queue" | "stack" | "deque" | "priority_queue" | "pair" | "tuple" | "optional" | "array" | "function" | "greater" | "less" | "plus" | "minus" | "multiplies" | "unique_ptr" | "shared_ptr" | "atomic"),
+                Some(Token::LParen) => {
+                    matches!(name.as_str(), "make_pair" | "make_tuple" | "tie" | "move" | "swap" | "begin" | "end" | "next" | "prev" | "advance" | "distance" | "back_inserter" | "to_string" | "stoi" | "min" | "max" | "abs" | "gcd" | "lcm" | "getline")
+                        || RANGE_NAMES.get_or_init(range_names).contains(name.as_str())
+                }
+                _ => false,
+            }
+            && !own.contains(name)
+        {
+            out.extend([(Token::Identifier("std".to_string()), tok.1), (Token::ColonColon, tok.1)]);
+        }
+        out.push(tok.clone());
+    }
+    *tokens = out;
+}
+
+/// C++'s names for `ranges.sf`'s functions, and those with how many values each is given.
+static RANGE_NAMES: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
+fn range_names() -> std::collections::HashSet<&'static str> {
+    let functions = super::preprocess::RANGES.lines().filter_map(|line| line.strip_prefix("fn std_")?.split('<').next());
+    // (`transform_into_4`, for a list's end: `transform`)
+    functions
+        .flat_map(|name| {
+            let plain = name.rsplit_once('_').map_or(name, |(name, _)| name);
+            [name, plain, ["_into", "_down", "_ref"].iter().find_map(|end| plain.strip_suffix(end)).unwrap_or(plain)]
+        })
+        .collect()
+}
+
+/// `ranges.sf`'s functions, by C++'s name for each and how many values it's given: `nth_element` and 3 is `std_nth_element_3`.
+fn range_function(name: &str, given: usize) -> bool {
+    let names = RANGE_NAMES.get_or_init(range_names);
+    names.contains(&format!("{name}_{given}")[..])
+}
+
+/// Which order `std::greater<int>()` (true) or `std::less<>{}` (false) is, if `part` is one of those.
+fn standard_order(part: &[Tok]) -> Option<bool> {
+    let from = if word(part, 0) == Some("std") && is(part, 1, &Token::ColonColon) { 2 } else { 0 };
+    let greater = match word(part, from)? {
+        "greater" => true,
+        "less" => false,
+        _ => return None,
+    };
+    (is(part, from + 1, &Token::Less) && part.last().is_some_and(|(t, _)| matches!(t, Token::RParen | Token::RBrace))).then_some(greater)
+}
+
+/// C++'s `<algorithm>` and `<numeric>` made calls of `ranges.sf`'s functions, each named by how many values it's given
+/// (`std::nth_element(a, b, c)`: `std_nth_element_3(a, b, c)`), a
+/// place in a list or an array being a pointer to it. `std::greater<T>()` turns the order round, from `v.rbegin()` to
+/// `v.rend()` too; `std::back_inserter(v)` is the list itself, given to a function that adds to it (`std_copy_if_into_4`).
+/// And what's done with places: `std::next(p, n)`, `std::distance(a, b)`, `v.erase(a, b)`, `v.insert(p, x)`. Whether the
+/// program has any.
+pub fn ranges(tokens: &mut Vec<Tok>) -> bool {
+    let mut any = false;
+    let mut i = 0;
+    while i < tokens.len() {
+        let Some(name) = word(tokens, i) else {
+            i += 1;
+            continue;
+        };
+        let at = tokens[i].1;
+        let member = i > 0 && matches!(tokens[i - 1].0, Token::Dot | Token::Arrow | Token::ColonColon);
+        // `v.erase(a, b)`, `v.insert(v.begin() + 1, x)`: places, not values
+        if member {
+            if matches!(name, "erase" | "insert") && matches!(tokens[i - 1].0, Token::Dot | Token::Arrow) && is(tokens, i + 1, &Token::LParen) {
+                let Some((given, _)) = values(tokens, i + 1) else { break };
+                let place = |part: &[Tok]| part.windows(3).any(|w| w[0].0 == Token::Dot && matches!(word(w, 1), Some("begin" | "end" | "cbegin" | "cend")) && w[2].0 == Token::LParen);
+                let made = match (name, given.len()) {
+                    ("erase", 2) => Some("erase_range"),
+                    ("erase", 1) if place(&given[0]) => Some("erase_at"),
+                    ("insert", 2) if place(&given[0]) => Some("insert_at"),
+                    ("insert", 3) if place(&given[0]) => Some("insert_range"),
+                    _ => None,
+                };
+                if let Some(made) = made {
+                    tokens[i].0 = Token::Identifier(made.to_string());
+                    any = true;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let called = (name == "std" && is(tokens, i + 1, &Token::ColonColon) && is(tokens, i + 3, &Token::LParen)).then(|| word(tokens, i + 2)).flatten();
+        let Some(name) = called.map(str::to_string) else {
+            i += 1;
+            continue;
+        };
+        let Some((mut given, close)) = values(tokens, i + 3) else { break };
+        let end = tokens[close].1;
+        // (`std::execution::par` first: in parallel, see `parallel_spellings`)
+        if given.first().is_some_and(|part| part.iter().any(|(t, _)| matches!(t, Token::Identifier(w) if w == "execution"))) {
+            i += 1;
+            continue;
+        }
+        let one = |parts: &[&[Tok]]| -> Vec<Tok> {
+            let mut out = vec![(Token::LParen, at)];
+            parts.iter().for_each(|p| out.extend(p.iter().cloned()));
+            out.push((Token::RParen, end));
+            out
+        };
+        let number = |n: &str| vec![(Token::NumberLiteral(n.to_string()), at)];
+        let made: Option<Vec<Tok>> = match (name.as_str(), given.len()) {
+            ("begin" | "end" | "cbegin" | "cend", 1) => Some(method(tokens, start, close, name.trim_start_matches('c'), &given[0], &[])),
+            ("distance", 2) => Some(one(&[&one(&[&given[1]]), &[(Token::Minus, at)], &one(&[&given[0]])])),
+            ("next" | "prev", 1 | 2) => {
+                let by = given.get(1).map_or_else(|| number("1"), |n| one(&[n]));
+                Some(one(&[&given[0], &[(if name == "next" { Token::Plus } else { Token::Minus }, at)], &by]))
+            }
+            ("advance", 2) => Some([given[0].clone(), vec![(Token::PlusAssign, at)], one(&[&given[1]])].concat()),
+            // `std::swap(a, b)`: `a, b = b, a`
+            ("swap", 2) => Some([given[0].clone(), vec![(Token::Comma, at)], given[1].clone(), vec![(Token::Assign, at)], given[1].clone(), vec![(Token::Comma, at)], given[0].clone()].concat()),
+            // (`std::max({a, b, c})`)
+            ("max" | "min", 1) if is(&given[0], 0, &Token::LBrace) => values(&given[0], 0).map(|(given, _)| call(&name, &given, at, end)),
+            ("max" | "min" | "abs" | "gcd" | "lcm" | "sqrt" | "cbrt" | "pow" | "exp" | "log" | "log2" | "log10" | "sin" | "cos" | "tan" | "atan2" | "floor" | "ceil" | "round" | "hypot" | "printf" | "puts" | "putchar" | "memcpy" | "memset" | "strlen" | "strcmp" | "malloc" | "free" | "exit" | "getenv", _) => Some(call(&name, &given, at, end)),
+            ("to_string", 1) => Some(call("str", &given, at, end)),
+            ("make_pair" | "make_tuple", _) => Some(call("", &given, at, end).split_off(1)),
+            _ => None,
+        };
+        if let Some(made) = made {
+            any |= matches!(name.as_str(), "begin" | "end" | "cbegin" | "cend");
+            tokens.splice(start..=close, made);
+            i += 1;
+            continue;
+        }
+        let mut called = name.clone();
+        // (a lambda's `const P& a` is the value itself, and so is the `P& a` of one that only looks at it)
+        if let Some(at) = given.last().filter(|part| is(part, 0, &Token::LBracket)).and_then(|part| part.iter().position(|(t, _)| *t == Token::RBracket))
+            && let Some(lambda) = given.last_mut()
+            && is(lambda, at + 1, &Token::LParen)
+        {
+            let close = lambda.iter().position(|(t, _)| *t == Token::RParen).unwrap_or(at + 1);
+            let changed = name == "for_each" && lambda[at..close].iter().any(|(t, _)| *t == Token::Ampersand) && !lambda[at..close].iter().any(|(t, _)| matches!(t, Token::Identifier(w) if w == "const"));
+            if changed {
+                called += "_ref";
+            } else {
+                let mut k = at + 1;
+                while !is(lambda, k, &Token::RParen) && k < lambda.len() {
+                    if lambda[k].0 == Token::Ampersand || word(lambda, k) == Some("const") {
+                        lambda.remove(k);
+                    } else {
+                        k += 1;
+                    }
+                }
+            }
+        }
+        // from the last to the first (`v.rbegin(), v.rend()`): the order turned round
+        let turned = |part: &[Tok], what: &str| part.len() >= 4 && word(part, part.len() - 3) == Some(what) && is(part, part.len() - 4, &Token::Dot);
+        let mut down = false;
+        if matches!(name.as_str(), "sort" | "stable_sort") && given.len() >= 2 && turned(&given[0], "rbegin") && turned(&given[1], "rend") {
+            for (part, what) in given.iter_mut().zip(["begin", "end"]) {
+                let k = part.len() - 3;
+                part[k].0 = Token::Identifier(what.to_string());
+            }
+            down = true;
+        }
+        if let Some(greater) = given.last().and_then(|part| standard_order(part)) {
+            if matches!(name.as_str(), "sort" | "stable_sort") {
+                down ^= greater;
+                given.pop();
+            } else if greater {
+                *given.last_mut().unwrap() = words("|__less_a, __less_b| __less_b < __less_a", at);
+            } else {
+                given.pop();
+            }
+        }
+        if down {
+            called += "_down";
+        }
+        // (`std::plus<int>()` and its kin)
+        for part in given.iter_mut().skip(2) {
+            let from = if word(part, 0) == Some("std") { 2 } else { 0 };
+            if is(part, from + 1, &Token::Less) && part.last().is_some_and(|(t, _)| matches!(t, Token::RParen | Token::RBrace)) {
+                let op = match word(part, from) {
+                    Some("plus") => "+",
+                    Some("minus") => "-",
+                    Some("multiplies") => "*",
+                    _ => continue,
+                };
+                *part = words(&format!("|__op_a, __op_b| __op_a {op} __op_b"), at);
+            }
+        }
+        // (where what's made goes to a list's end)
+        for part in given.iter_mut().skip(2) {
+            let from = if word(part, 0) == Some("std") { 2 } else { 0 };
+            if word(part, from) == Some("back_inserter")
+                && is(part, from + 1, &Token::LParen)
+                && let Some((list, last)) = values(part, from + 1)
+                && last + 1 == part.len()
+                && let [list] = &list[..]
+            {
+                *part = list.clone();
+                called += "_into";
+            }
+        }
+        if range_function(&called, given.len()) {
+            any = true;
+            let count = given.len();
+            tokens.splice(start..=close, call(&format!("std_{called}_{count}"), &given, at, end));
+        }
+        i += 1;
+    }
+    any
+}
+
+/// `text` as tokens, all at `at`.
+fn words(text: &str, at: Span) -> Vec<Tok> {
+    super::preprocess::words(text, at)
+}
+
+/// What makes a vector of `ty`s given `given`: `std::vector<int>(n)`, `(n, x)`, `(from, to)`, `(another)`, `({1, 2})`.
+/// `lists`: the names of the program's vectors declared so far.
+fn vector_made(ty: &[Tok], given: &[Vec<Tok>], lists: &[String], at: Span, end: Span) -> Vec<Tok> {
+    let sign = |t: Token| (t, at);
+    let name = |w: &str| (Token::Identifier(w.to_string()), at);
+    let of = |function: &str| [vec![name("std"), sign(Token::ColonColon), name("vector"), sign(Token::Less)], ty.to_vec(), vec![sign(Token::Greater), sign(Token::ColonColon), name(function)]].concat();
+    let with = |function: &str| [vec![name(function), sign(Token::Less)], ty.to_vec(), vec![sign(Token::Greater)]].concat();
+    let given_to = |mut head: Vec<Tok>, parts: &[Vec<Tok>]| {
+        head.push(sign(Token::LParen));
+        for (n, part) in parts.iter().enumerate() {
+            if n > 0 {
+                head.push(sign(Token::Comma));
+            }
+            head.extend(part.iter().cloned());
+        }
+        head.push((Token::RParen, end));
+        head
+    };
+    let lambda = |body: Vec<Tok>| [vec![sign(Token::OrOr)], body].concat();
+    let vector = |part: &[Tok]| {
+        let from = if word(part, 0) == Some("std") { 2 } else { 0 };
+        (word(part, from) == Some("vector") && is(part, from + 1, &Token::Less)).then_some(from + 1)
+    };
+    let place = |part: &[Tok], names: &[&str]| part.windows(3).any(|w| w[0].0 == Token::Dot && word(w, 1).is_some_and(|w| names.contains(&w)) && w[2].0 == Token::LParen);
+    match given {
+        [] => given_to(of("new"), &[]),
+        [written] if is(written, 0, &Token::LBrace) => {
+            let written = braces_written(ty, written);
+            if written.len() == 2 { given_to(of("new"), &[]) } else { given_to(with("list_collect"), &[written]) }
+        }
+        // (another vector, by the name it was declared with)
+        [other] if vector(other).is_some() || matches!(&other[..], [(Token::Identifier(w), _)] if lists.contains(w)) => [vec![sign(Token::LParen)], other.clone(), vec![sign(Token::RParen), sign(Token::Dot), name("copy"), sign(Token::LParen), (Token::RParen, end)]].concat(),
+        [n] => given_to(with("list_sized"), std::slice::from_ref(n)),
+        [from, to] if place(from, &["rbegin"]) => {
+            let turned = |part: &[Tok]| part.iter().map(|(t, s)| (if let Token::Identifier(w) = t { Token::Identifier(if w == "rbegin" { "begin".to_string() } else if w == "rend" { "end".to_string() } else { w.clone() }) } else { t.clone() }, *s)).collect::<Vec<_>>();
+            given_to(vec![name("list_reversed")], &[given_to(with("list_between"), &[turned(from), turned(to)])])
+        }
+        [from, to] if place(from, &["begin", "end", "cbegin", "data"]) || to.len() > from.len() && to[..from.len()].iter().zip(from).all(|(a, b)| a.0 == b.0) && matches!(to[from.len()].0, Token::Plus) => given_to(with("list_between"), given),
+        [n, value] if vector(ty).is_some() => {
+            // (rows of numbers, all made at once)
+            if let Some(less) = vector(value)
+                && let mut value = value.clone()
+                && let Some((inner, open)) = types_written(&mut value, less)
+                && vector(&inner[0]).is_none()
+                && is(&value, open, &Token::LParen)
+                && let Some((row, close)) = values(&value, open)
+                && close + 1 == value.len()
+                && let [columns, x] = &row[..]
+                && !place(columns, &["begin", "rbegin", "end", "data"])
+            {
+                return given_to([vec![name("list_rows"), sign(Token::Less)], inner[0].clone(), vec![sign(Token::Greater)]].concat(), &[x.clone(), columns.clone(), n.clone()]);
+            }
+            let made = if vector(value).is_some() { value.clone() } else { [vec![sign(Token::LParen)], value.clone(), vec![sign(Token::RParen), sign(Token::Dot), name("copy"), sign(Token::LParen), sign(Token::RParen)]].concat() };
+            given_to(with("list_each"), &[n.clone(), lambda(made)])
+        }
+        [n, value] => given_to(of("filled"), &[value.clone(), n.clone()]),
+        _ => given_to(of("from"), given),
+    }
+}
+
+/// The values of a vector of `ty`s, `{a, b}`, as a list's, `[a, b]`; each that's in braces itself as what it's of: a vector's
+/// too, a pair's or a tuple's `(a, b)`, a struct's `P{a, b}`.
+fn braces_written(ty: &[Tok], written: &[Tok]) -> Vec<Tok> {
+    let Some((parts, close)) = values(written, 0) else { return written.to_vec() };
+    let from = if word(ty, 0) == Some("std") { 2 } else { 0 };
+    let mut out = vec![(Token::LBracket, written[0].1)];
+    for (n, part) in parts.iter().enumerate() {
+        if n > 0 {
+            out.push((Token::Comma, part.first().map_or(written[0].1, |t| t.1)));
+        }
+        if !is(part, 0, &Token::LBrace) {
+            out.extend(part.iter().cloned());
+            continue;
+        }
+        let last = part.len() - 1;
+        match word(ty, from) {
+            Some("vector") => {
+                let mut ty = ty.to_vec();
+                match types_written(&mut ty, from + 1) {
+                    Some((inner, _)) if last == 1 => out.extend(vector_made(&inner[0], &[], &[], part[0].1, part[last].1)),
+                    Some((inner, _)) => {
+                        let at = part[0].1;
+                        out.extend([(Token::Identifier("list_collect".to_string()), at), (Token::Less, at)]);
+                        out.extend(inner[0].iter().cloned());
+                        out.extend([(Token::Greater, at), (Token::LParen, at)]);
+                        out.extend(braces_written(&inner[0], part));
+                        out.push((Token::RParen, part[last].1));
+                    }
+                    None => out.extend(part.iter().cloned()),
+                }
+            }
+            Some("pair" | "tuple") => {
+                out.push((Token::LParen, part[0].1));
+                out.extend(part[1..last].iter().cloned());
+                out.push((Token::RParen, part[last].1));
+            }
+            _ => {
+                out.extend(ty.iter().cloned());
+                out.extend(part.iter().cloned());
+            }
+        }
+    }
+    out.push((Token::RBracket, written[close].1));
+    out
+}
+
+/// C++'s vectors made as they're declared: `std::vector<int> v(n, 0), w(v.begin(), v.end());` is a declaration of each with
+/// `=` and what makes it (see `vector_made`), `std::vector<int> rows[10];` a vector of ten; and one in the middle of
+/// something, `std::vector<int>(n, 0)`. `v.back() = x` is `v[-1] = x`, and `v.resize(n, x)` has a name of its own. Whether
+/// the program has any vectors.
+pub fn vectors(tokens: &mut Vec<Tok>) -> bool {
+    if !tokens.windows(4).any(|w| word(w, 0) == Some("std") && word(w, 2) == Some("vector") && w[3].0 == Token::Less) {
+        return false;
+    }
+    let mut lists: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let Some(name) = word(tokens, i) else {
+            i += 1;
+            continue;
+        };
+        let at = tokens[i].1;
+        // `v.back() = x`, `v.at(i) += 1`: a place; `v.resize(n, x)`, `v.assign(from, to)`
+        if i > 0 && tokens[i - 1].0 == Token::Dot && is(tokens, i + 1, &Token::LParen) {
+            if matches!(name, "back" | "front" | "at" | "resize" | "assign")
+                && let Some((given, close)) = values(tokens, i + 1)
+            {
+                let assigned = matches!(tokens.get(close + 1), Some((Token::Assign | Token::PlusAssign | Token::MinusAssign | Token::PlusPlus | Token::MinusMinus | Token::Dot, _)));
+                let index = match (name, &given[..]) {
+                    ("back", []) => Some(vec![(Token::Minus, at), (Token::NumberLiteral("1".to_string()), at)]),
+                    ("front", []) => Some(vec![(Token::NumberLiteral("0".to_string()), at)]),
+                    ("at", [i]) => Some(i.clone()),
+                    _ => None,
+                };
+                match (name, given.len()) {
+                    ("resize", 2) => tokens[i].0 = Token::Identifier("resize_with".to_string()),
+                    ("assign", 2) if given[0].windows(2).any(|w| w[0].0 == Token::Dot && matches!(word(w, 1), Some("begin" | "end" | "data"))) => tokens[i].0 = Token::Identifier("assign_range".to_string()),
+                    _ => {}
+                }
+                if let Some(index) = index.filter(|_| assigned) {
+                    tokens.splice(i - 1..=close, [vec![(Token::LBracket, at)], index, vec![(Token::RBracket, at)]].concat());
+                }
+            }
+            i += 1;
+            continue;
+        }
+        let qualified = i >= 2 && tokens[i - 1].0 == Token::ColonColon && word(tokens, i - 2) == Some("std");
+        if name != "vector" || !qualified || !is(tokens, i + 1, &Token::Less) {
+            i += 1;
+            continue;
+        }
+        let Some((types, k)) = types_written(tokens, i + 1) else {
+            i += 1;
+            continue;
+        };
+        let ty = types[0].clone();
+        let start = i - 2;
+        // in the middle of something
+        if matches!(tokens.get(k), Some((Token::LParen | Token::LBrace, _)))
+            && let Some((mut given, close)) = values(tokens, k)
+        {
+            if tokens[k].0 == Token::LBrace {
+                given = if given.is_empty() { given } else { vec![tokens[k..=close].to_vec()] };
+            }
+            let end = tokens[close].1;
+            let made = vector_made(&ty, &given, &lists, at, end);
+            // (what's in it is looked at too, past the type it starts with)
+            tokens.splice(start..=close, made);
+            i = start + 4;
+            continue;
+        }
+        // (`const std::vector<int>& v`, a parameter's or a variable's name)
+        let mut named = k;
+        while matches!(tokens.get(named), Some((Token::Ampersand | Token::AndAnd, _))) {
+            named += 1;
+        }
+        if let Some(name) = word(tokens, named) {
+            lists.push(name.to_string());
+        }
+        let before = (0..start).rev().find(|&b| !matches!(word(tokens, b), Some("const" | "static")));
+        let statement = before.is_none_or(|b| matches!(tokens[b].0, Token::SemiColon | Token::LBrace | Token::RBrace | Token::RParen | Token::Colon));
+        if named != k || !statement || word(tokens, k).is_none() {
+            i = k;
+            continue;
+        }
+        // each declared, up to the `;`: its name and what follows that
+        let Some((parts, end)) = declared_there(tokens, k) else {
+            i = k;
+            continue;
+        };
+        let of_vectors = |inner: &[Tok]| [vec![(Token::Identifier("std".to_string()), at), (Token::ColonColon, at), (Token::Identifier("vector".to_string()), at), (Token::Less, at)], inner.to_vec(), vec![(Token::Greater, at)]].concat();
+        let mut made = Vec::new();
+        let mut changed = parts.len() > 1;
+        for part in &parts {
+            lists.push(word(part, 0).unwrap_or_default().to_string());
+            let braces = if is(part, 1, &Token::Assign) { 2 } else { 1 };
+            let value = match part.get(1).map(|(t, _)| t) {
+                // (the type's written before the name: brackets are enough)
+                Some(_) if is(part, braces, &Token::LBrace) && !is(part, braces + 1, &Token::RBrace) => Some(braces_written(&ty, &part[braces..])),
+                Some(Token::LParen) => values(part, 1).map(|(given, close)| vector_made(&ty, &given, &lists, at, part[close].1)),
+                Some(Token::LBrace) => values(part, 1).map(|(_, close)| vector_made(&ty, &[], &lists, at, part[close].1)),
+                Some(Token::LBracket) => values(part, 1).map(|(n, close)| vector_made(&of_vectors(&ty), &n, &[], at, part[close].1)),
+                _ => None,
+            };
+            made.extend(if is(part, 1, &Token::LBracket) { of_vectors(&of_vectors(&ty)) } else { of_vectors(&ty) });
+            made.push(part[0].clone());
+            match value {
+                Some(value) => {
+                    changed = true;
+                    made.push((Token::Assign, at));
+                    made.extend(value);
+                }
+                None => made.extend(part[1..].iter().cloned()),
+            }
+            made.push((Token::SemiColon, tokens[end].1));
+        }
+        if changed {
+            tokens.splice(start..=end, made);
+            // (past the first one's type: what makes it is looked at)
+            i = start + 4;
+            continue;
+        }
+        i = k;
+    }
+    true
+}
+
+/// What's declared from `tokens[from]`, a name, up to the `;` (where that is): each name with what follows it. `None` for a
+/// function (`std::vector<int> f(int n);`).
+fn declared_there(tokens: &[Tok], from: usize) -> Option<(Vec<Vec<Tok>>, usize)> {
+    let mut depth = 0i32;
+    let mut parts: Vec<Vec<Tok>> = vec![Vec::new()];
+    let mut end = from;
+    loop {
+        let (token, _) = tokens.get(end)?;
+        match token {
+            Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+            Token::SemiColon if depth == 0 => break,
+            Token::Comma if depth == 0 => {
+                parts.push(Vec::new());
+                end += 1;
+                continue;
+            }
+            Token::EOF => return None,
+            _ => {}
+        }
+        if depth < 0 {
+            return None;
+        }
+        parts.last_mut()?.push(tokens[end].clone());
+        end += 1;
+    }
+    let function = |part: &[Tok]| {
+        is(part, 1, &Token::LParen)
+            && values(part, 1).is_none_or(|(given, close)| {
+                close + 1 != part.len() || given.is_empty() || given.iter().any(|value| value.windows(2).any(|w| matches!(w[0].0, Token::Identifier(_) | Token::Greater | Token::Ampersand) && matches!(w[1].0, Token::Identifier(_)) && word(w, 0) != Some("new")) && !is(value, 1, &Token::Dot))
+            })
+    };
+    let named = parts.iter().all(|part| matches!(part.first(), Some((Token::Identifier(_), _))) && matches!(part.get(1), None | Some((Token::LParen | Token::LBrace | Token::LBracket | Token::Assign, _))));
+    (named && !parts.iter().any(|part| function(part))).then_some((parts, end))
 }

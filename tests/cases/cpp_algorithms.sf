@@ -1,0 +1,149 @@
+// C++'s algorithms, each on lists of many sizes and on arrays. (`div`: `/` divides exactly in Surf.)
+#include <vector>
+#include <algorithm>
+#include <numeric>
+#include <functional>
+#include <cstdio>
+#include <cstdint>
+
+struct Card { int suit; int rank; };
+
+unsigned state = 12345;
+int next(int below) { state = state * 1103515245u + 12345u; return (int)((state >> 8) % (unsigned)below); }
+
+std::vector<int> numbers(int n, int below) {
+    std::vector<int> v(n);
+    for (int i = 0; i < n; i++) { v[i] = next(below) - below div 3; }
+    return v;
+}
+void show(const char name, const std::vector<int>& v) {
+    unsigned sum = 7;
+    for (int i = 0; i < (int)v.size(); i++) { sum = sum * 31u + (unsigned)v[i]; }
+    printf("%c %d %u\n", name, (int)v.size(), sum);
+}
+bool odd(int x) { return x % 2 != 0; }
+
+int main() {
+    int sizes[8] = {0, 1, 2, 3, 7, 20, 300, 5000};
+    for (int s = 0; s < 8; s++) {
+        int n = sizes[s];
+        int third = n div 3, half = n div 2, most = (n + 1) div 2;
+        printf("-- %d\n", n);
+        const std::vector<int> all = numbers(n, n < 50 ? 9 : 1000);
+        const std::vector<int> two = numbers(n, 12);
+        std::vector<int> v(all.begin(), all.end());
+        // counts and tests
+        printf("%d %d %d %d\n", (int)std::count(v.begin(), v.end(), 3), (int)std::count_if(v.begin(), v.end(), odd), (int)std::count_if(v.begin(), v.end(), [](int x) { return x > 2 && x < 200; }),
+               (int)std::count_if(v.begin(), v.end(), [](int x) { return x < 0 || x == 5 || x >= 400; }));
+        printf("%d %d %d\n", (int)std::count_if(v.begin(), v.end(), [](int x) { return x % 7 == 0; }), (int)std::count_if(v.begin(), v.end(), [](int x) { return x % 12 != 0; }), (int)std::count_if(v.begin(), v.end(), [n](int x) { return x % (n + 1) == 1; }));
+        printf("%d%d%d%d%d%d\n", std::all_of(v.begin(), v.end(), [](int x) { return x > -400; }), std::any_of(v.begin(), v.end(), [](int x) { return x == 4; }), std::none_of(v.begin(), v.end(), odd),
+               std::is_sorted(v.begin(), v.end()), std::equal(v.begin(), v.end(), two.begin()), std::equal(v.begin(), v.end(), all.begin()));
+        printf("%d %d %d %d\n", (int)(std::find(v.begin(), v.end(), 2) - v.begin()), (int)(std::find_if(v.begin(), v.end(), odd) - v.begin()), (int)(std::find_if_not(v.begin(), v.end(), odd) - v.begin()), (int)(std::adjacent_find(v.begin(), v.end()) - v.begin()));
+        if (n > 2) {
+            printf("%d %d\n", (int)(std::search(v.begin(), v.end(), v.begin() + half, v.begin() + half + 2) - v.begin()), (int)(std::is_sorted_until(v.begin(), v.end()) - v.begin()));
+        }
+        // sums
+        printf("%d %d %d\n", std::accumulate(v.begin(), v.end(), 10), std::accumulate(v.begin(), v.end(), 1, [](int a, int b) { return (a * 3 + b) % 1009; }), std::inner_product(v.begin(), v.end(), two.begin(), 0));
+        if (n > 0) {
+            printf("%d %d %d %d\n", (int)(std::min_element(v.begin(), v.end()) - v.begin()), (int)(std::max_element(v.begin(), v.end()) - v.begin()),
+                   (int)(std::min_element(v.begin(), v.end(), [](int a, int b) { return a % 10 < b % 10; }) - v.begin()), (int)(std::max_element(v.begin(), v.end(), [](int a, int b) { return a % 10 < b % 10; }) - v.begin()));
+        }
+        // written in place
+        std::vector<int> w(n);
+        std::partial_sum(v.begin(), v.end(), w.begin()); show('a', w);
+        std::transform(v.begin(), v.end(), w.begin(), [](int x) { return x * 2 - 1; }); show('b', w);
+        std::transform(v.begin(), v.end(), two.begin(), w.begin(), [](int a, int b) { return a * b; }); show('c', w);
+        std::transform(v.begin(), v.end(), two.begin(), w.begin(), std::plus<int>()); show('d', w);
+        std::replace(w.begin(), w.end(), 3, -3); show('e', w);
+        std::replace_if(w.begin(), w.end(), odd, 0); show('f', w);
+        std::copy(v.begin(), v.end(), w.begin()); show('g', w);
+        std::reverse(w.begin(), w.end()); show('h', w);
+        std::rotate(w.begin(), w.begin() + third, w.end()); show('i', w);
+        std::iota(w.begin(), w.end(), -2); show('j', w);
+        int step = 0;
+        std::generate(w.begin(), w.end(), [&step]() { step += 3; return step; }); show('k', w);
+        std::fill(w.begin(), w.end(), 6); show('l', w);
+        std::fill_n(w.begin(), half, 8); show('m', w);
+        std::for_each(w.begin(), w.end(), [](int& x) { x += 5; }); show('n', w);
+        // left out
+        w.assign(all.begin(), all.end()); w.erase(std::remove(w.begin(), w.end(), 3), w.end()); show('o', w);
+        w.assign(all.begin(), all.end()); w.erase(std::remove_if(w.begin(), w.end(), odd), w.end()); show('p', w);
+        w.assign(all.begin(), all.end()); w.erase(std::remove_if(w.begin(), w.end(), [n](int x) { return x > n; }), w.end()); show('q', w);
+        w.assign(all.begin(), all.end()); w.erase(std::remove_if(w.begin(), w.end(), [](int x) { return true; }), w.end()); show('r', w);
+        w.assign(two.begin(), two.end()); w.erase(std::unique(w.begin(), w.end()), w.end()); show('s', w);
+        w.assign(two.begin(), two.end()); w.erase(std::unique(w.begin(), w.end(), [](int a, int b) { return a >> 2 == b >> 2; }), w.end()); show('t', w);
+        w.assign(all.begin(), all.end()); std::sort(w.begin(), w.end()); w.erase(std::unique(w.begin(), w.end()), w.end()); show('u', w);
+        w.assign(all.begin(), all.end());
+        printf("%d", (int)(std::partition(w.begin(), w.end(), odd) - w.begin()));
+        w.assign(all.begin(), all.end());
+        printf(" %d\n", (int)(std::stable_partition(w.begin(), w.end(), odd) - w.begin())); show('v', w);
+        // sorted
+        w.assign(all.begin(), all.end()); std::sort(w.begin(), w.end(), std::greater<int>()); show('w', w);
+        w.assign(all.begin(), all.end()); std::sort(w.rbegin(), w.rend()); show('x', w);
+        w.assign(all.begin(), all.end()); std::stable_sort(w.begin(), w.end(), [](int a, int b) { return a >> 3 < b >> 3; }); show('y', w);
+        w.assign(all.begin(), all.end());
+        if (n > 0) {
+            std::nth_element(w.begin(), w.begin() + third, w.end());
+            printf("%d ", w[third]);
+            std::nth_element(w.begin(), w.begin() + half, w.end(), std::greater<int>());
+            printf("%d\n", w[half]);
+            w.assign(all.begin(), all.end()); std::partial_sort(w.begin(), w.begin() + most, w.end());
+            std::vector<int> least(w.begin(), w.begin() + most); show('z', least);
+            w.assign(all.begin(), all.end()); std::partial_sort(w.begin(), w.begin() + 1, w.end(), [](int a, int b) { return a > b; }); printf("%d\n", w[0]);
+        }
+        // sorted ones searched and put together
+        std::vector<int> a(all.begin(), all.end()), b(two.begin(), two.end());
+        std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end());
+        printf("%d %d %d\n", (int)(std::lower_bound(a.begin(), a.end(), 4) - a.begin()), (int)(std::upper_bound(a.begin(), a.end(), 4) - a.begin()), (int)std::binary_search(a.begin(), a.end(), 4));
+        std::vector<int> c, d, e, f;
+        std::merge(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(c)); show('A', c);
+        std::set_union(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(d)); show('B', d);
+        std::set_intersection(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(e)); show('C', e);
+        std::set_difference(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(f)); show('D', f);
+        std::vector<int> g(2 * n);
+        std::merge(a.begin(), a.end(), b.begin(), b.end(), g.begin()); show('E', g);
+        std::swap_ranges(a.begin(), a.end(), b.begin()); show('F', a); show('G', b);
+        std::vector<int> h;
+        std::copy(a.begin(), a.end(), std::back_inserter(h)); std::copy_if(a.begin(), a.end(), std::back_inserter(h), odd); show('H', h);
+        std::transform(a.begin(), a.end(), std::back_inserter(h), [](int x) { return -x; }); std::partial_sum(a.begin(), a.end(), std::back_inserter(h)); show('I', h);
+    }
+    // every order, of numbers some of which are equal, and back
+    for (int n = 1; n <= 7; n++) {
+        for (int kinds = 1; kinds <= n; kinds++) {
+            std::vector<int> v(n);
+            for (int i = 0; i < n; i++) { v[i] = i * kinds div n; }
+            unsigned sum = 0;
+            int orders = 0;
+            do {
+                orders++;
+                for (int i = 0; i < n; i++) { sum = sum * 7u + (unsigned)v[i]; }
+            } while (std::next_permutation(v.begin(), v.end()));
+            int first = v[0], down = 0;
+            std::sort(v.begin(), v.end(), std::greater<int>());
+            do {
+                down++;
+                for (int i = 0; i < n; i++) { sum = sum * 5u + (unsigned)v[i]; }
+            } while (std::prev_permutation(v.begin(), v.end()));
+            std::sort(v.begin(), v.end(), [](int a, int b) { return a % 3 < b % 3 || (a % 3 == b % 3 && a < b); });
+            int other = 0;
+            while (std::next_permutation(v.begin(), v.end(), [](int a, int b) { return a % 3 < b % 3 || (a % 3 == b % 3 && a < b); })) { other++; }
+            printf("%d %d: %d %d %d %d %u\n", n, kinds, orders, down, other, first, sum);
+        }
+    }
+    // values that aren't numbers
+    Card hand[4] = {{1, 9}, {0, 9}, {1, 4}, {0, 12}};
+    std::sort(hand, hand + 4, [](const Card& a, const Card& b) { return a.suit != b.suit ? a.suit < b.suit : a.rank < b.rank; });
+    int orders = 0, sum = 0;
+    do {
+        orders++;
+        for (int i = 0; i < 4; i++) { sum = (sum * 13 + hand[i].rank) % 1000003; }
+    } while (std::next_permutation(hand, hand + 4, [](const Card& a, const Card& b) { return a.rank < b.rank; }));
+    printf("%d %d\n", orders, sum);
+    printf("%d\n", (int)std::count_if(hand, hand + 4, [](const Card& c) { return c.rank > 4 && c.suit == 1; }));
+    double prices[5] = {2.5, -1.0, 9.75, 2.5, 0.0};
+    std::sort(prices, prices + 5);
+    printf("%.2f %.2f %.2f\n", prices[0], prices[4], std::accumulate(prices, prices + 5, 0.0));
+    printf("%d\n", (int)(std::unique(prices, prices + 5) - prices));
+    printf("%d\n", (int)std::count_if(prices, prices + 5, [](double p) { return !(p > 1.0); }));
+    return 0;
+}

@@ -1,0 +1,67 @@
+// Functions given to functions: a lambda or a function known where the call is, one with captured variables, one passed
+// on, one of several, one kept in a variable or a struct's field, one that calls itself.
+fn times(xs: list[int], f: fn(int) -> int) -> int {
+    let sum = 0;
+    for x in xs { sum += f(x); }
+    return sum;
+}
+fn twice(xs: list[int], f: fn(int) -> int) -> int { return times(xs, f) + times(xs, |x: int| f(f(x))); }
+fn both(a: int, f: fn(int) -> int, g: fn(int) -> int) -> int { return g(f(a)) * 1000 + f(g(a)); }
+fn repeat(n: int, x: int, f: fn(int) -> int) -> int {
+    if n == 0 { return x; }
+    return repeat(n - 1, f(x), f);
+}
+fn pick(which: int) -> fn(int) -> int {
+    if which == 0 { return |x: int| x + 1; }
+    return |x: int| x * which;
+}
+fn either(which: bool, a: int, f: fn(int) -> int, g: fn(int) -> int) -> int {
+    let h = f;
+    if which { h = g; }
+    return h(a);
+}
+fn changed(a: int, f: fn(int) -> int) -> int {
+    let first = f(a);
+    f = |x: int| x - 100;
+    return first * 10 + f(a);
+}
+fn squared(x: int) -> int { return x * x; }
+fn first_above(xs: list[int], test: fn(int) -> bool) -> int {
+    for i in 0..xs.len() { if test(xs[i]) { return i; } }
+    return -1;
+}
+fn joined(words: list[string], f: fn(string) -> string) -> string {
+    let out = "";
+    for w in words { out += f(w); }
+    return out;
+}
+fn even_steps(n: int, f: fn(int) -> int) -> int { return n <= 0 ? 0 : f(n) + odd_steps(n - 1, f); }
+fn odd_steps(n: int, f: fn(int) -> int) -> int { return n <= 0 ? 0 : even_steps(n - 1, f) - f(n); }
+struct Rule { weight: int; f: fn(int) -> int; }
+fn ruled(r: Rule, x: int) -> int { return r.weight * times([x, x + 1], r.f); }
+
+fn main() {
+    let xs = [3, 1, 4, 1, 5, 9, 2, 6];
+    let more = 7;
+    let names = ["ab", "cde", ""];
+    printf("%d %d %d\n", times(xs, |x: int| x + 1), times(xs, squared), times(xs, |x: int| x * more));
+    printf("%d %d %d\n", twice(xs, |x: int| x + 1), twice(xs, squared), twice(xs, |x: int| x - more));
+    printf("%d %d %d\n", both(5, |x: int| x + 1, |x: int| x * 2), both(5, squared, |x: int| x - more), both(5, squared, squared));
+    printf("%d %d %d\n", repeat(10, 1, |x: int| x * 2), repeat(5, 0, |x: int| x + more), repeat(3, 2, squared));
+    printf("%d %d %d\n", times(xs, pick(0)), times(xs, pick(3)), repeat(4, 1, pick(5)));
+    printf("%d %d\n", either(true, 9, |x: int| x + 1, squared), either(false, 9, |x: int| x + more, squared));
+    printf("%d %d\n", changed(4, squared), changed(4, |x: int| x + more));
+    printf("%d %d %d\n", first_above(xs, |x: int| x > 4), first_above(xs, |x: int| x > more), first_above(xs, |x: int| x > 40));
+    printf("%s %s\n", joined(names, |w: string| w + "!"), joined(names, |w: string| w + names[0]));
+    printf("%d %d\n", even_steps(9, squared), even_steps(8, |x: int| x + more));
+    let r = Rule { weight: 3, f: |x: int| x * more };
+    printf("%d %d\n", ruled(r, 5), ruled(Rule { weight: 2, f: squared }, 5));
+    let total = 0;
+    for k in 0..4 {
+        let f = |x: int| x * k + more;
+        total = total * 7 + times(xs, f);
+        more += 1;
+        total += times(xs, |x: int| x % (k + 2));
+    }
+    printf("%d\n", total);
+}

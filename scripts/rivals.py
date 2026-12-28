@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROGRAMS = ["bytes", "fib", "intmap", "sort", "strings", "wordcount", "trees", "sieve", "mandelbrot", "nbody", "heapsort", "sum", "text", "records", "queues", "hello"]
+PROGRAMS = ["bytes", "fib", "intmap", "sort", "strings", "wordcount", "trees", "sieve", "mandelbrot", "nbody", "heapsort", "sum", "text", "records", "queues", "algorithms", "hello"]
 WINDOWS = os.name == "nt"
 EXE = ".exe" if WINDOWS else ""
 LIMIT = 60
@@ -72,6 +72,11 @@ CPUS = {
 }
 
 
+def written_in(p):
+    """What program `p` is for a C compiler: C, or C++ (where the job is C++'s own library's)."""
+    return "cpp" if (ROOT / "bench" / p / f"{p}.cpp").exists() else "c"
+
+
 def builds(surf, level, cpu):
     """The builds to compare at `level` for `cpu`: (heading, function giving the command and its environment)."""
     made = []
@@ -80,10 +85,13 @@ def builds(surf, level, cpu):
     gcc = os.environ.get("MINGW_CC") or (next((c for c in (r"C:\msys64\ucrt64\bin\gcc.exe", r"C:\msys64\mingw64\bin\gcc.exe") if Path(c).exists()), None) if WINDOWS else None) or shutil.which("gcc")
     if gcc:
         env = dict(os.environ, PATH=str(Path(gcc).parent) + os.pathsep + os.environ["PATH"])
-        made.append((f"gcc {gcc_level}", lambda p, v, out: ([gcc, gcc_level, *gcc_cpu, "-s", "-w", f"-DVARIANT={v}", f"{p}.c", "-o", out], env)))
+        # (C++'s library is a .dll beside the program, which makes gcc's file the smallest it can be: found by this)
+        os.environ["PATH"] = str(Path(gcc).parent) + os.pathsep + os.environ["PATH"]
+        gpp = str(Path(gcc).with_name(Path(gcc).name.replace("gcc", "g++")))
+        made.append((f"gcc {gcc_level}", lambda p, v, out: ([*([gpp, "-std=c++20"] if written_in(p) == "cpp" else [gcc]), gcc_level, *gcc_cpu, "-s", "-w", f"-DVARIANT={v}", f"{p}.{written_in(p)}", "-o", out], env)))
     cl = msvc()
     if cl:
-        made.append((f"MSVC {cl_level}", lambda p, v, out: ([cl[0], "/nologo", cl_level, *cl_cpu, "/w", f"/DVARIANT={v}", f"{p}.c", f"/Fo{out}.obj", f"/Fe{out}"], cl[1])))
+        made.append((f"MSVC {cl_level}", lambda p, v, out: ([cl[0], "/nologo", cl_level, *cl_cpu, "/w", *(["/std:c++20", "/EHsc"] if written_in(p) == "cpp" else []), f"/DVARIANT={v}", f"{p}.{written_in(p)}", f"/Fo{out}.obj", f"/Fe{out}"], cl[1])))
     if shutil.which("rustc"):
         target = ["+stable-x86_64-pc-windows-msvc", "--target", "x86_64-pc-windows-msvc"] if WINDOWS else []
         r = lambda *flags: lambda p, v, out: (["rustc", *target, "-Awarnings", f"-Copt-level={rust_level}", "-Cstrip=symbols", *rust_cpu, *flags, *(["--cfg", "variant"] if v else []), f"{p}.rs", "-o", out], None)
@@ -167,6 +175,9 @@ def compare(surf, programs, level, cpu, times_run):
             for v in (0, 1):
                 exes, results, took = {}, {}, {}
                 for name, command in made:
+                    if name.startswith("Blood") and not (ROOT / "bench" / p / f"{p}.blood").exists():
+                        results[name] = "-"
+                        continue
                     out = str(Path(tmp) / f"{p}{v}-{name.replace(' ', '-').replace('/', '')}{EXE}")
                     line, env, *folder = command(p, v, out)
                     # (built three times, the quickest counted: the first reads the compiler from the disk;

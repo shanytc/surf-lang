@@ -1,0 +1,98 @@
+// What C++'s `std::vector<T>` has that a list (see `lists.sf`) hasn't by that name: its places (`v.begin()`, a pointer
+// to a value), `v.resize(n)`, `v.back()`. Added to a program that has a `vector` (see `algorithms::vectors`).
+
+impl<T> List<T> {
+    // Where the first value is, and the place after the last.
+    fn begin(&self) -> *T { return self.items; }
+    fn end(&self) -> *T { return self.items + self.count; }
+    fn data(&self) -> *T { return self.items; }
+
+    fn front(&self) -> T { return self.items[self.place(0, 0)]; }
+    fn back(&self) -> T { return self.items[self.place(self.count - 1, 0)]; }
+    fn at(&self, i: int) -> T { return self.items[self.place(i, 0)]; }
+    fn emplace_back(&mut self, value: T) { self.push(value); }
+    fn pop_back(&mut self) { self.__delitem__(self.count - 1); }
+    fn capacity(&self) -> int { return self.room; }
+    fn shrink_to_fit(&mut self) {}
+
+    // `n` values: the first of those there are, and new ones (0, an empty list) after them.
+    fn resize(&mut self, n: int) {
+        if n > self.count {
+            let had = self.count;
+            self.reserve(n - had);
+            memset(self.items + had, 0, (n - had) * sizeof(T));
+            for i in had..n { __sf_fresh(&self.items[i]); }
+        } else {
+            self.cut(n);
+        }
+        self.count = n;
+    }
+    fn resize_with(&mut self, n: int, value: T) {
+        if n <= self.count { self.cut(n); }
+        else { self.reserve(n - self.count); }
+        while self.count < n { self.push(value); }
+    }
+    // (the values from the `n`th let go of)
+    fn cut(&mut self, n: int) {
+        for i in n..self.count { __sf_forget(&self.items[i]); }
+        if __sf_held(&self.items[0]) != 0 { memset(self.items + n, 0, (self.count - n) * sizeof(T)); }
+        self.count = n;
+    }
+
+    fn assign(&mut self, n: int, value: T) {
+        self.clear();
+        self.resize_with(n, value);
+    }
+    fn assign_range(&mut self, from: *T, to: *T) {
+        self.clear();
+        self.insert_range(self.begin(), from, to);
+    }
+
+    // What's done with values by their places.
+    fn erase_at(&mut self, at: *T) -> *T { return self.erase_range(at, at + 1); }
+    fn erase_range(&mut self, from: *T, to: *T) -> *T {
+        let i = (from - self.items) as int;
+        let n = (to - from) as int;
+        if i < 0 || n < 0 || i + n > self.count {
+            fflush(0);
+            __sf_say("error: erase() of places that aren't the vector's\n");
+            exit(1);
+        }
+        for k in 0..n { __sf_forget(from + k); }
+        memmove(from, to, (self.count - i - n) * sizeof(T));
+        self.count -= n;
+        if __sf_held(from) != 0 { memset(self.items + self.count, 0, n * sizeof(T)); }
+        return from;
+    }
+    fn insert_at(&mut self, at: *T, value: T) -> *T {
+        let i = (at - self.items) as int;
+        self.insert(i, value);
+        return self.items + i;
+    }
+    fn insert_range(&mut self, at: *T, from: *T, to: *T) -> *T {
+        let i = (at - self.items) as int;
+        let n = (to - from) as int;
+        self.reserve(n);
+        let place = self.items + i;
+        memmove(place + n, place, (self.count - i) * sizeof(T));
+        if __sf_held(place) != 0 { memset(place, 0, n * sizeof(T)); }
+        for k in 0..n { place[k] = from[k]; }
+        self.count += n;
+        return place;
+    }
+}
+
+// `std::vector<T> v(n)`: `n` new values; `v(from, to)`: those from one place to another; `v(n, x)` where `x` is made
+// anew for each.
+fn list_sized<T>(n: int) -> List<T> {
+    let out = List<T>::new();
+    out.resize(n);
+    return out;
+}
+fn list_between<T>(from: *T, to: *T) -> List<T> { return List<T>::from(from, (to - from) as int); }
+fn list_each<T>(n: int, make: fn() -> T) -> List<T> {
+    let out = List<T>::new();
+    out.reserve(n);
+    for i in 0..n { out.push(make()); }
+    return out;
+}

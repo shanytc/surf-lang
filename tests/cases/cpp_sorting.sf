@@ -1,0 +1,59 @@
+// C++'s sorts and searches, as programs write them.
+#include <vector>
+#include <algorithm>
+#include <numeric>
+
+struct P { int k; int v; };
+
+int main() {
+    std::vector<int> v = {5, 3, 9, 1, 7, 3, 8, 2, 3, 6};
+    std::sort(v.begin(), v.end());
+    for (int x : v) { printf("%d ", x); }
+    printf("\n");
+    std::sort(v.begin(), v.end(), std::greater<int>());
+    for (int x : v) { printf("%d ", x); }
+    printf("\n");
+    std::sort(v.begin(), v.end(), [](int a, int b) { return a % 5 < b % 5; });
+    for (int x : v) { printf("%d ", x); }
+    printf("\n");
+    std::nth_element(v.begin(), v.begin() + 4, v.end());
+    printf("nth %d\n", v[4]);
+    std::partial_sort(v.begin(), v.begin() + 3, v.end());
+    printf("three %d %d %d\n", v[0], v[1], v[2]);
+    std::sort(v.begin(), v.end());
+    auto last = std::unique(v.begin(), v.end());
+    v.erase(last, v.end());
+    printf("unique %d\n", (int)v.size());
+    v.erase(std::remove_if(v.begin(), v.end(), [](int x) { return x % 2 == 0; }), v.end());
+    for (int x : v) { printf("%d ", x); }
+    printf("\n");
+    printf("sum %d\n", std::accumulate(v.begin(), v.end(), 0));
+    printf("product %d\n", std::accumulate(v.begin(), v.end(), 1, std::multiplies<int>()));
+    auto it = std::find(v.begin(), v.end(), 7);
+    if (it != v.end()) printf("found at %d\n", (int)(it - v.begin()));
+    printf("count %d\n", (int)std::count_if(v.begin(), v.end(), [](int x) { return x > 3; }));
+    printf("max %d min %d\n", *std::max_element(v.begin(), v.end()), *std::min_element(v.begin(), v.end()));
+    std::vector<int> w(5);
+    std::iota(w.begin(), w.end(), 10);
+    std::reverse(w.begin(), w.end());
+    std::rotate(w.begin(), w.begin() + 2, w.end());
+    for (int x : w) { printf("%d ", x); }
+    printf("\n");
+    std::vector<int> sq;
+    std::transform(w.begin(), w.end(), std::back_inserter(sq), [](int x) { return x * x; });
+    std::copy_if(w.begin(), w.end(), std::back_inserter(sq), [](int x) { return x > 12; });
+    for (int x : sq) { printf("%d ", x); }
+    printf("\n");
+    int a[4] = {1, 2, 3, 4};
+    int perms = 0;
+    do { perms++; } while (std::next_permutation(a, a + 4));
+    printf("perms %d first again %d%d%d%d\n", perms, a[0], a[1], a[2], a[3]);
+    std::sort(std::begin(a), std::end(a), std::greater<>());
+    printf("%d%d%d%d\n", a[0], a[1], a[2], a[3]);
+    std::vector<P> ps = {{3, 1}, {1, 2}, {3, 3}, {2, 4}, {1, 5}};
+    std::stable_sort(ps.begin(), ps.end(), [](const P& a, const P& b) { return a.k < b.k; });
+    for (auto& p : ps) { printf("%d:%d ", p.k, p.v); }
+    printf("\n");
+    printf("all %d any %d none %d\n", std::all_of(v.begin(), v.end(), [](int x) { return x > 0; }), std::any_of(v.begin(), v.end(), [](int x) { return x > 8; }), std::none_of(v.begin(), v.end(), [](int x) { return x > 9; }));
+    return 0;
+}
