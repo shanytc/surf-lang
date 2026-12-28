@@ -845,6 +845,11 @@ enum Term {
 }
 
 impl Ins {
+    /// Whether it reads a value from memory, and that's all it does but for what it works out.
+    fn reads_only(&self) -> bool {
+        matches!(self, Ins::Load { .. } | Ins::FLoad { .. } | Ins::BinMem { .. } | Ins::FBinMem { .. })
+    }
+
     fn defs(&self) -> Few {
         match self {
             Ins::Params(list) => list.iter().map(|(v, _)| *v).collect(),
@@ -18269,102 +18274,121 @@ fn ones(bits: &Bits) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
-/// The virtual registers whose values are still needed at the end of each block.
-fn liveness(f: &Func) -> Vec<Bits> {
-    let words = f.wide.len().div_ceil(64).max(1);
-    let empty = vec![0u64; words];
-    // what each block reads before writing it, and what it writes
-    let mut reads = vec![empty.clone(); f.blocks.len()];
-    let mut writes = vec![empty.clone(); f.blocks.len()];
+/// The blocks each block is gone on to from.
+fn ways_in(f: &Func) -> Vec<Few> {
+    let mut from = vec![Few::new(); f.blocks.len()];
     for &b in &f.order {
-        let block = &f.blocks[b];
-        for ins in &block.ins {
-            for v in ins.uses() {
-                if !has(&writes[b], v) {
-                    put(&mut reads[b], v);
-                }
-            }
-            for v in ins.defs() {
-                put(&mut writes[b], v);
-            }
-        }
-        for v in block.term.uses() {
-            if !has(&writes[b], v) {
-                put(&mut reads[b], v);
-            }
+        for to in f.blocks[b].term.targets() {
+            from[to].push(b);
         }
     }
-    let mut live_in = vec![empty.clone(); f.blocks.len()];
-    let mut live_out = vec![empty; f.blocks.len()];
+    from
+}
+
+/// What's live at the end of each block, `through` making of that what's live at its start: looked at again and again, but
+/// only the blocks that go on to one where something more turned out to be, until there are none.
+fn settled(f: &Func, mut through: impl FnMut(B, &mut Bits)) -> Vec<Bits> {
+    let words = f.wide.len().div_ceil(64).max(1);
+    let from = ways_in(f);
+    let mut live_in = vec![0u64; words * f.blocks.len()];
+    let mut live_out = vec![vec![0u64; words]; f.blocks.len()];
+    let mut left = vec![true; f.blocks.len()];
+    let mut live = vec![0u64; words];
     loop {
-        let mut changed = false;
+        let mut again = false;
         for &b in f.order.iter().rev() {
-            let mut out = live_out[b].clone();
+            if !std::mem::take(&mut left[b]) {
+                continue;
+            }
             for to in f.blocks[b].term.targets() {
-                for (word, other) in out.iter_mut().zip(&live_in[to]) {
+                for (word, other) in live_out[b].iter_mut().zip(&live_in[to * words..][..words]) {
                     *word |= other;
                 }
             }
-            let into: Bits = (0..words).map(|w| reads[b][w] | (out[w] & !writes[b][w])).collect();
-            if out != live_out[b] || into != live_in[b] {
-                changed = true;
-                live_out[b] = out;
-                live_in[b] = into;
+            live.copy_from_slice(&live_out[b]);
+            through(b, &mut live);
+            let into = &mut live_in[b * words..][..words];
+            if *into != live[..] {
+                into.copy_from_slice(&live);
+                from[b].iter().for_each(|p| left[*p] = true);
+                again = true;
             }
         }
-        if !changed {
+        if !again {
             return live_out;
         }
     }
 }
 
-/// Leave out the operations whose value is never read. Returns whether any was.
+/// The virtual registers whose values are still needed at the end of each block.
+fn liveness(f: &Func) -> Vec<Bits> {
+    // what each block reads before writing it, and what it writes
+    let words = f.wide.len().div_ceil(64).max(1);
+    let (mut reads, mut writes) = (vec![0u64; words * f.blocks.len()], vec![0u64; words * f.blocks.len()]);
+    for &b in &f.order {
+        let (reads, writes) = (&mut reads[b * words..][..words], &mut writes[b * words..][..words]);
+        let block = &f.blocks[b];
+        let read = |v: V, reads: &mut [u64], writes: &[u64]| reads[v / 64] |= (1 << (v % 64)) & !writes[v / 64];
+        for ins in &block.ins {
+            ins.uses().iter().for_each(|v| read(*v, reads, writes));
+            ins.defs().iter().for_each(|v| writes[v / 64] |= 1 << (v % 64));
+        }
+        block.term.uses().iter().for_each(|v| read(*v, reads, writes));
+    }
+    settled(f, |b, live| {
+        for ((word, reads), writes) in live.iter_mut().zip(&reads[b * words..]).zip(&writes[b * words..]) {
+            *word = reads | (*word & !writes);
+        }
+    })
+}
+
 /// What's live at the end of each block, counting only what's read by an instruction that's kept
 /// (one with an effect, or whose result is read in turn): a counter read by nothing but its own
 /// step is dead, with the step (see `Lower::reduced`).
 fn faint(f: &Func) -> Vec<Bits> {
-    let words = f.wide.len().div_ceil(64).max(1);
-    let empty = vec![0u64; words];
-    let mut live_in = vec![empty.clone(); f.blocks.len()];
-    let mut live_out = vec![empty; f.blocks.len()];
-    loop {
-        let mut changed = false;
-        for &b in f.order.iter().rev() {
-            let block = &f.blocks[b];
-            let mut out = live_out[b].clone();
-            for to in block.term.targets() {
-                for (word, other) in out.iter_mut().zip(&live_in[to]) {
-                    *word |= other;
-                }
+    settled(f, |b, live| {
+        let block = &f.blocks[b];
+        for v in block.term.uses() {
+            put(live, v);
+        }
+        for ins in block.ins.iter().rev() {
+            let defs = ins.defs();
+            let kept = !ins.pure() || defs.iter().any(|d| has(live, *d));
+            for d in defs {
+                take(live, d);
             }
-            let mut live = out.clone();
-            for v in block.term.uses() {
-                put(&mut live, v);
-            }
-            for ins in block.ins.iter().rev() {
-                let defs = ins.defs();
-                let kept = !ins.pure() || defs.iter().any(|d| has(&live, *d));
-                for d in defs {
-                    take(&mut live, d);
+            if kept {
+                for u in ins.uses() {
+                    put(live, u);
                 }
-                if kept {
-                    for u in ins.uses() {
-                        put(&mut live, u);
-                    }
-                }
-            }
-            if out != live_out[b] || live != live_in[b] {
-                changed = true;
-                live_out[b] = out;
-                live_in[b] = live;
             }
         }
-        if !changed {
-            return live_out;
+    })
+}
+
+/// The instructions whose results nothing reads are left out, and those only they read, and so on. Returns whether any was.
+fn tidy(f: &mut Func) -> bool {
+    let mut any = false;
+    loop {
+        // (what `faint` finds is gone at once; only a value read from memory it takes for needed, with the address that's read)
+        let before = reads_of_memory(f);
+        let live = faint(f);
+        if !remove_dead(f, &live) {
+            return any;
+        }
+        any = true;
+        if reads_of_memory(f) == before {
+            return any;
         }
     }
 }
 
+/// How many instructions read memory and do nothing else that shows (see `remove_dead`).
+fn reads_of_memory(f: &Func) -> usize {
+    f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter(|ins| ins.reads_only()).count()
+}
+
+/// Leave out the operations whose value is never read. Returns whether any was.
 fn remove_dead(f: &mut Func, live_out: &[Bits]) -> bool {
     let mut removed = false;
     for &b in &f.order {
@@ -18377,7 +18401,7 @@ fn remove_dead(f: &mut Func, live_out: &[Bits]) -> bool {
         for ins in std::mem::take(&mut block.ins).into_iter().rev() {
             let defs = ins.defs();
             // (a value read from memory and not used isn't read: a null pointer is found by its own check)
-            if (ins.pure() || matches!(ins, Ins::Load { .. } | Ins::FLoad { .. } | Ins::BinMem { .. } | Ins::FBinMem { .. })) && defs.iter().all(|d| !has(&live, *d)) {
+            if (ins.pure() || ins.reads_only()) && defs.iter().all(|d| !has(&live, *d)) {
                 removed = true;
                 continue;
             }
@@ -19189,7 +19213,7 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, HashSet<B>> {
     let mut made: HashSet<V> = HashSet::default();
     // (the places in the frame values are kept in: nothing else is there, and no pointer is to one)
     let mut places: HashSet<usize> = HashSet::default();
-    while remove_dead(f, &faint(f)) {}
+    tidy(f);
     for _ in 0..64 {
         let live = liveness(f);
         if remove_dead(f, &live) {
@@ -22335,12 +22359,7 @@ fn soon_rounded(f: &mut Func, paired: &HashSet<B>, fused: bool) {
                     }
                 }
             }
-            loop {
-                let live = faint(f);
-                if !remove_dead(f, &live) {
-                    break;
-                }
-            }
+            tidy(f);
             return soon_rounded(f, paired, fused);
         }
     }
@@ -22877,12 +22896,7 @@ fn finish(f: &mut Func) {
     bit_tests(f);
     forward_stores(f);
     // (and again: addresses worked out that nothing reads now that places are named directly)
-    loop {
-        let live = faint(f);
-        if !remove_dead(f, &live) {
-            break;
-        }
-    }
+    tidy(f);
     // (a value read back where the round before wrote it: read once, see `carried_loads`)
     if !f.small {
         carried_loads(f);
@@ -22999,12 +23013,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         fuse(&mut f);
         bit_tests(&mut f);
         leas(&mut f);
-        loop {
-            let live = faint(&f);
-            if !remove_dead(&mut f, &live) {
-                break;
-            }
-        }
+        tidy(&mut f);
         let reg = allocate(&mut f, os).unwrap_or_else(|_| panic!("internal error: a function made without pairs of doubles has some"));
         return emitted(cg, f, reg, name, windows);
     }
@@ -23035,12 +23044,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     // for the shorter code)
     if !f.small {
         // (a copy of a place's address that nothing reads would keep the place in memory)
-        loop {
-            let live = faint(&f);
-            if !remove_dead(&mut f, &live) {
-                break;
-            }
-        }
+        tidy(&mut f);
         direct_places(&mut f);
         promote(&mut f, &cg.private_globals, &cg.touched_globals, None);
         own::own_fields(&mut f);
@@ -23052,23 +23056,13 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     choices::two_numbers(&mut f);
     // (values never read go first: a register cleared and then given a value is written once,
     // and copies of it are seen through)
-    loop {
-        let live = faint(&f);
-        if !remove_dead(&mut f, &live) {
-            break;
-        }
-    }
+    tidy(&mut f);
     // (a branch whose two ways now meet with nothing done on either is gone, and what it
     // compared with it: `if i < n { i = n; }` of a loop that only counted, `i` never read)
     let branches = f.order.iter().filter(|b| matches!(f.blocks[**b].term, Term::Br { .. })).count();
     f.clean();
     if f.order.iter().filter(|b| matches!(f.blocks[**b].term, Term::Br { .. })).count() < branches {
-        loop {
-            let live = faint(&f);
-            if !remove_dead(&mut f, &live) {
-                break;
-            }
-        }
+        tidy(&mut f);
     }
     narrowed_twice(&mut f);
     merge_copies(&mut f);

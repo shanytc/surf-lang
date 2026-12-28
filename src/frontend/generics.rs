@@ -184,7 +184,7 @@ fn item_end(tokens: &[Tok], start: usize, input: &[char], head: usize) -> (usize
         let line = input[..pos.min(input.len())].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1);
         pos - line
     };
-    let line = |pos: usize| input[..pos.min(input.len())].iter().filter(|&&c| c == '\n').count();
+    let new_line = |from: usize, to: usize| input[from.min(input.len())..to.min(input.len())].contains(&'\n');
     let mut round = 0i32;
     let mut i = start;
     while i < tokens.len() {
@@ -212,7 +212,7 @@ fn item_end(tokens: &[Tok], start: usize, input: &[char], head: usize) -> (usize
                 return (i, None);
             }
             // Python: the `:` that ends the line
-            Token::Colon if round == 0 && tokens.get(i + 1).is_some_and(|(_, next)| line(next.start) > line(tokens[i].1.start)) => {
+            Token::Colon if round == 0 && tokens.get(i + 1).is_some_and(|(_, next)| tokens[i].1.start < next.start && new_line(tokens[i].1.start, next.start)) => {
                 let indent = column(tokens[head].1.start);
                 let mut j = i + 1;
                 while j < tokens.len() && tokens[j].0 != Token::EOF && column(tokens[j].1.start) > indent {
@@ -1506,8 +1506,8 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, library: &dyn F
                     (_, Some(p)) if p > 0 => (p - 1, true),
                     _ => (0, false),
                 };
-                if let Some(name) = word(item.get(name_at)) {
-                    templates.insert(name.to_string(), Template { params: list, item: item.clone(), name_at, function, impls: Vec::new() });
+                if let Some(name) = word(item.get(name_at)).map(str::to_string) {
+                    templates.insert(name, Template { params: list, item, name_at, function, impls: Vec::new() });
                     i = end;
                     continue;
                 }
@@ -1522,10 +1522,10 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, library: &dyn F
                 let item: Vec<Tok> = braced(&tokens, close + 1, end, colon);
                 let paren = item.iter().position(|(t, _)| *t == Token::LParen);
                 if let Some(p) = paren.filter(|p| *p > 0)
-                    && let Some(name) = word(item.get(p - 1))
+                    && let Some(name) = word(item.get(p - 1)).map(str::to_string)
                     && !list.is_empty()
                 {
-                    templates.insert(name.to_string(), Template { params: list, item: item.clone(), name_at: p - 1, function: true, impls: Vec::new() });
+                    templates.insert(name, Template { params: list, item, name_at: p - 1, function: true, impls: Vec::new() });
                     i = end;
                     continue;
                 }
@@ -1959,13 +1959,17 @@ fn written(template: &Template, base: &str, name: &str, types: &[String], kept: 
         }
         out
     };
+    let types: Vec<Vec<Token>> = types.iter().map(|t| lexed(t)).collect();
     let write = |tokens: &[Tok], names: &[String], name_at: Option<usize>| -> Vec<Tok> {
         let mut out = Vec::with_capacity(tokens.len());
         for (k, (token, span)) in tokens.iter().enumerate() {
             match token {
                 _ if Some(k) == name_at => out.push((Token::Identifier(name.to_string()), *span)),
                 Token::Identifier(w) => match names.iter().position(|p| p == w) {
-                    Some(n) => out.extend(lexed(types.get(n).map_or("int", String::as_str)).into_iter().map(|t| (t, *span))),
+                    Some(n) => match types.get(n) {
+                        Some(ty) => out.extend(ty.iter().map(|t| (t.clone(), *span))),
+                        None => out.push((Token::Identifier("int".to_string()), *span)),
+                    },
                     // (its own name, alone: this copy)
                     None if w == base && !matches!(tokens.get(k + 1).map(|(t, _)| t), Some(Token::Less | Token::LBracket)) => out.push((Token::Identifier(name.to_string()), *span)),
                     None => out.push((token.clone(), *span)),
