@@ -1125,6 +1125,8 @@ impl<'t> Assembler<'t> {
             (Op::VexMovd, [rm @ (R(Reg { size: 4, .. }) | M(Mem { size: 4, .. })), R(s @ Reg { size: 16, .. })]) => self.vex(P66, 1, 0x7e, false, false, s.n, 0, rm, 0),
             (Op::VexMovq, [R(d @ Reg { size: 16, .. }), rm @ R(Reg { size: 8, .. })]) => self.vex(P66, 1, 0x6e, true, false, d.n, 0, rm, 0),
             (Op::VexMovq, [rm @ R(Reg { size: 8, .. }), R(s @ Reg { size: 16, .. })]) => self.vex(P66, 1, 0x7e, true, false, s.n, 0, rm, 0),
+            (Op::VexMovq, [R(d @ Reg { size: 16, .. }), rm @ M(Mem { size: 8, .. })]) => self.vex(F3, 1, 0x7e, false, false, d.n, 0, rm, 0),
+            (Op::VexMovq, [rm @ M(Mem { size: 8, .. }), R(s @ Reg { size: 16, .. })]) => self.vex(P66, 1, 0xd6, false, false, s.n, 0, rm, 0),
             _ => return unknown(),
         }
         Ok(())

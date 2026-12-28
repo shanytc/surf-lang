@@ -133,11 +133,19 @@ fn wanted(object: &Object) -> Vec<bool> {
     wanted
 }
 
+/// The code of `object`, one the built-in assembler made, the addresses in it, and its names: the section each is in, and where.
+pub fn code_of(object: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<(String, i16, u32)>) {
+    let object = read(object).expect("an object of ours");
+    let code = object.sections.iter().flatten().find(|s| s.part == Part::Code).expect("its code");
+    (code.bytes.to_vec(), code.addresses.to_vec(), object.symbols.iter().map(|(name, section, at, _)| (name.to_string(), *section, *at)).collect())
+}
+
 /// The program made of `objects`, which starts at its function `main`; or, with `exports`, the DLL of that name
 /// that has those functions for programs. `library` says which DLL a function that none of them has is from. With
 /// `small_c`, a program that uses no more of C's library than `small_c` has gets that, and not `msvcrt.dll` (its
 /// `printf` the whole one, or not).
-pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], library: &(dyn Fn(&str) -> String + Sync), exports: Option<(&str, &[String])>, small_c: Option<bool>) -> Done<Vec<u8>> {
+/// `ready` is the code of the runtime's functions made ahead that it calls (see `crate::ready`).
+pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::Linked>, library: &(dyn Fn(&str) -> String + Sync), exports: Option<(&str, &[String])>, small_c: Option<bool>) -> Done<Vec<u8>> {
     let mut read: Vec<Object> = crate::fast::abreast(crate::fast::threads(objects.len(), 2).min(objects.len()).max(1), |i| {
         let threads = crate::fast::threads(objects.len(), 2).min(objects.len()).max(1);
         objects.iter().enumerate().skip(i).step_by(threads).map(|(n, o)| (n, read(o.as_ref()))).collect::<Vec<_>>()
@@ -147,6 +155,10 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], library: &(dyn Fn(&str) -> Str
     .collect::<std::collections::BTreeMap<_, _>>()
     .into_values()
     .collect::<Done<_>>()?;
+    if let Some(ready) = ready {
+        let code = Section { part: Part::Code, at: 0, size: ready.code.len(), align: 64, bytes: &ready.code, addresses: &ready.addresses };
+        read.push(Object { sections: vec![Some(code)], symbols: ready.symbols.iter().map(|(name, section, at, outside)| (name.as_str(), *section, *at, *outside)).collect() });
+    }
 
     // (what the program needs of C's library, if that's all there)
     let own_c = if let Some(every_form) = small_c {
@@ -554,7 +566,7 @@ mod tests {
     fn joins_objects() {
         let first = object("extrn other:proc\nextrn puts:proc\n.data\nword1 dq main\n.code\npublic main\nmain proc\n    call other\n    call puts\n    ret\nmain endp\nend\n");
         let second = object(".code\npublic other\nother proc\n    ret\nother endp\nend\n");
-        let out = link(&[first, second], &|_| "msvcrt.dll".to_string(), None, None).unwrap();
+        let out = link(&[first, second], None, &|_| "msvcrt.dll".to_string(), None, None).unwrap();
         assert_eq!(out.len() % PIECE, 0);
         let to = |at: usize| PIECE + at + 5 + u32_at(&out, PIECE + at + 1).unwrap() as usize;
         assert_eq!((out[PIECE], out[to(0)]), (0xe8, 0xc3), "the other object's function");
@@ -568,15 +580,15 @@ mod tests {
     #[test]
     fn says_what_it_does_not_know() {
         let none = |_: &str| String::new();
-        assert!(link(&[vec![1, 2, 3]], &none, None, None).is_err());
+        assert!(link(&[vec![1, 2, 3]], None, &none, None, None).is_err());
         let main = object(".code\npublic main\nmain proc\n    ret\nmain endp\nend\n");
-        assert!(link(&[main.clone(), main.clone()], &none, None, None).unwrap_err().contains("twice"));
+        assert!(link(&[main.clone(), main.clone()], None, &none, None, None).unwrap_err().contains("twice"));
         let mut other = main.clone();
         let at = other.windows(5).position(|w| w == b".text").unwrap();
         other[at..at + 5].copy_from_slice(b".tls$");
-        assert!(link(&[other], &none, None, None).unwrap_err().contains(".tls$"));
+        assert!(link(&[other], None, &none, None, None).unwrap_err().contains(".tls$"));
         for cut in 0..main.len() {
-            let _ = link(&[main[..cut].to_vec()], &none, None, None);
+            let _ = link(&[main[..cut].to_vec()], None, &none, None, None);
         }
     }
 }

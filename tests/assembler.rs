@@ -136,6 +136,15 @@ fn every_instruction() {
     compare(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("assembler"), true);
 }
 
+/// Where there's a shorter way to write one than `ml64`'s: that (8 bytes read or written with AVX's `vmovq`, which `ml64`
+/// writes as for a general register).
+#[test]
+fn shorter_instructions() {
+    let made = surf_lang::assembler::assemble("option casemap:none\nsurf_text segment align(1) alias(\".text$mn\") 'CODE'\nf proc\n    vmovq qword ptr [rsp+64], xmm9\n    vmovq xmm13, qword ptr [r11]\n    vmovq xmm2, qword ptr [rbp+r11*8+16]\n    vmovq xmm0, qword ptr [rdx]\nf endp\nsurf_text ends\nend\n").unwrap();
+    let bytes = [0xc5, 0x79, 0xd6, 0x4c, 0x24, 0x40, 0xc4, 0x41, 0x7a, 0x7e, 0x2b, 0xc4, 0xa1, 0x7a, 0x7e, 0x54, 0xdd, 0x10, 0xc5, 0xfa, 0x7e, 0x02];
+    assert!(made.windows(bytes.len()).any(|w| w == bytes), "{made:02x?}");
+}
+
 #[test]
 fn listings_given() {
     if let Some(dir) = std::env::var_os("SURF_LISTINGS") {

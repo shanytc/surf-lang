@@ -1,6 +1,6 @@
 //! Surf's own libraries (`lists.sf`, `maps.sf`, ...) as a program that uses one reads it: only the functions it can come to,
 //! by the names in it, those in the functions they stand for, and so on. Where each function is, and which others the
-//! names in it may stand for, is worked out as the compiler is built (see `build.rs`).
+//! names in it may stand for, is worked out as the compiler is built (see `src/build.rs`).
 //!
 //! What a program can come to that no name in it says (`counts[w] += 1` is a map's `__added_at__`) is in `meant`. If
 //! something is asked for that wasn't read after all, that's remembered (see `Reading::asked`), and the program is read
@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn functions_are_where_they_are_said_to_be() {
         for (n, file) in FILES.iter().enumerate() {
-            let text: Vec<char> = std::fs::read_to_string(format!("src/frontend/{file}")).unwrap().chars().collect();
+            let text: Vec<char> = std::fs::read_to_string(format!("frontend/{file}")).unwrap().chars().collect();
             let mut last = 0;
             for f in FUNCTIONS.iter().filter(|f| usize::from(f.file) == n) {
                 let own: String = text[f.from as usize..f.to as usize].iter().collect();

@@ -3128,6 +3128,29 @@ fn each_call(nodes: &[IRNode], f: &mut dyn FnMut(&str)) {
     top_exprs(nodes, &mut |e| expr(e, f));
 }
 
+/// Calls `f` with the name of each function `nodes` call or take the address of.
+pub(super) fn calls_of(nodes: &[IRNode], f: &mut dyn FnMut(&str)) {
+    each_call(nodes, f);
+}
+
+/// How `nodes` use variable `name`: as `ready::READ`, `ready::CHANGED` and `ready::ADDRESSED` say.
+pub(super) fn uses(nodes: &[IRNode], name: &str) -> u8 {
+    use crate::ready::{ADDRESSED, CHANGED, READ};
+    let how = std::cell::Cell::new(0);
+    fn expr(e: &Expr, name: &str, how: &std::cell::Cell<u8>) {
+        match e {
+            Expr::Unary { op: Token::Ampersand, expr: inner } if matches!(&**inner, Expr::Variable(v) if v == name) => how.set(how.get() | ADDRESSED),
+            Expr::Variable(v) if v == name => how.set(how.get() | READ),
+            _ => children(e).into_iter().for_each(|c| expr(c, name, how)),
+        }
+    }
+    top_exprs(nodes, &mut |e| expr(e, name, &how));
+    if assigns(nodes, name) {
+        how.set(how.get() | CHANGED);
+    }
+    how.get()
+}
+
 /// Calls `f` with the name and arguments of each call in `nodes` that is a statement.
 fn each_statement_call(nodes: &[IRNode], f: &mut dyn FnMut(&str, &[Expr])) {
     for node in nodes {
@@ -3421,7 +3444,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             if name == "__sf_cell_new" {
                 return None;
             }
-            if name == "main" || !cg.lir.contains(name) || callers.iter().any(|c| *c == name) {
+            if name == "main" || !cg.lir.contains(name) || callers.iter().any(|c| *c == name) || crate::ready::stands_in(body) {
                 return None;
             }
             // (an exact product's error, `math.sf`'s, goes in place of every call: it's what the
@@ -3523,7 +3546,9 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             // (a loop in a loop on doubles, with roots, is written out round by round, see
             // `Lower::roots`: it uses every vector register, which a call would save first)
             let rooted = cg.opt != Opt::Os && size <= ROOTED && nested_roots(body, 0);
-            let once = callers.len() == 1 && cg.lir.contains(callers[0]) && ((cg.opt == Opt::Os && size <= cg.once_limit) || size <= ONCE || rooted) && !library && !wrapped;
+            // (nor does one made ahead: the others that call it aren't seen)
+            let ready = crate::ready::is_used() && runtime::written(name) && crate::ready::get(name).is_some();
+            let once = callers.len() == 1 && !ready && cg.lir.contains(callers[0]) && ((cg.opt == Opt::Os && size <= cg.once_limit) || size <= ONCE || rooted) && !library && !wrapped;
             // (for the shorter code, no bigger function in place of calls in loops)
             // (for the shorter code: where the function's code, once for each of its `k` calls,
             // takes no more than the function and its calls do)

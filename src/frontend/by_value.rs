@@ -105,7 +105,7 @@ fn cast(e: Expr, ty: Type) -> Expr {
 }
 
 /// The number at address `e` as an 8-byte value (marked as a 64-bit number's: see `lower`'s `wide_from`).
-fn number(e: Expr) -> Expr {
+pub fn number(e: Expr) -> Expr {
     let address = cast(cast(e, Type::Float), Type::Pointer(Box::new(Type::U8)));
     Expr::Unary {
         op: Token::Star,
@@ -141,6 +141,13 @@ fn changed(node: &mut IRNode, plan: &Plan) {
         );
         return;
     };
+    // (what stands for a function made ahead says what's so of it once this is done: see `ready`)
+    if crate::ready::stands_in(body) {
+        if plan.get(name.as_str()).is_some_and(|(_, gives)| *gives) {
+            params.pop();
+        }
+        return;
+    }
     let mut mine: HashMap<String, Expr> = HashMap::default();
     let mut start = Vec::new();
     let mut result = None;

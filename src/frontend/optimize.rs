@@ -108,6 +108,16 @@ pub fn floats(nodes: &mut [IRNode], kinds: i64) {
     });
 }
 
+/// The functions of `program` that ask which texts of floats it makes: they differ from program to program (see `floats`).
+pub fn told_of_floats(program: &[IRNode]) -> crate::fast::HashSet<String> {
+    let asks = |body: &[IRNode]| {
+        let found = std::cell::Cell::new(false);
+        visit(body, &mut |_| {}, &mut |e| found.set(found.get() || matches!(e, Expr::Call { name, .. } if name == "__sf_floats")));
+        found.get()
+    };
+    program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && asks(body) { Some(name.clone()) } else { None }).collect()
+}
+
 /// `nodes` (a lowered program) optimized; `types` are its types, which code generation goes on
 /// using.
 pub fn optimize(mut program: Vec<IRNode>, types: &Types) -> Vec<IRNode> {
@@ -127,7 +137,9 @@ pub fn optimize(mut program: Vec<IRNode>, types: &Types) -> Vec<IRNode> {
         let merged = on_threads(&mut program, types, |types, part| {
             let mut o = Optimizer { types, constants: &none, results: &results, inline: &inline, changed: false, places: HashSet::default() };
             for node in part {
-                if let IRNode::Function { body, .. } = node {
+                if let IRNode::Function { body, .. } = node
+                    && !crate::ready::stands_in(body)
+                {
                     o.merge_inits(body);
                 }
             }
@@ -137,7 +149,9 @@ pub fn optimize(mut program: Vec<IRNode>, types: &Types) -> Vec<IRNode> {
         let changed = on_threads(&mut program, types, |types, part| {
             let mut o = Optimizer { types, constants: &constants, results: &results, inline: &inline, changed: false, places: HashSet::default() };
             for node in part {
-                if let IRNode::Function { body, .. } = node {
+                if let IRNode::Function { body, .. } = node
+                    && !crate::ready::stands_in(body)
+                {
                     o.places = result_places(body);
                     *body = o.block(std::mem::take(body));
                     let used = used_names(body);
@@ -546,7 +560,7 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     // (a function of floats' texts still without its body: see `prints_floats`)
     let left_out: HashSet<&str> = program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && runtime::is_stub(body) { Some(name.as_str()) } else { None }).collect();
     let asked = runtime::ASKED.iter().copied().filter(|name| !(runtime::OF_FLOATS.contains(name) && left_out.contains(name)));
-    let from: Vec<&str> = std::iter::once("main").chain(asked).chain(again.iter().map(String::as_str)).collect();
+    let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).collect();
     let mut others: HashMap<String, Vec<String>> = HashMap::default();
     let Some(mut found) = reached(program, &from, &also) else { return (!program.iter().any(unwritten)).then_some(others) };
     if found.iter().any(|name| runtime::math(name)) {
@@ -608,6 +622,19 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     (!program.iter().any(unwritten)).then_some(others)
 }
 
+/// Those of `asked`, what the code generators call themselves, that a program has to have as functions of its own; and
+/// what those made ahead call that are (see `ready`).
+fn asked_for(asked: impl Iterator<Item = &'static str>) -> Vec<&'static str> {
+    let mut all = Vec::new();
+    for name in asked {
+        match crate::ready::get(name) {
+            Some(ready) if !super::runtime::PUT_IN.contains(&name) => all.extend(ready.calls()),
+            _ => all.push(name),
+        }
+    }
+    all
+}
+
 /// The functions of the runtime that `name`, one of C's in a program for `target`, may be (see `runtime::stand_in`, `abs`).
 fn stands_for(name: &str, target: crate::backend::Target, mention: &mut dyn FnMut(&str)) {
     use super::runtime;
@@ -626,6 +653,9 @@ pub fn wanted_of_runtime(program: &[IRNode], pointer: i64) -> HashSet<&'static s
     use super::runtime;
     use crate::backend::Target;
     let stubs = || program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && runtime::stub(name, body).is_some() { Some(name.as_str()) } else { None });
+    if crate::ready::making() {
+        return runtime::without_threads(pointer);
+    }
     if stubs().next().is_none() {
         return HashSet::default();
     }
@@ -639,13 +669,28 @@ pub fn wanted_of_runtime(program: &[IRNode], pointer: i64) -> HashSet<&'static s
     let again = crate::incremental::roots();
     let floats = !again.is_empty() || prints_floats(program);
     let asked = runtime::ASKED.iter().copied().filter(|name| floats || !runtime::OF_FLOATS.contains(name));
-    let from: Vec<&str> = std::iter::once("main").chain(asked).chain(again.iter().map(String::as_str)).collect();
+    let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).collect();
     let found = reached(program, &from, &also);
     let mut todo: Vec<&'static str> = stubs().filter(|name| found.as_ref().is_none_or(|found| found.contains(*name))).filter_map(runtime::name_of).collect();
     let threads = super::threads::starts_threads(program);
     let mut wanted: HashSet<&'static str> = todo.iter().copied().collect();
     let mut math = false;
     while let Some(name) = todo.pop() {
+        // (one made ahead: only what it calls that isn't)
+        if let Some(ready) = crate::ready::get(name).filter(|ready| !ready.placed) {
+            for called in ready.calls() {
+                let mut mention = |name: &str| {
+                    if let Some(name) = runtime::name_of(name)
+                        && wanted.insert(name)
+                    {
+                        todo.push(name);
+                    }
+                };
+                mention(called);
+                also(called, &mut mention);
+            }
+            continue;
+        }
         let fact = runtime::fact(name).expect("one of the runtime's");
         if fact.math && !math {
             // (all of the math's, where any is called: see `drop_unreached`)
@@ -686,6 +731,9 @@ fn prints_floats(program: &[IRNode]) -> bool {
             _ => false,
         }
     }
+    let copies_wide = |name: &str, args: &[Expr]| {
+        name == super::lower::COPY && matches!(args, [_, Expr::Cast { ty: super::Type::Pointer(to), .. }, Expr::Literal(Literal::Int(8))] if is_float(to))
+    };
     let own = |n: &&IRNode| !matches!(n, IRNode::Function { name, .. } if runtime::written(name));
     // (a big program's few milliseconds aren't these functions')
     if program.iter().filter(own).count() > 500 {
@@ -694,14 +742,19 @@ fn prints_floats(program: &[IRNode]) -> bool {
     let (values, floats) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
     let float = |ty: &super::Type| if is_float(ty) { floats.set(true) };
     let called = |name: &str| {
-        if super::types::c_double_function(name).is_some() || runtime::typed_builtin(name) || runtime::fact(name).is_some_and(|f| f.gives_float()) {
+        // (`max` and the like give one where they're given one, which is seen itself)
+        if super::types::c_double_function(name).is_some() || runtime::fact(name).is_some_and(|f| f.gives_float()) {
             floats.set(true);
         }
     };
     for node in program.iter().filter(own) {
-        if let IRNode::Function { params, return_type, .. } = node {
+        // (`a / b` of two whole numbers may be a float in the program's own code: Surf's libraries say so where it is)
+        let mut theirs = false;
+        let (cast, wide) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        if let IRNode::Function { name, params, return_type, .. } = node {
             params.iter().for_each(|(_, ty)| float(ty));
             float(return_type);
+            theirs = super::preprocess::library_code(name);
         }
         visit(
             std::slice::from_ref(node),
@@ -716,16 +769,26 @@ fn prints_floats(program: &[IRNode]) -> bool {
                     }
                 }
                 IRNode::VarDecl(locals) => locals.iter().for_each(|l| float(&l.ty)),
+                IRNode::Call { name, args } if copies_wide(name, args) => wide.set(wide.get() + 1),
                 IRNode::Call { name, .. } => called(name),
                 _ => {}
             },
             &mut |e| match e {
-                Expr::Literal(Literal::Float(_)) | Expr::Binary { op: Token::Slash, .. } => floats.set(true),
+                Expr::Literal(Literal::Float(_)) => floats.set(true),
+                Expr::Binary { op: Token::Slash, .. } if !theirs => floats.set(true),
+                // (a whole 64-bit number is read, and copied, through a pointer to a float too: see `by_value::number` and
+                // `lower`'s `wide_from`)
+                Expr::Cast { ty: super::Type::Pointer(to), .. } if is_float(to) => cast.set(cast.get() + 1),
+                Expr::Cast { ty: super::Type::Pointer(to), expr } if matches!(&**to, super::Type::Pointer(_)) && matches!(&**expr, Expr::Cast { ty: super::Type::Pointer(to), .. } if is_float(to)) => wide.set(wide.get() + 1),
                 Expr::Cast { ty, .. } => float(ty),
+                Expr::Call { name, args } if copies_wide(name, args) => wide.set(wide.get() + 1),
                 Expr::Call { name, .. } => called(name),
                 _ => {}
             },
         );
+        if wide.get() < cast.get() {
+            floats.set(true);
+        }
         if values.get() && floats.get() {
             return true;
         }

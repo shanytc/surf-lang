@@ -225,7 +225,7 @@ mod tests {
     /// has the name of one.
     #[test]
     fn whats_called_of_c_is_known() {
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/frontend");
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend");
         let mut found = std::collections::BTreeSet::new();
         for file in std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "sf")) {
             let text = std::fs::read_to_string(&file).unwrap();

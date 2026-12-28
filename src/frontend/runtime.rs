@@ -59,6 +59,9 @@ pub const ASKED: &[&str] = &[
     super::lower::INDEX, super::lower::NONNULL, super::list_loops::INDEX_OF, "__sf_list_in", super::byte_loops::WIDE_CMP, super::byte_loops::ALIKE,
 ];
 
+/// Those of `ASKED` that what's done to a program once it's lowered puts in it, for their code to go in place of the call.
+pub const PUT_IN: &[&str] = &[super::lower::COPY, super::lower::ZERO, super::list_loops::INDEX_OF, "__sf_list_in", super::byte_loops::WIDE_CMP, super::byte_loops::ALIKE];
+
 /// Those of `ASKED` that only a float printed comes to (see `optimize::prints_floats`).
 pub const OF_FLOATS: &[&str] = &[FLOAT_TEXT, FLOAT_SPEC, PRINTF];
 
@@ -539,6 +542,32 @@ pub fn fact(name: &str) -> Option<Fact> {
     facts().get(name).copied()
 }
 
+/// Whether the code generator knows `name` by name, and hands it 64-bit numbers by where they are always (see `by_value`).
+pub fn by_value(name: &str) -> bool {
+    matches!(name, "__sf_low_zeros" | "__sf_hash_wide") || name.starts_with("__sf_bits_")
+}
+
+/// Whether `name` has C print, which C's library has to know how to for the program (see `small_c`).
+pub fn printed_by_c(name: &str) -> bool {
+    matches!(name, "printf" | "snprintf" | "putchar" | "puts")
+}
+
+/// The runtime's functions that are made ahead (see `crate::ready`): all but the math, and what starts threads or has to do
+/// with them.
+pub fn without_threads(pointer: i64) -> crate::fast::HashSet<&'static str> {
+    let mut left: crate::fast::HashSet<&'static str> = facts().iter().filter(|(_, fact)| !fact.math).map(|(name, _)| *name).collect();
+    let threads = |name: &str| matches!(name, super::threads::START | "__sf_blocks_shared");
+    left.retain(|name| !threads(name));
+    loop {
+        let before = left.len();
+        let gone: Vec<&'static str> = left.iter().copied().filter(|name| facts()[name].calls(pointer).any(|f| threads(f) || facts().contains_key(f) && !facts()[f].math && !left.contains(f))).collect();
+        gone.iter().for_each(|name| { left.remove(name); });
+        if left.len() == before {
+            return left;
+        }
+    }
+}
+
 /// The runtime's own text of `name`, if it's one of its functions'.
 pub fn name_of(name: &str) -> Option<&'static str> {
     facts().get_key_value(name).map(|(name, _)| *name)
@@ -685,7 +714,7 @@ mod tests {
             }
             text += "\n";
         }
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/frontend/runtime.facts");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend/runtime.facts");
         if std::env::var_os("SURF_BLESS").is_some() {
             std::fs::write(&path, &text).unwrap();
         }

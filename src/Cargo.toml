@@ -1,0 +1,13 @@
+# The compiler as a library: all of it but its command line (`main.rs`, the program `surf` of the package above, which has the
+# functions of the runtime made by this one as it's built: see `ready.rs`).
+[package]
+name = "surf-compiler"
+version = "0.1.0"
+edition = "2024"
+build = "build.rs"
+
+[lib]
+name = "surf_lang"
+path = "lib.rs"
+
+[dependencies]

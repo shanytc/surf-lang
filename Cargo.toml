@@ -2,17 +2,32 @@
 name = "surf-lang"
 version = "0.1.0"
 edition = "2024"
+autolib = false
 
 [[bin]]
 name = "surf"
 path = "src/main.rs"
 
+[workspace]
+members = ["src"]
+default-members = [".", "src"]
+
 [dependencies]
+surf-compiler = { path = "src" }
+
+# (the compiler makes the runtime's functions its program has in it: see `build.rs`)
+[build-dependencies]
+surf-compiler = { path = "src" }
 
 # The compiler itself, as quick as it can be made: optimized as one piece.
 [profile.release]
 lto = "thin"
 codegen-units = 16
+
+# The compiler that makes the runtime's functions as the program is built: it's only run for a few seconds.
+[profile.release.build-override]
+opt-level = 0
+codegen-units = 256
 
 # The tests' build in CI (`cargo test --profile ci`): optimized as a release is, so the thousands of
 # programs the tests build are compiled several times faster, with debug assertions and overflow

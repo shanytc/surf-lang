@@ -178,6 +178,9 @@ installs.
 
 ## Using it from Rust
 
+The compiler is a library too, the package in the folder `src` (`surf-compiler = { path = "surf-lang/src" }` under
+`[dependencies]`):
+
 ```rust
 use surf_lang::backend::{Backend, Format, Target};
 use surf_lang::toolchain::{self, Linker};

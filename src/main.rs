@@ -404,6 +404,9 @@ impl From<String> for BuildError {
     }
 }
 
+/// The runtime's functions made as the compiler was built (see `build.rs`).
+static READY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ready.bin"));
+
 /// Build the program; returns the executable's path if one was made.
 fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     let source = std::fs::read_to_string(&o.input).map_err(|e| format!("cannot read {}: {e}", o.input.display()))?;
@@ -460,7 +463,23 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     if recorded {
         incremental::keep();
     }
-    let (ir, asm, libs) = compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), o.emit == Emit::Exe, o.verbose)?;
+    let compiled = || compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), o.emit == Emit::Exe, o.verbose);
+    if recorded && o.checks && !surf_lang::free_all() && std::env::var_os("SURF_RECORD").is_none() {
+        surf_lang::ready::start(READY, o.opt, o.cpu);
+    }
+    let mut made = compiled();
+    // (one big enough for a record has all the runtime's functions it calls in it, to be built again from; and whatever goes
+    // wrong with those made ahead, a program can be made without them)
+    let without = |made: &Result<(String, String, Vec<String>), BuildError>| match made {
+        Ok((_, asm, _)) => toolchain::is_big(toolchain::split_runtime(asm).0),
+        Err(e) => matches!(e, BuildError::Message(_)),
+    };
+    if surf_lang::ready::is_used() && without(&made) {
+        surf_lang::fast::done(if made.is_ok() { "a big one: made again, whole" } else { "not made: made again, whole" });
+        surf_lang::ready::stop();
+        made = compiled();
+    }
+    let (ir, asm, libs) = made?;
     if o.verbose {
         eprintln!("--------------- IR ---------------\n{ir}");
         eprintln!("--------------- {} ({target}) ---------------\n{asm}", backend.name().to_uppercase());
@@ -554,15 +573,19 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         }
     }
     // (a small one's: its objects needn't be files either)
-    if recorded
-        && parts.len() == 1
-        && let Some(objects) = toolchain::objects_of(&parts, runtime)
-    {
+    if recorded && parts.len() == 1 {
+        let objects = toolchain::objects_of(&parts, runtime);
         surf_lang::fast::done("assembled");
-        if toolchain::link_objects(&objects, &libs, &output).is_ok() {
+        if objects.is_some_and(|objects| toolchain::link_objects(&objects, &libs, &output).is_ok()) {
             surf_lang::fast::done("linked");
             eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
             return Ok(Some(output));
+        }
+        // (only what's linked here has the functions made ahead)
+        if surf_lang::ready::is_used() {
+            surf_lang::fast::done("not linked: made again, whole");
+            surf_lang::ready::stop();
+            return build(o);
         }
     }
     let made = toolchain::assemble_parts(backend, target, assembler, &parts, runtime, &asm_path, &obj_path)?;

@@ -383,6 +383,11 @@ pub fn assemble_text(backend: Backend, target: Target, tool: Option<&Path>, asm:
 /// How much of a program's assembly is worth an object of its own (see `code_parts`).
 const PART: usize = 1 << 18;
 
+/// Whether a program with this assembly of its own is made in parts (see `code_parts`).
+pub fn is_big(own: &str) -> bool {
+    own.len() / PART >= 2
+}
+
 /// A big program's own assembly in parts, each to be assembled into an object of its own, all at once: the
 /// data and the first functions, then the other functions in the order they're in. (How many there are
 /// depends on the program alone, so the executable is the same on every machine.) A small one's, or
@@ -391,7 +396,7 @@ pub fn code_parts(backend: Backend, target: Target, own: &str) -> Vec<String> {
     let whole = || vec![own.to_string()];
     let masm = backend == Backend::MASM32;
     let n = (own.len() / PART).min(64);
-    if n < 2 || !target.is_64_bit() || !(masm || backend == Backend::NASM) || target.os == Os::MacOs {
+    if !is_big(own) || !target.is_64_bit() || !(masm || backend == Backend::NASM) || target.os == Os::MacOs {
         return whole();
     }
     let sections = if masm { crate::backend::dialect::MASM_CODE } else { ["\nsection .text\n"; 2] };
@@ -512,12 +517,12 @@ pub fn assemble_parts(backend: Backend, target: Target, tool: Option<&Path>, tex
 /// compiler, in memory. None if there's something in them it doesn't know.
 pub fn objects_of(texts: &[String], runtime: Option<&str>) -> Option<Vec<Vec<u8>>> {
     let all: Vec<&str> = texts.iter().map(String::as_str).chain(runtime).collect();
-    crate::fast::abreast(all.len(), |i| crate::assembler::assemble(all[i]).ok()).into_iter().collect()
+    crate::fast::abreast(all.len(), |i| crate::assembler::assemble(all[i]).map_err(|what| crate::fast::done(&what)).ok()).into_iter().collect()
 }
 
 /// Link `objects` into the program `exe` with the linker built into the compiler.
 pub fn link_objects<O: AsRef<[u8]> + Sync>(objects: &[O], libs: &[String], exe: &Path) -> Result<(), String> {
-    link_here(objects, None, small_c(libs), exe)
+    link_here(objects, crate::ready::linked().as_ref(), None, small_c(libs), exe)
 }
 
 /// Whether a program with libraries `libs` can have the small C library, and then whether its `printf` has to be the
@@ -527,9 +532,9 @@ fn small_c(libs: &[String]) -> Option<bool> {
     can.then(|| libs.iter().any(|lib| lib == crate::small_c::EVERY_FORM))
 }
 
-fn link_here<O: AsRef<[u8]> + Sync>(objects: &[O], exports: Option<&[String]>, small_c: Option<bool>, exe: &Path) -> Result<(), String> {
+fn link_here<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::Linked>, exports: Option<&[String]>, small_c: Option<bool>, exe: &Path) -> Result<(), String> {
     let name = file_name(exe).to_string();
-    let program = crate::linker::link(objects, &|f| library_for(f).trim_end_matches(".lib").to_string() + ".dll", exports.map(|e| (name.as_str(), e)), small_c).map_err(|what| format!("the built-in linker doesn't know {what}"))?;
+    let program = crate::linker::link(objects, ready, &|f| library_for(f).trim_end_matches(".lib").to_string() + ".dll", exports.map(|e| (name.as_str(), e)), small_c).map_err(|what| format!("the built-in linker doesn't know {what}"))?;
     std::fs::write(exe, program).map_err(|e| format!("cannot write {}: {e}", exe.display()))
 }
 
@@ -568,7 +573,7 @@ fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
         let read = crate::fast::abreast(threads, |thread| objs.iter().enumerate().skip(thread).step_by(threads).map(|(i, o)| (i, std::fs::read(o).map_err(|e| format!("cannot read {}: {e}", o.display())))).collect::<Vec<_>>());
         let read: std::collections::BTreeMap<usize, Result<Vec<u8>, String>> = read.into_iter().flatten().collect();
         let objects = read.into_values().collect::<Result<Vec<_>, String>>()?;
-        return link_here(&objects, exports, if matches!(product, Product::Program) { small_c(libs) } else { None }, &exe);
+        return link_here(&objects, None, exports, if matches!(product, Product::Program) { small_c(libs) } else { None }, &exe);
     }
     let mut names: Vec<std::ffi::OsString> = objs.iter().map(|o| std::ffi::OsString::from(file_name(o))).collect();
     let mut cmd = Command::new(&tools.linker);

@@ -186,12 +186,32 @@ fn runtime_back(mut nodes: Vec<IRNode>, mut aside: HashMap<String, Vec<IRNode>>)
     nodes
 }
 
+/// How many functions of its own a program has that's too big for the runtime's functions made ahead (see `ready`).
+const BIG: usize = 200;
+
 /// The runtime's functions that lowered program `out` comes to call, where they're without their bodies (see
 /// `runtime::heads`), read and lowered on their own: their types are all written, so what the program does changes
 /// nothing in them. Gives what's said of what they print (see `small_c::Printed`).
 fn write_runtime(out: &mut [IRNode], defs: &Defs, pointer: i64, small: bool, copies: bool) -> Vec<String> {
     use super::runtime;
-    let wanted = super::optimize::wanted_of_runtime(out, pointer);
+    // (another thread may have what's the first one's to free: every function of it is made for the program. And a big
+    // program is built again from what's left of it, which has all its functions)
+    if crate::ready::is_used() && (super::threads::starts_threads(out) || out.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if !runtime::written(name))).count() > BIG) {
+        crate::ready::stop();
+    }
+    let mut wanted = super::optimize::wanted_of_runtime(out, pointer);
+    if crate::ready::is_used() {
+        for node in out.iter_mut() {
+            if let IRNode::Function { name, params, body, .. } = node
+                && runtime::is_stub(body)
+                && wanted.contains(name.as_str())
+                && let Some(ready) = crate::ready::get(name).filter(|ready| !ready.placed)
+            {
+                wanted.remove(name.as_str());
+                *body = ready.stand_in(params);
+            }
+        }
+    }
     if wanted.is_empty() {
         return Vec::new();
     }

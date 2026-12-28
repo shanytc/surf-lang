@@ -255,7 +255,16 @@ impl IRTranslator {
         opt: Opt,
         cpu: Cpu) -> Option<(String, Vec<String>)> {
         let mut nodes = nodes;
-        let others = crate::frontend::optimize::drop_unreached(&mut nodes, target)?;
+        // (the runtime's functions made ahead: all of them, see `ready`)
+        let making = crate::ready::making();
+        let mut varying: crate::fast::HashSet<String> = Default::default();
+        let others = if making {
+            nodes.retain(|n| !matches!(n, IRNode::Function { body, .. } if crate::frontend::runtime::is_stub(body)));
+            varying = crate::frontend::optimize::told_of_floats(&nodes);
+            Default::default()
+        } else {
+            crate::frontend::optimize::drop_unreached(&mut nodes, target)?
+        };
         crate::fast::done("what's used found");
         // (the libraries' choices between speed and size made: see `optimize::speed`)
         let shared = crate::frontend::runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| functions.contains_key(&format!("{start}exp")));
@@ -290,7 +299,7 @@ impl IRTranslator {
         }
         // (64-bit numbers handed over in registers: see `by_value`; a library's functions are others' to call)
         let by_value = if opt >= Opt::O1 && target.is_64_bit() && shared.is_none() && functions.contains_key("main") {
-            crate::frontend::by_value::plan(&chosen, functions, &mut types, |name| matches!(name, "__sf_low_zeros" | "__sf_hash_wide") || name.starts_with("__sf_bits_"))
+            crate::frontend::by_value::plan(&chosen, functions, &mut types, crate::frontend::runtime::by_value)
         } else {
             Default::default()
         };
@@ -307,6 +316,11 @@ impl IRTranslator {
             chosen = crate::frontend::optimize::optimize(chosen, &types);
         }
         crate::frontend::by_value::apply(&mut chosen, &by_value);
+        if crate::ready::is_used() {
+            for name in chosen.iter().filter(|n| crate::ready::is_ready(n)).filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name) } else { None }) {
+                assert_eq!(crate::ready::get(name).map(|f| f.by_value), Some(by_value.contains_key(name)), "{name}: how it's handed 64-bit numbers");
+            }
+        }
         let nodes = &chosen[..];
         crate::incremental::left(nodes);
         crate::fast::done("optimized");
@@ -318,6 +332,10 @@ impl IRTranslator {
             "the {} backend can't produce {format:?} for {target}", backend.name()
         );
         let mut dialect = Dialect::new(backend.syntax(), target, format);
+        if making {
+            x64::make_ready(nodes, functions, dialect, opt, cpu, &types, varying, &by_value.keys().cloned().collect());
+            return Some(Default::default());
+        }
         dialect.unicode = crate::incremental::settle_flag("unicode", crate::backend::common::prints_unicode(nodes));
         dialect.library = !functions.contains_key("main");
         dialect.shared = if dialect.library { shared } else { None };

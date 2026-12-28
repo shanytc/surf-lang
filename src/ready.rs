@@ -1,0 +1,498 @@
+//! The runtime's functions made ahead. Most of a small program's code is the runtime's, and nearly every function of it
+//! comes out the same in every program: so it's made once, as the compiler itself is built (`make`), for each level and kind
+//! of processor, and is in the compiler as machine code, as C's library is beside a C compiler. A program that comes to call
+//! such a function gets that code from the linker (`Linked`), and the function isn't read, lowered, optimized or made.
+//!
+//! What the program's own code takes for granted of a function (which of its parameters it uses and keeps, the variables it
+//! reads and changes) is found by looking at its body, in many places. The body that stands for one made ahead
+//! (`Function::stand_in`) says just that, and those places need know nothing of this. A small one that goes in place of its calls is
+//! read as before (`Function::placed`); its code made ahead is for the calls that stay.
+//!
+//! Not here are the functions that differ from program to program: those that make floats' texts (`optimize::floats`), Surf's
+//! math, and all that has to do with threads: a program that starts any is made without this.
+
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::Mutex;
+
+use crate::backend::{Cpu, Opt};
+use crate::fast::{HashMap, HashSet};
+use crate::frontend::{Expr, IRNode, Literal, Token, Type};
+use crate::shared::VAR_NAME_EXTENSION;
+
+/// What's kept of one setting's functions: how many, where each is (their names in order), and they themselves.
+struct Table {
+    bytes: &'static [u8],
+    count: usize,
+}
+
+static USED: AtomicPtr<Table> = AtomicPtr::new(std::ptr::null_mut());
+static STOPPED: AtomicBool = AtomicBool::new(false);
+static MAKING: AtomicBool = AtomicBool::new(false);
+static MADE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+static LINKED: Mutex<Option<Linked>> = Mutex::new(None);
+
+/// How a function uses a variable of the runtime's.
+pub const READ: u8 = 1;
+pub const CHANGED: u8 = 2;
+pub const ADDRESSED: u8 = 4;
+/// only as a whole 64-bit number (see `lir::whole_globals`)
+pub const WHOLE: u8 = 8;
+
+/// What a function never uses among its parameters' ways of being kept (see `lir::unkept_params`).
+pub const UNUSED: u8 = 3;
+
+/// What a name in a function's code stands for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// a function of the runtime's
+    Function,
+    /// a variable of it
+    Variable,
+    /// a function of C's or the system's
+    Outside,
+    /// a text or numbers in the data, by what they are
+    Literal,
+    /// a table's bytes
+    Table,
+    /// a place in the function's own code
+    Inside,
+}
+
+const KINDS: [Kind; 6] = [Kind::Function, Kind::Variable, Kind::Outside, Kind::Literal, Kind::Table, Kind::Inside];
+
+/// One function made ahead.
+#[derive(Clone, Copy)]
+pub struct Function {
+    pub name: &'static str,
+    /// whether its code may go in place of a call in a program: that has its body too
+    pub placed: bool,
+    /// whether it's handed 64-bit numbers by value (see `by_value`)
+    pub by_value: bool,
+    params: &'static [u8],
+    /// the runtime's variables it uses, and those it calls that are made ahead too
+    variables: In,
+    /// the functions they call that aren't
+    calls: In,
+    symbols: In,
+    /// where its code wants to be: this many bytes past a multiple of `align`
+    align: usize,
+    past: usize,
+    code: &'static [u8],
+    /// the addresses in it, as an object has them
+    addresses: &'static [u8],
+}
+
+/// What's to be read of some bytes.
+#[derive(Clone, Copy)]
+struct In(&'static [u8]);
+
+impl In {
+    fn number(&mut self) -> usize {
+        let (n, rest) = self.0.split_first_chunk::<4>().expect("a number of a function made ahead");
+        self.0 = rest;
+        u32::from_le_bytes(*n) as usize
+    }
+    fn bytes(&mut self) -> &'static [u8] {
+        let n = self.number();
+        let (bytes, rest) = self.0.split_at(n);
+        self.0 = rest;
+        bytes
+    }
+    fn text(&mut self) -> &'static str {
+        std::str::from_utf8(self.bytes()).expect("a name of a function made ahead")
+    }
+}
+
+#[derive(Default)]
+struct Out(Vec<u8>);
+
+impl Out {
+    fn number(&mut self, n: usize) {
+        self.0.extend(u32::try_from(n).expect("a small number").to_le_bytes());
+    }
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.number(bytes.len());
+        self.0.extend(bytes);
+    }
+}
+
+impl Function {
+    fn read(bytes: &'static [u8]) -> Function {
+        let mut from = In(bytes);
+        let name = from.text();
+        let flags = from.number();
+        let mut part = || from.bytes();
+        let (params, variables, calls, symbols, code, addresses) = (part(), part(), part(), part(), part(), part());
+        Function { name, placed: flags & 1 != 0, by_value: flags & 2 != 0, align: 1 << (flags >> 2 & 7), past: flags >> 5, params, variables: In(variables), calls: In(calls), symbols: In(symbols), code, addresses }
+    }
+
+    /// The functions it comes to call that aren't made ahead.
+    pub fn calls(&self) -> impl Iterator<Item = &'static str> {
+        let mut from = self.calls;
+        std::iter::from_fn(move || (!from.0.is_empty()).then(|| from.text()))
+    }
+
+    /// The names in its code: what each stands for, what it's called, and where it is if that's in the code.
+    pub fn symbols(&self) -> impl Iterator<Item = (Kind, &'static [u8], u32)> {
+        let mut from = self.symbols;
+        std::iter::from_fn(move || {
+            (!from.0.is_empty()).then(|| {
+                let kind = KINDS[from.number()];
+                let at = from.number() as u32;
+                (kind, from.bytes(), at)
+            })
+        })
+    }
+
+    /// The body that stands for its own: it's never run, and says what one who looks at it would find in the function's.
+    pub fn stand_in(&self, params: &[(String, Type)]) -> Vec<IRNode> {
+        let mut variables = self.variables;
+        let variables = std::iter::from_fn(|| (!variables.0.is_empty()).then(|| (variables.text(), variables.number() as u8)));
+        stand_in(self.name, params, self.params, variables, self.calls())
+    }
+}
+
+/// See `Function::stand_in`.
+fn stand_in<'n>(name: &str, params: &[(String, Type)], how: &[u8], variables: impl Iterator<Item = (&'n str, u8)>, calls: impl Iterator<Item = &'n str>) -> Vec<IRNode> {
+    let mut body = vec![IRNode::Break(MARK)];
+    let read = |v: String| Expr::Variable(v);
+    let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: read(v.to_string()).into() };
+    for ((p, _), how) in params.iter().zip(how) {
+        let p = read(format!("{name}_{p}{VAR_NAME_EXTENSION}"));
+        body.push(match how {
+            0 => IRNode::Eval(Expr::Unary { op: Token::Star, expr: p.into() }),
+            1 => IRNode::Return(Some(p)),
+            2 => IRNode::Eval(p),
+            _ => continue,
+        });
+    }
+    for (v, how) in variables {
+        if how & READ != 0 {
+            body.push(IRNode::Eval(read(v.to_string())));
+        }
+        if how & CHANGED != 0 {
+            body.push(IRNode::Assign { name: v.to_string(), value: Expr::Literal(Literal::Int(0)) });
+        }
+        if how & ADDRESSED != 0 {
+            body.push(IRNode::Eval(address(v)));
+        }
+        if how & WHOLE != 0 {
+            body.push(IRNode::Eval(crate::frontend::by_value::number(address(v))));
+        }
+    }
+    body.extend(calls.map(|f| IRNode::Call { name: f.to_string(), args: Vec::new() }));
+    body
+}
+
+/// What a body that stands for another starts with: no loop is that deep.
+const MARK: usize = usize::MAX;
+
+/// Whether `body` stands for that of a function made ahead (see `Function::stand_in`).
+pub fn stands_in(body: &[IRNode]) -> bool {
+    matches!(body.first(), Some(IRNode::Break(MARK)))
+}
+
+/// Whether node `n` is a function made ahead, without its own body.
+pub fn is_ready(n: &IRNode) -> bool {
+    matches!(n, IRNode::Function { body, .. } if stands_in(body))
+}
+
+/// The functions made ahead for a program at `opt` for `cpu`, of all of them, `bytes`.
+fn setting(bytes: &'static [u8], opt: Opt, cpu: Cpu) -> Option<&'static [u8]> {
+    let mut from = In(bytes);
+    let settings = from.number();
+    let which = (0..settings).map(|_| (from.number(), from.number())).fold(None, |found, (setting, which)| if setting == number(opt, cpu) { Some(which) } else { found })?;
+    (0..=which).map(|_| from.bytes()).last()
+}
+
+fn number(opt: Opt, cpu: Cpu) -> usize {
+    opt as usize * 8 + cpu as usize
+}
+
+/// The one program this process makes, at `opt` for `cpu`, is to have the functions made ahead that it calls, of `all`.
+pub fn start(all: &'static [u8], opt: Opt, cpu: Cpu) {
+    if let Some(bytes) = setting(all, opt, cpu).filter(|_| !STOPPED.load(Ordering::Relaxed)) {
+        let count = In(bytes).number();
+        USED.store(Box::leak(Box::new(Table { bytes: &bytes[4..], count })), Ordering::Release);
+    }
+}
+
+/// The program is to be made whole after all, whatever's said later.
+pub fn stop() {
+    STOPPED.store(true, Ordering::Relaxed);
+    USED.store(std::ptr::null_mut(), Ordering::Release);
+    LINKED.lock().unwrap().take();
+}
+
+pub fn is_used() -> bool {
+    !USED.load(Ordering::Acquire).is_null()
+}
+
+/// Function `name`, if it's to be had made ahead.
+pub fn get(name: &str) -> Option<Function> {
+    // SAFETY: it's never freed.
+    let table = unsafe { USED.load(Ordering::Acquire).as_ref() }?;
+    find(table, name)
+}
+
+fn find(table: &Table, name: &str) -> Option<Function> {
+    let (mut from, mut to) = (0, table.count);
+    while from < to {
+        let middle = (from + to) / 2;
+        let at = In(&table.bytes[4 * middle..]).number();
+        let bytes = &table.bytes[at..];
+        match In(bytes).text().cmp(name) {
+            std::cmp::Ordering::Equal => return Some(Function::read(bytes)),
+            std::cmp::Ordering::Less => from = middle + 1,
+            std::cmp::Ordering::Greater => to = middle,
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------- those a program has
+
+/// The code of the functions made ahead that a program calls, for the linker: as an object's.
+#[derive(Default, Clone)]
+pub struct Linked {
+    pub code: Vec<u8>,
+    pub addresses: Vec<u8>,
+    /// each name, whether it's in this code (1) or another object's (0), where, and whether others see it
+    pub symbols: Vec<(String, i16, u32, bool)>,
+}
+
+impl Linked {
+    /// `functions`, with the names `named` gives their literals and tables.
+    pub fn new(functions: &[Function], mut named: impl FnMut(Kind, &str) -> String) -> Linked {
+        let mut linked = Linked::default();
+        let mut numbers: HashMap<String, u32> = HashMap::default();
+        // (one whose loops want to start at a multiple of 64 goes where it takes the fewest bytes to get there, those that
+        // fit anywhere between)
+        let mut left: Vec<&Function> = functions.iter().collect();
+        while !left.is_empty() {
+            let at = linked.code.len();
+            let room = |f: &Function| (f.past + f.align - at % f.align) % f.align;
+            let best = (0..left.len()).min_by_key(|i| (room(left[*i]), left[*i].align == 1, *i)).expect("one at least");
+            let next = left.remove(best);
+            linked.code.resize(at + room(next), 0xcc);
+            linked.put(next, &mut numbers, &mut named);
+        }
+        linked
+    }
+
+    fn put(&mut self, f: &Function, numbers: &mut HashMap<String, u32>, named: &mut impl FnMut(Kind, &str) -> String) {
+        let start = self.code.len() as u32;
+        let own: Vec<u32> = f
+            .symbols()
+            .map(|(kind, name, at)| {
+                let text = std::str::from_utf8(name).expect("a name");
+                let name = match kind {
+                    Kind::Literal | Kind::Table => named(kind, text),
+                    Kind::Inside => {
+                        self.symbols.push((String::new(), 1, start + at, false));
+                        return self.symbols.len() as u32 - 1;
+                    }
+                    _ => text.to_string(),
+                };
+                *numbers.entry(name).or_insert_with_key(|name| {
+                    self.symbols.push((name.clone(), 0, 0, true));
+                    self.symbols.len() as u32 - 1
+                })
+            })
+            .collect();
+        for address in f.addresses.chunks_exact(10) {
+            let field = |at: usize| u32::from_le_bytes([address[at], address[at + 1], address[at + 2], address[at + 3]]);
+            self.addresses.extend((start + field(0)).to_le_bytes());
+            self.addresses.extend(own[field(4) as usize].to_le_bytes());
+            self.addresses.extend(&address[8..]);
+        }
+        self.code.extend(f.code);
+        // (the function itself)
+        let symbol = format!("{SYMBOL}{}", f.name);
+        match numbers.get(&symbol) {
+            Some(n) => (self.symbols[*n as usize].1, self.symbols[*n as usize].2) = (1, start),
+            None => {
+                numbers.insert(symbol.clone(), self.symbols.len() as u32);
+                self.symbols.push((symbol, 1, start, true));
+            }
+        }
+    }
+}
+
+/// What the assembly's name of a function starts with (see `Dialect::function_symbol`).
+const SYMBOL: &str = "sf_";
+
+/// The program made last calls these.
+pub fn link(linked: Linked) {
+    *LINKED.lock().unwrap() = Some(linked);
+}
+
+/// Those of the program made last, if it calls any.
+pub fn linked() -> Option<Linked> {
+    LINKED.lock().unwrap().clone()
+}
+
+// ---------------------------------------------------------------- made
+
+/// Whether the runtime's functions are being made ahead: all of them are made, whatever the program calls.
+pub fn making() -> bool {
+    MAKING.load(Ordering::Relaxed)
+}
+
+/// The levels and processors they're made ahead for. (`-Os` chooses what goes in place of what by the whole program, for the
+/// fewest bytes; `-O0` makes everything as it's written; the assembler built in knows no AVX-512.)
+pub const SETTINGS: [(Opt, Cpu); 6] = [
+    (Opt::O1, Cpu::Sse2),
+    (Opt::O2, Cpu::Sse2),
+    (Opt::O3, Cpu::Sse2),
+    (Opt::O1, Cpu::Avx2),
+    (Opt::O2, Cpu::Avx2),
+    (Opt::O3, Cpu::Avx2),
+];
+
+/// The runtime's functions made for each of `settings`: what `start` takes. (Nothing else may be compiled meanwhile.) Which
+/// each setting has comes first, then they themselves: those that are the same for several are there once.
+pub fn make(settings: &[(Opt, Cpu)]) -> Vec<u8> {
+    use crate::backend::{Backend, Format, Target};
+    let mut out = Out::default();
+    let mut different: Vec<Vec<u8>> = Vec::new();
+    out.number(settings.len());
+    for (opt, cpu) in settings {
+        MAKING.store(true, Ordering::Relaxed);
+        let made = std::panic::catch_unwind(|| crate::try_compile_with("fn main() {}", Backend::MASM32, Target::WINDOWS_X64, Format::Object, *opt, *cpu));
+        MAKING.store(false, Ordering::Relaxed);
+        if let Err(e) = made {
+            std::panic::resume_unwind(e);
+        }
+        let made = std::mem::take(&mut *MADE.lock().unwrap());
+        out.number(number(*opt, *cpu));
+        out.number(different.iter().position(|d| *d == made).unwrap_or(different.len()));
+        if !different.contains(&made) {
+            different.push(made);
+        }
+    }
+    different.iter().for_each(|made| out.bytes(made));
+    out.0
+}
+
+/// What `x64` found of a function, and its code.
+pub struct New<'n> {
+    pub name: &'n str,
+    pub params: &'n [(String, Type)],
+    pub placed: bool,
+    pub by_value: bool,
+    /// see `lir::unkept_params`, and `UNUSED`
+    pub how: Vec<u8>,
+    /// the runtime's variables it uses itself, and how
+    pub variables: Vec<(String, u8)>,
+    /// the functions it calls, C's too
+    pub calls: HashSet<String>,
+    /// its assembly
+    pub code: String,
+    pub symbols: Vec<(String, Kind, String)>,
+}
+
+/// Keep `functions`; gives the bodies that stand for them, to be compared with their own (see `x64::make_ready`).
+pub fn keep(functions: &[New], header: &str, footer: &str) -> HashMap<String, Vec<IRNode>> {
+    let ready: HashMap<&str, &New> = functions.iter().map(|f| (f.name, f)).collect();
+    let mut names: Vec<&str> = ready.keys().copied().collect();
+    names.sort_unstable();
+    let mut bodies = HashMap::default();
+    let mut all: Vec<Vec<u8>> = Vec::new();
+    for name in &names {
+        let f = ready[name];
+        // (its own, and those of the ones it calls that are made ahead)
+        let (mut variables, mut calls) = (std::collections::BTreeMap::<&str, u8>::new(), std::collections::BTreeSet::<&str>::new());
+        let (mut seen, mut todo) = (HashSet::from_iter([*name]), vec![*name]);
+        while let Some(name) = todo.pop() {
+            for (v, how) in &ready[name].variables {
+                *variables.entry(v).or_default() |= how;
+            }
+            for called in &ready[name].calls {
+                if !ready.contains_key(called.as_str()) {
+                    calls.insert(called);
+                } else if seen.insert(called) {
+                    todo.push(called);
+                }
+            }
+        }
+        bodies.insert(name.to_string(), stand_in(name, f.params, &f.how, variables.iter().map(|(v, how)| (*v, *how)), calls.iter().copied()));
+        let (align, past, object) = assembled(f, header, footer);
+        let mut out = Out::default();
+        out.bytes(name.as_bytes());
+        out.number(usize::from(f.placed) | usize::from(f.by_value) << 1 | (align.trailing_zeros() as usize) << 2 | past << 5);
+        out.bytes(&f.how);
+        let mut part = Out::default();
+        for (v, how) in &variables {
+            part.bytes(v.as_bytes());
+            part.number(*how as usize);
+        }
+        out.bytes(&part.0);
+        let mut part = Out::default();
+        calls.iter().for_each(|c| part.bytes(c.as_bytes()));
+        out.bytes(&part.0);
+        out.bytes(&object.symbols.0);
+        out.bytes(&object.code);
+        out.bytes(&object.addresses.0);
+        all.push(out.0);
+    }
+    let mut out = Out::default();
+    out.number(all.len());
+    let mut at = 4 * all.len();
+    for f in &all {
+        out.number(at);
+        at += f.len();
+    }
+    all.iter().for_each(|f| out.0.extend(f));
+    *MADE.lock().unwrap() = out.0;
+    bodies
+}
+
+struct Assembled {
+    code: Vec<u8>,
+    addresses: Out,
+    symbols: Out,
+}
+
+/// The machine code of `f`, and where it's to be: how many bytes past a multiple of how much, so that the loops in it start
+/// where they want to with the least between.
+fn assembled(f: &New, header: &str, footer: &str) -> (usize, usize, Assembled) {
+    let align = f.code.lines().filter_map(|l| l.trim().strip_prefix("align ")?.parse::<usize>().ok()).max().unwrap_or(1);
+    let object = |past: usize| {
+        let mut text = header.to_string();
+        for (name, kind, _) in &f.symbols {
+            text.push_str(&format!("extrn {name}:{}\n", if matches!(kind, Kind::Function | Kind::Outside) && !name.starts_with("__imp_") { "proc" } else { "byte" }));
+        }
+        text.push_str(crate::backend::dialect::MASM_CODE[0]);
+        if past > 0 {
+            text.push_str(&format!("db {}\n", vec!["204"; past].join(",")));
+        }
+        text.push_str(&f.code);
+        text.push_str(footer);
+        crate::assembler::assemble(&text).unwrap_or_else(|e| panic!("{}: {e}", f.name))
+    };
+    let (_, past, bytes) = (0..align).map(|past| (object(past), past)).map(|(bytes, past)| (crate::linker::code_of(&bytes).0.len() - past, past, bytes)).min_by_key(|(size, past, _)| (*size, *past)).expect("one at least");
+    let (code, addresses, names) = crate::linker::code_of(&bytes);
+    let mut made = Assembled { code: code[past..].to_vec(), addresses: Out::default(), symbols: Out::default() };
+    let mut numbers: HashMap<u32, usize> = HashMap::default();
+    for address in addresses.chunks_exact(10) {
+        let field = |at: usize| u32::from_le_bytes([address[at], address[at + 1], address[at + 2], address[at + 3]]);
+        let next = numbers.len();
+        let number = *numbers.entry(field(4)).or_insert(next);
+        if number == next {
+            let (name, section, value) = &names[field(4) as usize];
+            let (kind, text) = match f.symbols.iter().find(|(symbol, ..)| symbol == name) {
+                Some((_, kind, text)) => (*kind, text.as_str()),
+                None if *section == 1 => (Kind::Inside, ""),
+                None => panic!("{}: {name}", f.name),
+            };
+            made.symbols.number(KINDS.iter().position(|k| *k == kind).expect("a kind"));
+            made.symbols.number(if kind == Kind::Inside { *value as usize - past } else { 0 });
+            made.symbols.bytes(text.as_bytes());
+        }
+        made.addresses.number(field(0) as usize - past);
+        made.addresses.number(number);
+        made.addresses.0.extend(&address[8..]);
+    }
+    (align, past, made)
+}
