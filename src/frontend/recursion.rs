@@ -93,7 +93,8 @@ pub fn loops(program: &mut [IRNode], types: &mut Types, wide: bool, (deep, room)
 }
 
 /// How deep calls are put in place, and how much of the program (statements and what's in them) a function may
-/// become for it: made for speed, and else (`-O1`, `-Os`).
+/// become for it: made for speed, and else (`-O1`). (For the shorter code too, `-Os`: some 300 bytes make `fib` faster
+/// by an eighth and Ackermann's function by a fifth.)
 pub const FOR_SPEED: (usize, usize) = (7, 400);
 pub const FOR_SIZE: (usize, usize) = (3, 120);
 

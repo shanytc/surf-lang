@@ -36,6 +36,7 @@ mod held;
 mod lanes;
 mod own;
 mod rooms;
+mod tested;
 mod walks;
 mod threes;
 mod turns;
@@ -252,7 +253,7 @@ fn kernels_registers(cg: &mut CodeGen, f: &Func, reg: &[u8], slot_at: &[i64]) ->
         let Ins::Vector(k) = ins else { continue };
         let (start, labels) = (cg.out.len(), cg.labels);
         let (unclean, natural, bytes) = (vec![true; f.wide.len()], vec![false; f.wide.len()], vec![false; f.wide.len()]);
-        Emit { cg, f, reg, unclean, natural, slot_at: slot_at.to_vec(), frame: 0, saved: Vec::new(), saved_xmm: Vec::new(), compared: None, windows: true, tail: false, in_tail: false, xmm0_zero: false, bytes }.kernel(k);
+        Emit { cg, f, reg, unclean, natural, slot_at: slot_at.to_vec(), frame: 0, saved: Vec::new(), saved_xmm: Vec::new(), compared: None, windows: true, tail: false, in_tail: false, xmm0_zero: false, often: false, bytes }.kernel(k);
         cg.labels = labels;
         // (`xmm7`, `ymm7` and `zmm7` are one)
         for (at, _) in cg.out[start..].match_indices("mm") {
@@ -3676,6 +3677,17 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             if all <= most && all * places(name) <= budget && pairs.len() < 8 {
                 in_loops.insert(name);
                 with_them.extend(pairs.into_iter().map(|(name, called, node)| ((name.to_string(), called.to_string()), (node, false))));
+            }
+        }
+        // (and so do `new` and `delete`: a block given back before is taken with four instructions, and put back with
+        // three, some 20 bytes more than the calls; what's done when there's none stays a call)
+        let node_of = |name: &str| nodes.iter().find_map(|n| if let IRNode::Function { name: of, .. } = n { (of == name && cg.lir.contains(name)).then_some((of.as_str(), n)) } else { None });
+        for (name, called) in [("__sf_new_small", "__sf_block"), ("__sf_delete_small", "__sf_block_free")] {
+            if (1..=most_places).contains(&places(name))
+                && let (Some((name, _)), Some((_, node))) = (node_of(name), node_of(called))
+            {
+                in_loops.insert(name);
+                with_them.insert((name.to_string(), called.to_string()), (node, false));
             }
         }
     }
@@ -17616,17 +17628,15 @@ fn shared_tails(f: &mut Func) {
 
 /// For the faster code, a block that ends by jumping to a small block laid out elsewhere (Crunch's
 /// `n = 3 * n + 1`, then the halving that follows every step) takes a copy of that block's code
-/// and its end: the jump goes, and the copy goes on where the block would. (Not for the shorter
-/// code: the copy is more code. Nor outside loops, where one jump doesn't show.)
+/// and its end: the jump goes, and the copy goes on where the block would. (For the shorter code only a block
+/// that's nothing but a test, 4 bytes more: the copy is more code. Nor outside loops, where one jump doesn't show.)
 fn tail_copies(f: &mut Func) {
-    if f.small {
-        return;
-    }
+    let most = if f.small { 0 } else { 3 };
     for i in 0..f.order.len() {
         let a = f.order[i];
         let Term::Jmp(b) = f.blocks[a].term else { continue };
         let next = f.order.get(i + 1).copied();
-        let small = f.blocks[b].weight > 1 && f.blocks[b].ins.len() <= 3 && f.blocks[b].ins.iter().all(|ins| !matches!(ins, Ins::Call { .. } | Ins::Vector(_) | Ins::Wide(_) | Ins::Params(_) | Ins::Fill { .. } | Ins::Utf8 { .. }));
+        let small = f.blocks[b].weight > 1 && f.blocks[b].ins.len() <= most && f.blocks[b].ins.iter().all(|ins| !matches!(ins, Ins::Call { .. } | Ins::Vector(_) | Ins::Wide(_) | Ins::Params(_) | Ins::Fill { .. } | Ins::Utf8 { .. }));
         if b == a || Some(b) == next || b == f.order[0] || !small || !matches!(f.blocks[b].term, Term::Br { .. }) {
             continue;
         }
@@ -20041,6 +20051,8 @@ struct Emit<'c, 'a, 'f> {
     in_tail: bool,
     /// xmm0 holds 0: the instruction before cleared 16 bytes with it
     xmm0_zero: bool,
+    /// the block being written is in a loop
+    often: bool,
     /// the ints only ever read as their lowest byte (see `byte_only`)
     bytes: Vec<bool>,
 }
@@ -20605,7 +20617,8 @@ impl Emit<'_, '_, '_> {
             let bytes = turns as i64 * k.lanes * i64::from(size);
             let mut read: Vec<usize> = k.values.iter().filter_map(|v| if let Lanes::Load(n) = v { Some(*n) } else { None }).collect();
             read.dedup();
-            if bytes % 64 == 0 && read.len() == 1 && !alone {
+            // (for the shorter code with SSE2 only: 319 ms for 365 there, but 317 for 291 with AVX2)
+            if bytes % 64 == 0 && read.len() == 1 && (!alone || cpu == Cpu::Sse2) {
                 for line in 0..bytes / 64 {
                     let addr = &k.arrays[read[0]];
                     let (base, disp) = match &addr.base {
@@ -20923,10 +20936,10 @@ impl Emit<'_, '_, '_> {
             // (for the shorter code, -1 is `or` with -1: 3 or 4 bytes where `mov` takes 5 to 7; the
             // flags it sets are read by nothing, as `xor`'s aren't)
             self.emit(&format!("or {}, -1", name(r, if whole { 8 } else { 4 })));
-        } else if self.f.small && ((1..=127).contains(&c) || (whole && (-128..0).contains(&c))) {
+        } else if self.f.small && !self.often && ((1..=127).contains(&c) || (whole && (-128..0).contains(&c))) {
             // (and a small number by way of the stack: `push 5` / `pop rcx`, 3 bytes where `mov
             // ecx, 5` takes 5 and `mov rcx, -11` 7; sign-extended to 64 bits, so below 0 only where
-            // all 64 are wanted)
+            // all 64 are wanted. Not in a loop: what's just been written there is waited for, 5 cycles)
             self.emit(&format!("push {c}"));
             self.emit(&format!("pop {}", name(r, 8)));
         } else if !whole || u32::try_from(c).is_ok() {
@@ -21598,7 +21611,8 @@ impl Emit<'_, '_, '_> {
                     let start = if n.starts_with("xmm") && !n.contains('[') && !n.contains(' ') {
                         long(&n)
                     } else {
-                        self.emit(&format!("movapd {XMM_SCRATCH}, {n}"));
+                        // (written the new way: an old instruction here waits for the upper halves in use)
+                        self.emit(&format!("vmovapd {XMM_SCRATCH}, {n}"));
                         spare.clone()
                     };
                     // (the number they're both divided from is there already)
@@ -22248,6 +22262,7 @@ impl Emit<'_, '_, '_> {
             // (a call the function returns from is a jump, and the block ends there)
             let tail = tails[b];
             self.xmm0_zero = false;
+            self.often = block.weight > 1;
             let mut done = false;
             for (k, ins) in block.ins.iter().enumerate() {
                 if std::mem::take(&mut done) {
@@ -23333,6 +23348,10 @@ fn finish(f: &mut Func) {
     divisions(f);
     float_divisions(f);
     zeros_by_itself(f);
+    // (last, as these numbers would be seen to be known again)
+    if f.small {
+        tested::steps_from_tested(f);
+    }
 }
 
 /// What's read from a new list, queue or map before anything is written there is 0: `__sf_cell_new` gives bytes that
@@ -23693,14 +23712,14 @@ fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: boo
     for (r, at) in &saved_xmm {
         cg.emit(&format!("movups {}, {}", CodeGen::memory("rsp", None, *at), self::name(*r, 8)));
     }
-    if !f.small && cg.recursive.contains(name) {
+    if cg.recursive.contains(name) {
         ends_last(&mut f);
     }
     rare_last(&mut f);
     let unclean = unclean(&f);
     let natural = not_negative(&f);
     let bytes = if f.small { byte_only(&f) } else { vec![false; f.wide.len()] };
-    Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, compared: None, windows, tail, in_tail: false, xmm0_zero: false, bytes }.body();
+    Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, compared: None, windows, tail, in_tail: false, xmm0_zero: false, often: false, bytes }.body();
     cg.range_errors();
     cg.out.push_str(&cg.d.function_end(&symbol));
 }

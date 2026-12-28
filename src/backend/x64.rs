@@ -586,7 +586,8 @@ pub fn make_ready(nodes: &[IRNode], functions: &Functions, dialect: Dialect, opt
                 called.insert(f.to_string());
             }
         }
-        for line in code.lines().filter(|l| l.starts_with("    call ") || l.starts_with("    jmp ")) {
+        // (called, or jumped to: `jg malloc` too)
+        for line in code.lines().filter(|l| l.starts_with("    call ") || l.starts_with("    j")) {
             let to = line.trim_start().split_once(' ').expect("a call's").1.trim_start_matches("qword ptr ").trim_matches(['[', ']']);
             let is_name = to.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && to.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
             let register = to.starts_with('r') && to.len() <= 3;
@@ -834,7 +835,7 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
     for f in &cg.c_functions {
         common::add_extern(f, dialect.target, &mut externs, &mut libraries);
     }
-    if dialect.target.os == Os::Windows && (cg.opt == Opt::Os || functions.contains_key(crate::small_c::FLOATS)) {
+    if dialect.target.os == Os::Windows && functions.contains_key(crate::small_c::FLOATS) {
         libraries.push(crate::small_c::WHOLE.to_string());
     } else if dialect.target.os == Os::Windows && (crate::small_c::other_forms(&cg.literals) || cg.runtime.contains(runtime::PRINTF) || functions.contains_key(crate::small_c::UNKNOWN_FORMAT)) {
         libraries.push(crate::small_c::EVERY_FORM.to_string());

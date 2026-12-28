@@ -161,7 +161,7 @@ __sf_big_times;q;room:*u8;int;__sf_copy __sf_index __sf_wide_cmp __sf_wide_cmp _
 __sf_big;;old:*u8,size:*u8,room:*u8,copy:bool;*u8;__sf_big_kept __sf_big_more_slow __sf_copy __sf_copy __sf_copy __sf_grown __sf_index __sf_index __sf_index __sf_wide_add __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_sub;__sf_big_kept __sf_big_more_slow __sf_copy __sf_copy __sf_copy __sf_grown __sf_index __sf_index __sf_index __sf_wide_add __sf_wide_from_int __sf_wide_from_int __sf_wide_from_int __sf_wide_sub
 __sf_list_block;;size:*u8;*u8;__sf_big __sf_block
 __sf_list_block_free;;block:*u8,size:*u8;;__sf_big __sf_block_free
-__sf_run_more_slow;q;;;
+__sf_run_more_slow;q;held:int;*u8;
 __sf_in_run;q;block:*u8;bool;
 __sf_block_size;sq;size:int;int;
 __sf_block_free;q;block:*u8,size:*u8;;__sf_in_run

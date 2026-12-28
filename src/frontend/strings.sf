@@ -53,10 +53,10 @@ fn __sf_block(size: *u8) -> *u8 {
             return block;
         }
         let held = class << 3;
-        if __sf_run + held > __sf_run_end {
-            __sf_run_more_slow();
-        }
         let made = __sf_run;
+        if made + held > __sf_run_end {
+            return __sf_run_more_slow(held);
+        }
         __sf_run = made + held;
         return made;
     }
@@ -251,8 +251,8 @@ fn __sf_list_block_free(block: *u8, size: *u8) {
     __sf_block_free(block, size);
 }
 
-// A new run to cut blocks from, twice as big as the last (64 KB first, 16 MB at most).
-fn __sf_run_more_slow() {
+// The first `held` bytes of a new run to cut blocks from, twice as big as the last (64 KB first, 16 MB at most).
+fn __sf_run_more_slow(held: int) -> *u8 {
     let size = 65536;
     if __sf_runs != 0 {
         size = *((__sf_runs + 8) as *int) * 2;
@@ -264,8 +264,9 @@ fn __sf_run_more_slow() {
     *(run as **u8) = __sf_runs;
     *((run + 8) as *int) = size;
     __sf_runs = run;
-    __sf_run = run + 16;
+    __sf_run = run + 16 + held;
     __sf_run_end = run + size;
+    return run + 16;
 }
 
 // Whether `block` was cut from a run.

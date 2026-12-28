@@ -17,8 +17,7 @@ const CALLED: [&str; 11] = [
     "GetSystemTimeAsFileTime",
 ];
 
-/// Among a program's libraries: it has to have C's library whole. (It gives `printf` a float, or it's made to be
-/// small: the functions here take some bytes.)
+/// Among a program's libraries: it has to have C's library whole. (It gives `printf` a float.)
 pub const WHOLE: &str = "whole-c";
 
 /// Among a program's libraries: its `printf` has to know more than `%d`, `%s` and `%%`.

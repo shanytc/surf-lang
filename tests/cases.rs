@@ -159,6 +159,65 @@ fn lists_of_texts_are_kept_in_a_row() {
     }
 }
 
+/// Where the upper half of a wide register is in use, an instruction of the older kind (`movaps`, `addsd`) takes tens of
+/// times as long, on every processor its own way: the program's answers are right, and it's many times slower. So on every
+/// way from an instruction with a wide register to one of those, or to a call or a return, there's a `vzeroupper`.
+#[test]
+fn wide_registers_are_put_away_before_older_instructions() {
+    let dir = cases_dir();
+    let variant = |n: &str| vec![("VARIANT".to_string(), n.to_string())];
+    let mut files: Vec<(PathBuf, Vec<(String, String)>)> = case_names(&dir).iter().map(|name| (surf_file(&dir, name), Vec::new())).collect();
+    // (and the programs that are timed, with their variations: the one this was found in is among them)
+    let bench = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench");
+    for name in std::fs::read_dir(&bench).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()) {
+        let file = bench.join(&name).join(format!("{name}.sf"));
+        if file.is_file() {
+            files.extend(["0", "1"].map(|n| (file.clone(), variant(n))));
+        }
+    }
+    let builds: Vec<(&(PathBuf, Vec<(String, String)>), Opt, Cpu)> =
+        files.iter().flat_map(|f| [Opt::O1, Opt::O3, Opt::Os].into_iter().flat_map(move |opt| [Cpu::Avx2, Cpu::Avx512].map(|cpu| (f, opt, cpu)))).collect();
+    let looked_at = common::parallel_map(&builds, |((file, defines), opt, cpu)| {
+        let target = Target::WINDOWS_X64;
+        let format = toolchain::default_linker(Backend::NASM, target).input_format();
+        let (asm, _) = match common::compile_surf_file_for(file, defines, Backend::NASM, target, format, *opt, *cpu) {
+            Ok(made) => made,
+            Err(e) => return (0, Some(format!("{} {} {}: not compiled: {e}", file.display(), opt.name(), cpu.name()))),
+        };
+        let lines: Vec<&str> = asm.lines().collect();
+        let labels: std::collections::HashMap<&str, usize> = lines.iter().enumerate().filter_map(|(i, l)| l.strip_suffix(':').map(|l| (l, i))).collect();
+        let wide = |l: &str| l.contains("ymm") || l.contains("zmm");
+        let mut todo: Vec<usize> = (0..lines.len()).filter(|i| lines[*i].starts_with("    v") && wide(lines[*i])).map(|i| i + 1).collect();
+        let (found, mut seen) = (todo.len(), vec![false; lines.len()]);
+        while let Some(i) = todo.pop() {
+            if i >= lines.len() || std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            let line = lines[i].trim();
+            let op = line.split(' ').next().unwrap_or("");
+            let last = line.rsplit(' ').next().unwrap_or("");
+            // (the program ends in this one, with its message)
+            if op == "vzeroupper" || line.starts_with("call ") && line.contains("__sf_division_by_zero") {
+                continue;
+            }
+            if op == "ret" || op == "call" || line.contains("xmm") && !op.starts_with('v') {
+                return (found, Some(format!("{} {} {}: line {}: `{line}`", file.display(), opt.name(), cpu.name(), i + 1)));
+            }
+            if op.starts_with('j') {
+                todo.extend(labels.get(last));
+            }
+            if op != "jmp" {
+                todo.push(i + 1);
+            }
+        }
+        (found, None)
+    });
+    let found: usize = looked_at.iter().map(|(found, _)| found).sum();
+    let failures: Vec<String> = looked_at.into_iter().filter_map(|(_, failure)| failure).collect();
+    assert!(found > 1000, "only {found} instructions with wide registers: the check checks nothing");
+    assert!(failures.is_empty(), "{} programs wait for a wide register:\n\n{}\n", failures.len(), failures.join("\n"));
+}
+
 /// What only other systems run is checked here for a mistake that would crash it, at each level that
 /// makes the code another way. 64-bit functions have no frame pointer: each one pushes the
 /// registers it must give back, makes its frame once (`sub rsp`), and undoes exactly that before
