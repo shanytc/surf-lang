@@ -11,8 +11,8 @@
 //! Not here are the functions that differ from program to program: those that make floats' texts (`optimize::floats`), Surf's
 //! math, and all that has to do with threads: a program that starts any is made without this.
 
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use crate::backend::{Cpu, Opt};
 use crate::fast::{HashMap, HashSet};
@@ -25,7 +25,7 @@ struct Table {
     count: usize,
 }
 
-static USED: AtomicPtr<Table> = AtomicPtr::new(std::ptr::null_mut());
+static USED: OnceLock<Table> = OnceLock::new();
 static STOPPED: AtomicBool = AtomicBool::new(false);
 static MAKING: AtomicBool = AtomicBool::new(false);
 static MADE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -211,28 +211,28 @@ fn number(opt: Opt, cpu: Cpu) -> usize {
 
 /// The one program this process makes, at `opt` for `cpu`, is to have the functions made ahead that it calls, of `all`.
 pub fn start(all: &'static [u8], opt: Opt, cpu: Cpu) {
-    if let Some(bytes) = setting(all, opt, cpu).filter(|_| !STOPPED.load(Ordering::Relaxed)) {
-        let count = In(bytes).number();
-        USED.store(Box::leak(Box::new(Table { bytes: &bytes[4..], count })), Ordering::Release);
+    if let Some(bytes) = setting(all, opt, cpu) {
+        USED.get_or_init(|| Table { bytes: &bytes[4..], count: In(bytes).number() });
     }
 }
 
 /// The program is to be made whole after all, whatever's said later.
 pub fn stop() {
-    STOPPED.store(true, Ordering::Relaxed);
-    USED.store(std::ptr::null_mut(), Ordering::Release);
+    STOPPED.store(true, Ordering::Release);
     LINKED.lock().unwrap().take();
 }
 
+fn used() -> Option<&'static Table> {
+    USED.get().filter(|_| !STOPPED.load(Ordering::Acquire))
+}
+
 pub fn is_used() -> bool {
-    !USED.load(Ordering::Acquire).is_null()
+    used().is_some()
 }
 
 /// Function `name`, if it's to be had made ahead.
 pub fn get(name: &str) -> Option<Function> {
-    // SAFETY: it's never freed.
-    let table = unsafe { USED.load(Ordering::Acquire).as_ref() }?;
-    find(table, name)
+    find(used()?, name)
 }
 
 fn find(table: &Table, name: &str) -> Option<Function> {

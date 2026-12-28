@@ -1,0 +1,19 @@
+// generics that need a copy of themselves for a type made of their own, and so on without an end:
+// each is said once, and the compiler doesn't go on making them (nor where each copy needs two)
+struct Node<T> { v: T, next: *Node<List<T>> }
+struct Box<T> { v: T }
+
+fn deep<T>(x: T, n: int) -> int {
+    if n == 0 { return 0; }
+    return deep<List<T>>([x], n - 1) + 1;
+}
+
+fn wide<T>(x: T, n: int) -> int {
+    if n == 0 { return 0; }
+    return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+}
+
+fn main() {
+    let n = Node<int> { v: 1, next: null };
+    print(n.v, " ", deep<int>(1, 3), " ", wide<int>(1, 3));
+}

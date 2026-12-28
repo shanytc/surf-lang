@@ -754,6 +754,103 @@ struct Lowering<'a> {
     keeps: bool,
 }
 
+/// What lowers a part of the program's functions for another thread.
+mod lent {
+    use super::{Lowering, Types};
+
+    pub(super) struct Lent<'t>(Lowering<'t>);
+
+    // SAFETY: all that keeps it on one thread is its types, which keep what they find as they go: `new` has them as
+    // `&mut`, so nothing else can use them for as long as this may. That it's all is for the compiler to say, see
+    // `all_else_is_sent`.
+    unsafe impl Send for Lent<'_> {}
+
+    impl<'t> Lent<'t> {
+        /// `made`, with `types` for its own.
+        pub(super) fn new(made: Lowering<'t>, types: &'t mut Types) -> Lent<'t> {
+            Lent(Lowering { types, ..made })
+        }
+
+        /// It, on the thread that has it now.
+        pub(super) fn take(self) -> Lowering<'t> {
+            self.0
+        }
+    }
+
+    /// Never called: it's no program if something but the types has to stay on one thread. (Each field is named, so a
+    /// new one has to be put here.)
+    #[allow(dead_code)]
+    fn all_else_is_sent(made: Lowering, own: Types) {
+        fn sent<T: Send>(_: T) {}
+        #[rustfmt::skip]
+        let Lowering {
+            types: _,
+            defs, printed, set_ways, collections, small_blocks, leave, small, pointer, layouts, generated, made,
+            literals, fitting, array_functions, by_value, func, temps, pointer_params, sret, in_place, returns,
+            drop_scopes, flags, before, after, consuming, last_temp, holds, hold_count, texts, shorts, text_data,
+            function_values, c_lambdas, list_wanted, closures, deferred, unset, ahead, filled, globals, global_order,
+            borrowing, empty_first, here, nonnull, addressed, lone_return, lends, self_readers, still, fresh, loans,
+            keeps,
+        } = made;
+        sent(own);
+        sent(defs);
+        sent(printed);
+        sent(set_ways);
+        sent(collections);
+        sent(small_blocks);
+        sent(leave);
+        sent(small);
+        sent(pointer);
+        sent(layouts);
+        sent(generated);
+        sent(made);
+        sent(literals);
+        sent(fitting);
+        sent(array_functions);
+        sent(by_value);
+        sent(func);
+        sent(temps);
+        sent(pointer_params);
+        sent(sret);
+        sent(in_place);
+        sent(returns);
+        sent(drop_scopes);
+        sent(flags);
+        sent(before);
+        sent(after);
+        sent(consuming);
+        sent(last_temp);
+        sent(holds);
+        sent(hold_count);
+        sent(texts);
+        sent(shorts);
+        sent(text_data);
+        sent(function_values);
+        sent(c_lambdas);
+        sent(list_wanted);
+        sent(closures);
+        sent(deferred);
+        sent(unset);
+        sent(ahead);
+        sent(filled);
+        sent(globals);
+        sent(global_order);
+        sent(borrowing);
+        sent(empty_first);
+        sent(here);
+        sent(nonnull);
+        sent(addressed);
+        sent(lone_return);
+        sent(lends);
+        sent(self_readers);
+        sent(still);
+        sent(fresh);
+        sent(loans);
+        sent(keeps);
+    }
+}
+use lent::Lent;
+
 /// A scope's variables to clean up, newest last.
 #[derive(Clone)]
 struct DropScope {
@@ -2257,16 +2354,12 @@ impl Lowering<'_> {
         if threads < 2 {
             return Vec::new();
         }
-        let types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
-        struct Lent<'t>(Lowering<'t>);
-        // SAFETY: all that keeps it on one thread is its types, which keep what they find as they go: each has
-        // `types` of its own here, which only the thread that takes it uses.
-        unsafe impl Send for Lent<'_> {}
-        let own: Vec<std::sync::Mutex<Option<Lent>>> = types.iter().map(|types| std::sync::Mutex::new(Some(Lent(Lowering { types, ..self.clone() })))).collect();
+        let mut types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
+        let own: Vec<std::sync::Mutex<Option<Lent>>> = types.iter_mut().map(|types| std::sync::Mutex::new(Some(Lent::new(self.clone(), types)))).collect();
         let next = std::sync::atomic::AtomicUsize::new(0);
         let made = crate::fast::abreast(threads, |i| {
             const FEW: usize = 16;
-            let Lent(mut l) = own[i].lock().unwrap().take().expect("one each");
+            let mut l = own[i].lock().unwrap().take().expect("one each").take();
             l.forget_made();
             let mut done = Vec::new();
             loop {

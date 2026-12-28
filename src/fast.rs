@@ -9,6 +9,7 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::collections::VecDeque;
 use std::marker::PhantomData;
+use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
@@ -486,34 +487,34 @@ pub fn together<'e, R>(items: usize, count: usize, work: impl for<'s> FnOnce(&To
 /// `pieces` one after another in one list with room for `more`, copied on several threads if they're many.
 /// Each piece is given to `ready` first, with its number.
 pub fn joined<T: Send>(pieces: Vec<Vec<T>>, more: usize, ready: impl Fn(usize, &mut Vec<T>) + Sync) -> Vec<T> {
-    let mut total = 0;
-    let places: Vec<(usize, usize, Mutex<Vec<T>>)> = pieces
+    let total = pieces.iter().map(Vec::len).sum::<usize>();
+    let mut all: Vec<T> = Vec::with_capacity(total + more);
+    // (each piece with the places its values go to, which are no other's)
+    let mut room = &mut all.spare_capacity_mut()[..total];
+    let places: Vec<Mutex<(Vec<T>, &mut [MaybeUninit<T>])>> = pieces
         .into_iter()
         .map(|piece| {
-            let (at, len) = (total, piece.len());
-            total += len;
-            (at, len, Mutex::new(piece))
+            let (here, rest) = std::mem::take(&mut room).split_at_mut(piece.len());
+            room = rest;
+            Mutex::new((piece, here))
         })
         .collect();
-    let mut all: Vec<T> = Vec::with_capacity(total + more);
-    let start = AtomicUsize::new(all.as_mut_ptr() as usize);
     let next = AtomicUsize::new(0);
     abreast(threads(total, 50_000).min(places.len().max(1)), |_| {
         loop {
             let i = next.fetch_add(1, Ordering::Relaxed);
-            let Some((at, len, piece)) = places.get(i) else { return };
-            let mut piece = std::mem::take(&mut *piece.lock().unwrap());
+            let Some(place) = places.get(i) else { return };
+            let (piece, here) = &mut *place.lock().unwrap();
+            let mut piece = std::mem::take(piece);
             ready(i, &mut piece);
-            assert_eq!(piece.len(), *len, "a piece stays as long as it was");
-            // SAFETY: `all` has room for `total`, each piece's place is its own, and its values are the
-            // list's from here on: the piece lets go of its memory without them.
-            unsafe {
-                std::ptr::copy_nonoverlapping(piece.as_ptr(), (start.load(Ordering::Relaxed) as *mut T).add(*at), *len);
-                piece.set_len(0);
+            assert_eq!(piece.len(), here.len(), "a piece stays as long as it was");
+            for (to, value) in here.iter_mut().zip(piece) {
+                to.write(value);
             }
         }
     });
-    // SAFETY: every place up to `total` was filled above.
+    drop(places);
+    // SAFETY: every place up to `total` was filled above (a thread that panics ends this function before it gets here).
     unsafe { all.set_len(total) };
     all
 }
@@ -753,6 +754,64 @@ mod tests {
         for _ in 0..4 {
             assert_eq!(abreast(9, |i| vec![i.to_string(); 100].concat()), (0..9).map(|i| vec![i.to_string(); 100].concat()).collect::<Vec<_>>());
         }
+    }
+
+    /// No piece is anyone else's while it's held: eight threads take pieces of all sizes and give back each other's, and
+    /// each piece still holds what was written all over it.
+    #[test]
+    fn no_piece_is_given_twice() {
+        struct Held(*mut u8, Layout, u64);
+        // SAFETY: whoever has it is the only one who does
+        unsafe impl Send for Held {}
+        let mark = |held: &Held| {
+            let words = held.1.size() / 8;
+            (0..words).for_each(|k| unsafe { held.0.cast::<u64>().add(k).write(held.2 ^ k as u64) });
+        };
+        let let_go = |held: Held| {
+            let words = held.1.size() / 8;
+            assert!((0..words).all(|k| unsafe { held.0.cast::<u64>().add(k).read() } == held.2 ^ k as u64), "a piece of {} bytes was written by another", held.1.size());
+            unsafe { Blocks.dealloc(held.0, held.1) };
+        };
+        let passed: Mutex<Vec<Held>> = Mutex::new(Vec::new());
+        std::thread::scope(|threads| {
+            for t in 0..8u64 {
+                let passed = &passed;
+                threads.spawn(move || {
+                    let mut mine: Vec<Held> = Vec::new();
+                    for i in 0..5000u64 {
+                        let random = Fast(t * 5000 + i + 1).0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 20;
+                        // (small ones mostly, and some of the larger ones any thread may be given)
+                        let size = 8 + if random.is_multiple_of(16) { random % 100_000 } else { random % 600 } as usize;
+                        let layout = Layout::from_size_align(size, 8).unwrap();
+                        let held = Held(unsafe { Blocks.alloc(layout) }, layout, random << 20 | t);
+                        mark(&held);
+                        match random >> 8 & 3 {
+                            0 => passed.lock().unwrap().push(held),
+                            1 => {
+                                let other = passed.lock().unwrap().pop();
+                                other.into_iter().for_each(let_go);
+                                mine.push(held);
+                            }
+                            _ => mine.push(held),
+                        }
+                        if mine.len() > 60 {
+                            let_go(mine.swap_remove(random as usize % 60));
+                        }
+                    }
+                    mine.into_iter().for_each(let_go);
+                });
+            }
+        });
+        passed.into_inner().unwrap().into_iter().for_each(let_go);
+    }
+
+    #[test]
+    fn joined_in_order() {
+        let pieces: Vec<Vec<String>> = (0..50).map(|p| (0..p * 7).map(|k| format!("{p}.{k}")).collect()).collect();
+        let whole: Vec<String> = pieces.iter().flatten().map(|v| format!("{v}!")).collect();
+        let all = joined(pieces, 10, |_, piece| piece.iter_mut().for_each(|v| v.push('!')));
+        assert_eq!(all, whole);
+        assert!(all.capacity() >= all.len() + 10);
     }
 
     #[test]

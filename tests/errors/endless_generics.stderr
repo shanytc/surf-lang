@@ -1,0 +1,172 @@
+error: `Node` would be written out for more and more types, without an end
+ --> endless_generics.sf:3:31
+  |
+3 | struct Node<T> { v: T, next: *Node<List<T>> }
+  |                               ^^^^ each copy needs another one, of a type made of its own
+  |
+  = help: a generic can use itself with the types it's given, `Node<T>`, not with ones made of them
+  = note: `Node` is written out for each use; this is in one of `Node<int>`, `Node<List<int>>`, `Node<List<List<int>>>`, `Node<List<List<List<int>>>>`, `Node<List<List<List<List<int>>>>>`
+
+error: `deep` would be written out for more and more types, without an end
+ --> endless_generics.sf:8:12
+  |
+8 |     return deep<List<T>>([x], n - 1) + 1;
+  |            ^^^^ each copy needs another one, of a type made of its own
+  |
+  = help: a generic can use itself with the types it's given, `deep<T>`, not with ones made of them
+  = note: `deep` is written out for each use; this is in one of `deep<int>`, `deep<List<int>>`, `deep<List<List<int>>>`, `deep<List<List<List<int>>>>`, `deep<List<List<List<List<int>>>>>`
+
+error: `wide` would be written out for more and more types, without an end
+  --> endless_generics.sf:13:12
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |            ^^^^ each copy needs another one, of a type made of its own
+   |
+   = help: a generic can use itself with the types it's given, `wide<T>`, not with ones made of them
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<List<List<List<List<int>>>>>` can't be passed to `wide<Box<List<List<List<List<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<List<List<List<List<int>>>>>`
+   |
+   = note: `wide<Box<List<List<List<List<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<Box<List<List<List<int>>>>>` can't be passed to `wide<Box<Box<List<List<List<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<Box<List<List<List<int>>>>>`
+   |
+   = note: `wide<Box<Box<List<List<List<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<List<Box<List<List<int>>>>>` can't be passed to `wide<Box<List<Box<List<List<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<List<Box<List<List<int>>>>>`
+   |
+   = note: `wide<Box<List<Box<List<List<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<Box<Box<List<List<int>>>>>` can't be passed to `wide<Box<Box<Box<List<List<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<Box<Box<List<List<int>>>>>`
+   |
+   = note: `wide<Box<Box<Box<List<List<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<List<List<Box<List<int>>>>>` can't be passed to `wide<Box<List<List<Box<List<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<List<List<Box<List<int>>>>>`
+   |
+   = note: `wide<Box<List<List<Box<List<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<Box<List<Box<List<int>>>>>` can't be passed to `wide<Box<Box<List<Box<List<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<Box<List<Box<List<int>>>>>`
+   |
+   = note: `wide<Box<Box<List<Box<List<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<List<Box<Box<List<int>>>>>` can't be passed to `wide<Box<List<Box<Box<List<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<List<Box<Box<List<int>>>>>`
+   |
+   = note: `wide<Box<List<Box<Box<List<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<Box<Box<Box<List<int>>>>>` can't be passed to `wide<Box<Box<Box<Box<List<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<Box<Box<Box<List<int>>>>>`
+   |
+   = note: `wide<Box<Box<Box<Box<List<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<List<List<List<Box<int>>>>>` can't be passed to `wide<Box<List<List<List<Box<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<List<List<List<Box<int>>>>>`
+   |
+   = note: `wide<Box<List<List<List<Box<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<Box<List<List<Box<int>>>>>` can't be passed to `wide<Box<Box<List<List<Box<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<Box<List<List<Box<int>>>>>`
+   |
+   = note: `wide<Box<Box<List<List<Box<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<List<Box<List<Box<int>>>>>` can't be passed to `wide<Box<List<Box<List<Box<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<List<Box<List<Box<int>>>>>`
+   |
+   = note: `wide<Box<List<Box<List<Box<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<Box<Box<List<Box<int>>>>>` can't be passed to `wide<Box<Box<Box<List<Box<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<Box<Box<List<Box<int>>>>>`
+   |
+   = note: `wide<Box<Box<Box<List<Box<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<List<List<Box<Box<int>>>>>` can't be passed to `wide<Box<List<List<Box<Box<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<List<List<Box<Box<int>>>>>`
+   |
+   = note: `wide<Box<List<List<Box<Box<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<Box<List<Box<Box<int>>>>>` can't be passed to `wide<Box<Box<List<Box<Box<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<Box<List<Box<Box<int>>>>>`
+   |
+   = note: `wide<Box<Box<List<Box<Box<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<List<Box<Box<Box<int>>>>>` can't be passed to `wide<Box<List<Box<Box<Box<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<List<Box<Box<Box<int>>>>>`
+   |
+   = note: `wide<Box<List<Box<Box<Box<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: a `Box<Box<Box<Box<Box<int>>>>>` can't be passed to `wide<Box<Box<Box<Box<Box<int>>>>>>`
+  --> endless_generics.sf:13:53
+   |
+13 |     return wide<List<T>>([x], n - 1) + wide<Box<T>>(Box<T> { v: x }, n - 1);
+   |                                                     ^^^^^^^^^^^^^^^ this is `Box<Box<Box<Box<Box<int>>>>>`
+   |
+   = note: `wide<Box<Box<Box<Box<Box<int>>>>>>` isn't a Surf function; give it the fields it needs
+   = note: `wide` is written out for each use; this is in one of `wide<int>`, `wide<List<int>>`, `wide<Box<int>>`, `wide<List<List<int>>>`, `wide<Box<List<int>>>`, `wide<List<Box<int>>>`, `wide<Box<Box<int>>>`, `wide<List<List<List<int>>>>`, ... (31 in all)
+
+error: could not compile `endless_generics.sf` due to 19 previous errors

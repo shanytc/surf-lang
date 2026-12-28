@@ -175,6 +175,38 @@ fn params(list: Vec<Vec<Tok>>) -> Vec<Param> {
         .collect()
 }
 
+/// Where the `{` and `}` of a function's body are, `at` being its `fn`, if what's before them says what it gives (no type
+/// left to be worked out from the body).
+fn body(tokens: &[Tok], at: usize) -> Option<(usize, usize)> {
+    if word(tokens.get(at)) != Some("fn") || word(tokens.get(at + 1)).is_none() || tokens.get(at + 2).is_none_or(|(t, _)| *t != Token::LParen) {
+        return None;
+    }
+    let mut open = close_of_round(tokens, at + 2)? + 1;
+    if tokens.get(open)?.0 == Token::Arrow {
+        open += 1;
+        while match &tokens.get(open)?.0 {
+            Token::Identifier(w) => !matches!(w.as_str(), "_" | "auto" | "var"),
+            Token::Star | Token::Less | Token::Greater | Token::Shr | Token::Comma => true,
+            _ => false,
+        } {
+            open += 1;
+        }
+    }
+    if tokens.get(open)?.0 != Token::LBrace {
+        return None;
+    }
+    let mut depth = 0usize;
+    let close = (open..tokens.len()).find(|&k| {
+        match tokens[k].0 {
+            Token::LBrace => depth += 1,
+            Token::RBrace => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    })?;
+    Some((open, close))
+}
+
 /// (`head` is where the whole definition starts: its first word.)
 /// Where the item that starts at `tokens[start]` ends (the index after its last token): after
 /// the `}` that closes its first `{`, or at a `;` before any `{` (`struct Wrapper<T>(T);`); for
@@ -961,8 +993,8 @@ pub(super) fn comprehension(tokens: &[Tok], open: usize) -> Option<(usize, Vec<T
 #[derive(Debug, Clone, Default)]
 pub struct Generics {
     templates: HashMap<String, Template>,
-    /// the copies made, by name (`max<int>`), and how many of them are written out
-    made: Vec<String>,
+    /// the copies made, and how many of them are written out
+    made: Made,
     done: usize,
     /// where each copy is among the tokens: its name, and its first token and the one after its last
     copies: Vec<(String, usize, usize)>,
@@ -1188,7 +1220,14 @@ impl Generics {
         match &copies[..] {
             [] => None,
             [one] => Some(format!("this is in `{one}`: `{name}` written out for the types it's used with")),
-            many => Some(format!("`{name}` is written out for each use; this is in one of {}", many.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", "))),
+            many => {
+                const ENOUGH: usize = 8;
+                let mut named: Vec<String> = many.iter().take(ENOUGH).map(|c| format!("`{c}`")).collect();
+                if many.len() > ENOUGH {
+                    named.push(format!("... ({} in all)", many.len()));
+                }
+                Some(format!("`{name}` is written out for each use; this is in one of {}", named.join(", ")))
+            }
         }
     }
 
@@ -1256,10 +1295,22 @@ impl Generics {
     /// values of any type and giving something not known: a program that can be read to find
     /// the types of the values each call without types is made with. (What such a call gives
     /// isn't known in that reading: a call that needs it waits for the next one, when the call
-    /// it depends on has its copy.)
-    pub fn probe(&self, tokens: &[Tok]) -> Vec<Tok> {
-        let mut out = tokens.to_vec();
-        let eof = out.pop();
+    /// it depends on has its copy.) The functions at the places in the text that `without` says are left without what's
+    /// in their bodies.
+    pub fn probe(&self, tokens: &[Tok], without: impl Fn(usize) -> bool) -> Vec<Tok> {
+        let mut out = Vec::with_capacity(tokens.len());
+        let (eof, tokens) = tokens.split_last().map_or((None, tokens), |(eof, rest)| (Some(eof.clone()), rest));
+        let (mut from, mut i) = (0, 0);
+        while i < tokens.len() {
+            if let Some((open, close)) = body(tokens, i)
+                && without(tokens[i + 1].1.start)
+            {
+                out.extend_from_slice(&tokens[from..=open]);
+                (from, i) = (close, close);
+            }
+            i += 1;
+        }
+        out.extend_from_slice(&tokens[from..]);
         for (name, template) in &self.templates {
             let Some(span) = template.item.first().map(|(_, span)| *span) else { continue };
             if !template.function {
@@ -1445,12 +1496,14 @@ impl Generics {
     fn write_out(&mut self, tokens: &mut Vec<Tok>) {
         while self.done < self.made.len() {
             let name = self.made[self.done].clone();
+            self.made.now = Some(self.done);
             self.done += 1;
             let copy = uses(instance(&name, &self.templates, self.kept.as_ref()), &self.templates, &mut self.made, &mut self.errors);
             let first = tokens.len();
             tokens.extend(copy);
             self.copies.push((name, first, tokens.len()));
         }
+        self.made.now = None;
     }
 }
 
@@ -1649,7 +1702,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, library: &dyn F
         }
         names_needed(&lists, library)
     });
-    let mut made: Vec<String> = Vec::new();
+    let mut made = Made::default();
     let mut errors = Vec::new();
     let mut out = uses(rest, &templates, &mut made, &mut errors);
     let mut generics = Generics { templates, made, done: 0, copies: Vec::new(), base: out.len(), errors, grown: false, kept, reading: None };
@@ -1671,7 +1724,7 @@ fn taken(tok: &mut Tok) -> Tok {
 /// `tokens` with each use of a generic (`Pair<int>`, `max<float>(...)`, `Pair[int]`, or the
 /// name alone of one whose parameters all have defaults) made one name; names not seen before
 /// are added to `made`.
-fn uses(mut tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut Vec<String>, errors: &mut Vec<Diagnostic>) -> Vec<Tok> {
+fn uses(mut tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut Made, errors: &mut Vec<Diagnostic>) -> Vec<Tok> {
     let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
@@ -1738,11 +1791,81 @@ fn uses(mut tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut 
         }
         let whole = format!("{name}<{}>", types.join(","));
         if !made.contains(&whole) {
+            // (a copy that needs another of a type made of its own, and so on: there's no end to them)
+            if let Some(last) = made.endless(name, &whole) {
+                let message = format!("`{name}` would be written out for more and more types, without an end");
+                let last = last.to_string();
+                if !errors.iter().any(|e| e.message() == message) {
+                    errors.push(
+                        Diagnostic::error(message)
+                            .label(span, "each copy needs another one, of a type made of its own")
+                            .help(format!("a generic can use itself with the types it's given, `{name}<{}>`, not with ones made of them", template.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "))),
+                    );
+                }
+                // (a type that's there, for one error where there'd be two)
+                out.push((Token::Identifier(if template.function { whole } else { last }), span));
+                continue;
+            }
             made.push(whole.clone());
         }
         out.push((Token::Identifier(whole), span));
     }
     out
+}
+
+/// The copies made of the generics, by name (`max<int>`), in the order they're first needed.
+#[derive(Debug, Clone, Default)]
+struct Made {
+    names: Vec<String>,
+    /// for each, the copy that needs it first (none: the program itself)
+    by: Vec<Option<usize>>,
+    /// the copy that's being written out
+    now: Option<usize>,
+}
+
+impl std::ops::Deref for Made {
+    type Target = [String];
+
+    fn deref(&self) -> &[String] {
+        &self.names
+    }
+}
+
+impl Made {
+    fn push(&mut self, name: String) {
+        self.names.push(name);
+        self.by.push(self.now);
+    }
+
+    /// Whether there'd be no end to the copies of generic `base` if the one being written out had a copy named `whole`:
+    /// one of its copies needed another of a type made of its own, that one another, and so on. Its last copy then.
+    fn endless(&self, base: &str, whole: &str) -> Option<&str> {
+        const ENOUGH: usize = 5;
+        let (mut at, mut inside, mut times, mut last) = (self.now, nesting(whole), 0, None);
+        while let Some(k) = at {
+            let name = &self.names[k];
+            if name.split('<').next() == Some(base) && nesting(name) < inside {
+                (inside, times) = (nesting(name), times + 1);
+                last = last.or(Some(&name[..]));
+            }
+            at = self.by[k];
+        }
+        last.filter(|_| times >= ENOUGH)
+    }
+}
+
+/// How many types are inside each other in a copy's name.
+fn nesting(name: &str) -> usize {
+    let (mut depth, mut most) = (0usize, 0);
+    for c in name.bytes() {
+        match c {
+            b'<' => depth += 1,
+            b'>' => depth = depth.saturating_sub(1),
+            _ => continue,
+        }
+        most = most.max(depth);
+    }
+    most
 }
 
 /// The types in a copy's name: `Pair<int,Pair<float>>` gives `int` and `Pair<float>`.

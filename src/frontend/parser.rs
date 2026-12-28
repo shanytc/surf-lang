@@ -940,6 +940,8 @@ impl Parser {
                 (math, Parser::runtime_for(math, abridged))
             })
         });
+        // (what the last reading found of the structs, if the program is still the same: see `find_class_members`)
+        let mut members = None;
         if !self.probing && !self.first_pass {
             for _ in 0..8 {
                 let Some(stream) = self.lexer.probe() else { break };
@@ -948,6 +950,8 @@ impl Parser {
                 probe.is_runtime = self.is_runtime;
                 let _ = probe.parse_program();
                 if !self.lexer.resolve(&probe.probed, &probe.probed_copies) {
+                    // (it's the program that's read now)
+                    members = Some(std::mem::take(&mut probe.class_members));
                     break;
                 }
                 let (is_runtime, file) = (self.is_runtime, self.file.clone());
@@ -957,11 +961,11 @@ impl Parser {
             }
         }
         crate::fast::done("tokens made, generics found");
-        self.written_out = self.probing
-            && self.lexer.sources.files.iter().all(|f| !f.library || super::generics::WRITTEN_OUT.contains(&f.name.as_str()))
-            && !self.lexer.generics.as_ref().is_some_and(|g| g.has_operators());
+        self.written_out = self.probing && self.lexer.written_out();
         self.prescan();
-        if !self.first_pass && !self.struct_names.is_empty() {
+        if let Some(members) = members {
+            self.class_members = members;
+        } else if !self.first_pass && !self.struct_names.is_empty() {
             self.find_class_members();
         }
         let mut nodes = self.parse_items();

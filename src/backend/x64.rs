@@ -385,13 +385,11 @@ pub fn generate<'a, R: Send>(
         return vec![then(way, asm, libraries)];
     }
     // (each with types of its own, which keep what they find as they go)
-    let owned: Vec<Types> = made.iter().map(|_| types.another()).collect();
-    struct Way<'t, 'n>(CodeGen<'t>, HashMap<&'n str, Arc<Made>>);
-    // SAFETY: as in `ahead`.
-    unsafe impl Send for Way<'_, '_> {}
-    let made: Vec<Way> = made.into_iter().zip(&owned).map(|((cg, ahead), types)| Way(CodeGen { types, ..cg }, ahead)).collect();
-    let finish = |way: Way| {
-        let Way(cg, ahead) = way;
+    let mut owned: Vec<Types> = made.iter().map(|_| types.another()).collect();
+    type Way<'t, 'n> = (Lent<'t>, HashMap<&'n str, Arc<Made>>);
+    let made: Vec<Way> = made.into_iter().zip(&mut owned).map(|((cg, ahead), types)| (Lent::new(cg, types), ahead)).collect();
+    let finish = |(lent, ahead): Way| {
+        let cg = lent.take();
         let way = (cg.inline_call, cg.once_limit);
         let (asm, libraries) = whole(cg, nodes, ahead);
         then(way, asm, libraries)
@@ -465,24 +463,19 @@ fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a HashMap<
 
     // (each looks through the whole program, and none needs another's: all at once, in a big one. What `cg`
     // knows goes to each with types of its own, as in `parts`)
-    struct Lent<'t>(CodeGen<'t>);
-    // SAFETY: as in `ahead`.
-    unsafe impl Send for Lent<'_> {}
     let optimized = opt >= Opt::O1;
-    let owned: Vec<Types> = (0..4).map(|_| types.another()).collect();
-    let mut lent = owned.iter().map(|types| Lent(CodeGen { types, ..cg.clone() }));
+    let mut owned: Vec<Types> = (0..4).map(|_| types.another()).collect();
+    let mut lent = owned.iter_mut().map(|types| Lent::new(cg.clone(), types));
     let mut lent = || lent.next().expect("one each");
     let (for_results, for_kinds, for_globals, for_tables) = (lent(), lent(), lent(), lent());
     let runtime_text = functions.contains_key("main");
     crate::fast::together(nodes.len(), 9, |at_once| {
         let results_read = at_once.start(move || {
-            let lent = for_results;
-            lir::results_read(&lent.0, nodes)
+            lir::results_read(&for_results.take(), nodes)
         });
         // (what `lir` makes the functions with: all but a very big one, see `lir::supported`)
         let supported = at_once.start(move || {
-            let lent = for_kinds;
-            let cg = &lent.0;
+            let cg = &for_kinds.take();
             let kinds: HashMap<&str, common::VarKind> = cg.globals.iter().map(|g| (g.name.as_str(), g.kind)).collect();
             let supported = cg.parts(nodes, |cg, part| {
                 let supported = part.iter().filter_map(|n| match n {
@@ -501,16 +494,14 @@ fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a HashMap<
         // (these are for what `-O0` doesn't do)
         let globals = optimized.then(|| {
             at_once.start(move || {
-                let mut lent = for_globals;
-                let cg = &mut lent.0;
+                let cg = &mut for_globals.take();
                 cg.private_globals = Arc::new(crate::incremental::settle_global_names("private", lir::private_globals(cg, nodes)));
                 (cg.private_globals.clone(), lir::touched_globals(cg, nodes))
             })
         });
         let recursive = optimized.then(|| at_once.start(move || lir::recursive(nodes)));
         let tables = at_once.start(move || {
-            let lent = for_tables;
-            lir::read_only_tables(&lent.0, nodes)
+            lir::read_only_tables(&for_tables.take(), nodes)
         });
         cg.results_read = Arc::new(crate::incremental::settle_names("results read", results_read.get()));
         cg.lir = Arc::new(crate::incremental::settle_functions("made by lir", supported.get()));
@@ -1140,6 +1131,97 @@ struct CodeGen<'a> {
     lane_numbers: bool,
 }
 
+/// What makes a part of the program's code for another thread.
+mod lent {
+    use super::{CodeGen, Types};
+
+    pub(super) struct Lent<'t>(CodeGen<'t>);
+
+    // SAFETY: all that keeps it on one thread is its types, which keep what they find as they go: `new` has them as
+    // `&mut`, so nothing else can use them for as long as this may. That it's all is for the compiler to say, see
+    // `all_else_is_sent`.
+    unsafe impl Send for Lent<'_> {}
+
+    impl<'t> Lent<'t> {
+        /// `made`, with `types` for its own.
+        pub(super) fn new(made: CodeGen<'t>, types: &'t mut Types) -> Lent<'t> {
+            Lent(CodeGen { types, ..made })
+        }
+
+        /// It, on the thread that has it now.
+        pub(super) fn take(self) -> CodeGen<'t> {
+            self.0
+        }
+    }
+
+    /// Never called: it's no program if something but the types has to stay on one thread. (Each field is named, so a
+    /// new one has to be put here.)
+    #[allow(dead_code)]
+    fn all_else_is_sent(made: CodeGen, own: Types) {
+        fn sent<T: Send>(_: T) {}
+        #[rustfmt::skip]
+        let CodeGen {
+            types: _,
+            opt, cpu, lir, results_read, inline, leaf_inline, recursive, unused_params, unkept, private_globals,
+            touched_globals, tables, inline_call, once_limit, others, looked, asked, static_texts, runtime_printf,
+            shared_text, called, inlined, shadow, shadow_used, frameless, unused, d, functions, range_fails,
+            last_check, assigned_at_once, zero_fails, null_fails, trapping, trap_now, traps, trap_stubs, literals,
+            literal_ids, labels, out, depth, loops, returns, returns_ty, runtime, c_functions, globals, lane_numbers,
+        } = made;
+        sent(own);
+        sent(opt);
+        sent(cpu);
+        sent(lir);
+        sent(results_read);
+        sent(inline);
+        sent(leaf_inline);
+        sent(recursive);
+        sent(unused_params);
+        sent(unkept);
+        sent(private_globals);
+        sent(touched_globals);
+        sent(tables);
+        sent(inline_call);
+        sent(once_limit);
+        sent(others);
+        sent(looked);
+        sent(asked);
+        sent(static_texts);
+        sent(runtime_printf);
+        sent(shared_text);
+        sent(called);
+        sent(inlined);
+        sent(shadow);
+        sent(shadow_used);
+        sent(frameless);
+        sent(unused);
+        sent(d);
+        sent(functions);
+        sent(range_fails);
+        sent(last_check);
+        sent(assigned_at_once);
+        sent(zero_fails);
+        sent(null_fails);
+        sent(trapping);
+        sent(trap_now);
+        sent(traps);
+        sent(trap_stubs);
+        sent(literals);
+        sent(literal_ids);
+        sent(labels);
+        sent(out);
+        sent(depth);
+        sent(loops);
+        sent(returns);
+        sent(returns_ty);
+        sent(runtime);
+        sent(c_functions);
+        sent(globals);
+        sent(lane_numbers);
+    }
+}
+use lent::Lent;
+
 impl<'a> CodeGen<'a> {
     /// Function `name`, if its code goes in place of calls (always, or in loops only: see `lir::inlined`).
     fn put_in_place(&self, name: &str) -> Option<(&'a IRNode, bool)> {
@@ -1631,12 +1713,8 @@ impl CodeGen<'_> {
         }
         let work = Mutex::new(work);
         let more = std::sync::Condvar::new();
-        let types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
-        struct Lent<'t>(CodeGen<'t>);
-        // SAFETY: all that keeps it on one thread is its types, which keep what they find as they go: each has
-        // `types` of its own here, which only the thread that takes it uses.
-        unsafe impl Send for Lent<'_> {}
-        let own: Vec<Mutex<Option<Lent>>> = types.iter().map(|types| Mutex::new(Some(Lent(CodeGen { types, runtime: BTreeSet::new(), called: BTreeSet::new(), ..self.clone() })))).collect();
+        let mut types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
+        let own: Vec<Mutex<Option<Lent>>> = types.iter_mut().map(|types| Mutex::new(Some(Lent::new(CodeGen { runtime: BTreeSet::new(), called: BTreeSet::new(), ..self.clone() }, types)))).collect();
         // (a thread that panics ends the wait of the others)
         struct Busy<'w, 'n>(&'w Mutex<Work<'n>>, &'w std::sync::Condvar);
         impl Drop for Busy<'_, '_> {
@@ -1647,7 +1725,7 @@ impl CodeGen<'_> {
         }
         let known = &*kept;
         let made = crate::fast::abreast(threads, |i| {
-            let Lent(mut cg) = own[i].lock().unwrap().take().expect("one each");
+            let mut cg = own[i].lock().unwrap().take().expect("one each").take();
             let globals = cg.globals.len();
             let mut made: Vec<(&str, Arc<Made>)> = Vec::new();
             let mut new: Vec<(&str, Asked, Arc<Made>)> = Vec::new();
@@ -1734,15 +1812,12 @@ impl CodeGen<'_> {
         if threads < 2 {
             return vec![work(self, nodes)];
         }
-        let types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
-        struct Lent<'t>(CodeGen<'t>);
-        // SAFETY: as in `ahead`.
-        unsafe impl Send for Lent<'_> {}
-        let own: Vec<Mutex<Option<Lent>>> = types.iter().map(|types| Mutex::new(Some(Lent(CodeGen { types, ..self.clone() })))).collect();
+        let mut types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
+        let own: Vec<Mutex<Option<Lent>>> = types.iter_mut().map(|types| Mutex::new(Some(Lent::new(self.clone(), types)))).collect();
         let parts: Vec<&[IRNode]> = nodes.chunks(nodes.len().div_ceil(threads * 4)).collect();
         let next = AtomicUsize::new(0);
         let made = crate::fast::abreast(threads, |i| {
-            let Lent(cg) = own[i].lock().unwrap().take().expect("one each");
+            let cg = own[i].lock().unwrap().take().expect("one each").take();
             let mut made = Vec::new();
             loop {
                 let at = next.fetch_add(1, Ordering::Relaxed);

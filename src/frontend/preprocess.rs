@@ -3120,8 +3120,16 @@ impl TokenStream {
         if !generics.open_calls(&self.tokens) && !generics.may_grow(&self.tokens) {
             return None;
         }
-        let tokens = generics.probe(&self.tokens);
+        // (the bodies the parser would step over: see `written_out`)
+        let written_out = self.written_out();
+        let tokens = generics.probe(&self.tokens, |at| written_out && self.sources.in_library(at));
         Some(TokenStream { end: tokens.len().saturating_sub(1), tokens: Arc::new(tokens), next: 0, errors: Vec::new(), ..self.clone() })
+    }
+
+    /// Whether the libraries' functions needn't be read past what they take and give to find which copies of generics
+    /// are used: theirs are written out (see `generics::WRITTEN_OUT`).
+    pub(crate) fn written_out(&self) -> bool {
+        self.sources.files.iter().all(|f| !f.library || super::generics::WRITTEN_OUT.contains(&f.name.as_str())) && !self.generics.as_ref().is_some_and(|g| g.has_operators())
     }
 
     /// The calls in `found` made calls of the copies for their types (see `Generics::resolve`),
