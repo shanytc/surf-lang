@@ -1,0 +1,209 @@
+// Texts in a row, for a list of them that a function only adds to and goes through (see `texts.rs`, which has such a list
+// be this): one after the other in blocks of its own, each after a byte that says how many bytes it has, with nothing
+// before or after, where a text by itself has a block of its own, and the list its address. Where every eighth one is
+// is kept, and those after it are found from there. The byte has 64 added where they aren't all ASCII. A text longer than
+// 59 bytes stays where it is: a byte 254, and its address. Where a block ends with others of the eight to come there's a
+// byte 255, and where the next is.
+struct __sf_Texts {
+    starts: **u8,       // where each eighth text is
+    count: int,
+    room: int,          // how many `starts` there's room for
+    at: *u8,            // where the next goes, before `end`: from there 80 bytes have room
+    end: *u8,
+    blocks: *u8,        // the last block, which starts with where the one before it is
+    size: int,
+    held: int,          // whether there are any longer ones
+    next: int,          // one after the text last asked for, and where it is
+    near: *u8,
+    seen: *u8,          // two blocks the texts given are put in by turns, where nothing else holds the one there by then
+    other: *u8,
+}
+
+impl __sf_Texts {
+    fn new() -> __sf_Texts {
+        return __sf_Texts { starts: null, count: 0, room: 0, at: null, end: null, blocks: null, size: 256, held: 0, next: 0, near: null, seen: null, other: null };
+    }
+
+    fn block_slow(&mut self) {
+        if self.size < 1048576 { self.size *= 2; }
+        let block: *u8 = malloc(self.size);
+        *(block as **u8) = self.blocks;
+        self.blocks = block;
+        let first = block + sizeof(*u8);
+        if (self.count & 7) != 0 {
+            *self.at = 255u8;
+            *((self.at + 1) as **u8) = first;
+        }
+        self.at = first;
+        self.end = block + self.size - 80;
+    }
+
+    fn starts_slow(&mut self) {
+        if self.room >= 268435456 {
+            fflush(0);
+            __sf_say("error: a list holds 2147483647 values at most\n");
+            exit(1);
+        }
+        self.room = self.room == 0 ? 8 : self.room * 2;
+        self.starts = realloc(self.starts as *u8, self.room as i64 * sizeof(*u8)) as **u8;
+    }
+
+    fn add(&mut self, s: str) {
+        if self.at >= self.end { self.block_slow(); }
+        let count = self.count;
+        let at = self.at;
+        if (count & 7) == 0 {
+            if (count >> 3) == self.room { self.starts_slow(); }
+            self.starts[(count >> 3) as u32] = at;
+        }
+        self.count = count + 1;
+        let v = *(&s as **u8);
+        let n = __sf_str_size(v);
+        if sizeof(*u8) == 8 && n < 8 {
+            *(at as *u64) = v as u64;
+            *at = n as u8;
+            self.at = at + n + 1;
+        } else if n > 59 {
+            __sf_str_retain(v);
+            *at = 254u8;
+            *((at + 1) as **u8) = v;
+            self.held = 1;
+            self.at = at + 1 + sizeof(*u8);
+        } else {
+            *at = (__sf_str_len(v) == n ? n : n + 64) as u8;
+            memcpy(at + 1, v, n);
+            self.at = at + n + 1;
+        }
+    }
+
+    // Where the next text's bytes go, and that they're there, up to `end`: 59 at most, all ASCII (numbers are written there
+    // 8 bytes at a time).
+    fn start(&mut self) -> *u8 {
+        if self.at >= self.end { self.block_slow(); }
+        let count = self.count;
+        if (count & 7) == 0 {
+            if (count >> 3) == self.room { self.starts_slow(); }
+            self.starts[(count >> 3) as u32] = self.at;
+        }
+        return self.at + 1;
+    }
+
+    fn put(&mut self, end: *u8) {
+        let at = self.at;
+        *at = (end - at - 1) as u8;
+        self.at = end;
+        self.count += 1;
+    }
+
+    // What's been put together at `built` (see `__sf_fmt_new`), as the next text.
+    fn add_built(&mut self, built: *u8) {
+        let n = *((built + 4) as *int);
+        if n > 59 {
+            let s = "";
+            *(&s as **u8) = __sf_fmt_done(built);
+            self.add(s);
+            return;
+        }
+        let from = built + 8;
+        let to = self.start();
+        memcpy(to, from, 64);
+        // (a byte over 127: not all ASCII)
+        let high: u64 = 0;
+        let i = 0;
+        while i + 8 <= n {
+            high |= *((from + i) as *u64);
+            i += 8;
+        }
+        if i < n { high |= *((from + i) as *u64) << (64 - (n - i) * 8); }
+        *self.at = ((high & 0x8080808080808080u64) == 0u64 ? n : n + 64) as u8;
+        self.at = to + n;
+        self.count += 1;
+        __sf_fmt_free(built);
+    }
+
+    // Text `i`, one of them.
+    fn get(&mut self, i: int) -> str {
+        let at = self.near;
+        if i != self.next || (i & 7) == 0 {
+            at = self.starts[(i >> 3) as u32];
+            for _ in 0..i & 7 { at = self.after(at); }
+            if self.seen == null {
+                self.seen = __sf_str_new(64);
+                self.other = __sf_str_new(64);
+            }
+        }
+        if *at == 255u8 { at = *((at + 1) as **u8); }
+        self.next = i + 1;
+        let s = "";
+        let n = *at as int;
+        if n > 59 { return self.other_slow(at); }
+        self.near = at + n + 1;
+        if sizeof(*u8) == 8 && n < 8 {
+            if n != 0 { *(&s as **u8) = __sf_short_in(at + 1, n); }
+            return s;
+        }
+        let v = self.seen;
+        self.seen = self.other;
+        self.other = v;
+        if *((v - 12) as *int) != 1 {
+            *(&s as **u8) = __sf_str_from(at + 1, n);
+            return s;
+        }
+        *((v - 12) as *int) = 2;
+        *((v - 8) as *int) = n;
+        memcpy(v, at + 1, 64);
+        v[n] = 0u8;
+        *(&s as **u8) = v;
+        return s;
+    }
+
+    // The text at `at`, one that isn't all ASCII, or a longer one.
+    fn other_slow(&mut self, at: *u8) -> str {
+        self.near = self.after(at);
+        let s = "";
+        if *at == 254u8 {
+            *(&s as **u8) = __sf_str_retain(*((at + 1) as **u8));
+        } else {
+            *(&s as **u8) = __sf_str_from(at + 1, *at as int & 63);
+        }
+        return s;
+    }
+
+    // Where the one after the text at `at` is, or what says where it is.
+    fn after(&self, at: *u8) -> *u8 {
+        if *at == 255u8 { at = *((at + 1) as **u8); }
+        let n = *at as int;
+        return at + 1 + (n == 254 ? sizeof(*u8) as int : n & 63);
+    }
+
+    // Text `i`, counted from the end where it's below 0; stops the program at `place` where there's none.
+    fn at_index(&mut self, i: i64, place: *u8) -> str {
+        let near = i < -2147483648i64 ? -2147483648 : i > 2147483647i64 ? 2147483647 : i as int;
+        return self.get(__sf_list_index(near, self.count, place));
+    }
+}
+
+impl Drop for __sf_Texts {
+    fn drop(&mut self) {
+        if self.held != 0 {
+            let at = self.starts[0];
+            for i in 0..self.count {
+                if (i & 7) == 0 { at = self.starts[(i >> 3) as u32]; }
+                if *at == 255u8 { at = *((at + 1) as **u8); }
+                if *at == 254u8 { __sf_str_release(*((at + 1) as **u8)); }
+                at = self.after(at);
+            }
+        }
+        if self.seen != null {
+            __sf_str_release(self.seen);
+            __sf_str_release(self.other);
+        }
+        let block = self.blocks;
+        while block != null {
+            let before = *(block as **u8);
+            free(block);
+            block = before;
+        }
+        free(self.starts);
+    }
+}

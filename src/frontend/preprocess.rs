@@ -28,6 +28,8 @@ type Tok = (Token, Span);
 
 /// Lists, written in Surf (added to a program that uses them).
 const LISTS: &str = include_str!("lists.sf");
+/// a list of texts kept one after the other (see `texts.rs`), added to a program that has a list of them
+const TEXTS: &str = include_str!("texts.sf");
 
 /// Arrays' functions, written in Surf (added to a program that may call one: see `may_use_arrays`).
 const ARRAYS: &str = include_str!("arrays.sf");
@@ -92,7 +94,7 @@ fn built_in_module(name: &str) -> bool {
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 23] = ["bits.sf", "random.sf", "orders.sf", "ordering.sf", "result.sf", "search.sf", "heap.sf", "deque.sf", "ranges.sf", "vectors.sf", "args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+pub const LIBRARIES: [&str; 24] = ["texts.sf", "bits.sf", "random.sf", "orders.sf", "ordering.sf", "result.sf", "search.sf", "heap.sf", "deque.sf", "ranges.sf", "vectors.sf", "args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
 
 /// Tuples as other languages write them, made Surf's `TupleN<...>` (see `tuples.sf`): Python's
 /// `tuple[int, str]` and `Tuple[int, str]`, C++'s `std::pair<A, B>` and `std::tuple<...>`;
@@ -1123,7 +1125,7 @@ pub fn library_struct(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let mut names = HashSet::default();
-        for text in [RESULT, SEARCH, HEAP, DEQUE, RANGES, VECTORS, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [RESULT, SEARCH, HEAP, DEQUE, RANGES, VECTORS, LISTS, TEXTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
                 if let Some(rest) = line.strip_prefix("struct ") {
@@ -1147,7 +1149,7 @@ pub fn library_function(name: &str) -> bool {
         let mut names = HashSet::default();
         // (the functions written at the top level: not the methods in an `impl`, whose IR names
         // are their struct's, as a program's own functions can be named the same)
-        for text in [RESULT, SEARCH, HEAP, DEQUE, RANGES, VECTORS, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [RESULT, SEARCH, HEAP, DEQUE, RANGES, VECTORS, LISTS, TEXTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 if let Some(rest) = line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")) {
                     let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -3440,8 +3442,17 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         // `arrays.sf`), and lists if one may make a list (not the runtime: it has none of a
         // program's arrays, nor its lists)
         let (arrays, listing) = if name == super::runtime::FILE { (false, false) } else { may_use_arrays(&p.out) };
+        let texts = any
+            && p.out.windows(3).any(|w| {
+                (is_word(&w[0].0, "List") || is_word(&w[0].0, "list"))
+                    && matches!(w[1].0, Token::Less | Token::LBracket)
+                    && matches!(&w[2].0, Token::Identifier(t) if matches!(t.as_str(), "string" | "str" | "String"))
+            });
         if any || listing {
             p.file("lists.sf", LISTS, &dir, None);
+        }
+        if texts {
+            p.file("texts.sf", TEXTS, &dir, None);
         }
         if arrays {
             p.file("arrays.sf", ARRAYS, &dir, None);

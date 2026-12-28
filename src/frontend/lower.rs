@@ -3237,7 +3237,7 @@ impl Lowering<'_> {
                 out.push(statement(e));
             }
             IRNode::Eval(e) => {
-                let e = match self.made_in_list(e) {
+                let e = match self.made_in_list(e).or_else(|| self.written_in_row(e)) {
                     Some(made) => made,
                     None => self.expr(e),
                 };
@@ -4719,8 +4719,14 @@ impl Lowering<'_> {
         if let Some(most) = self.most_formatted(&pieces, &args[args.len().min(1)..]) {
             return self.format_in_place(&pieces, &args[1..], most);
         }
+        let built = self.built(pieces, args.get(1..).unwrap_or_default());
+        call("__sf_fmt_done", vec![built])
+    }
+
+    /// `pieces` with `values` in their placeholders, each added to what's built so far.
+    fn built(&mut self, pieces: Vec<Piece>, values: &[Expr]) -> Expr {
         let mut built = call("__sf_fmt_new", Vec::new());
-        let mut values = args.iter().skip(1);
+        let mut values = values.iter();
         for piece in pieces {
             built = match piece {
                 Piece::Text(text) => {
@@ -4733,7 +4739,7 @@ impl Lowering<'_> {
                 },
             };
         }
-        call("__sf_fmt_done", vec![built])
+        built
     }
 
     /// The most bytes `pieces` can take with `values` in their placeholders, if that's known and few:
@@ -4773,7 +4779,66 @@ impl Lowering<'_> {
         // written 8 bytes at a time)
         let place = self.temp(Type::Array(Box::new(Type::U64), most.div_ceil(8) + 3));
         let start = bin(cast(address_of(Expr::Variable(place)), bytes()), Token::Plus, int(8));
-        let mut end = start.clone();
+        let (end, ascii) = self.pieces_at(start.clone(), pieces, values);
+        call(if ascii { "__sf_pieces_ascii" } else { "__sf_pieces" }, vec![end, start])
+    }
+
+    /// `rows.add(f"id{n}")`, texts in a row (see `texts.rs`): the pieces are written where the text stays, with no
+    /// string made of them first. Where they're sure to fit, and to be ASCII.
+    fn written_in_row(&mut self, e: &Expr) -> Option<Expr> {
+        let Expr::Method { receiver, method, args } = e else { return None };
+        let (Expr::Variable(list), [value]) = (&**receiver, &args[..]) else { return None };
+        if method != "add" || !matches!(self.types.var(list).resolved(), Ty::Struct(s) if s == super::texts::TEXTS) {
+            return None;
+        }
+        let (mut pieces, mut values) = (Vec::new(), Vec::new());
+        self.pieces_of(value, &mut pieces, &mut values)?;
+        let (pieces, values) = (pieces, &values[..]);
+        let row = || address_of(Expr::Variable(list.clone()));
+        // (a text by itself is added as it is: `texts.sf` does that too)
+        if pieces.len() < 2 && !values.first().is_some_and(|v| self.types.of(v).resolved() != Ty::Str) {
+            return None;
+        }
+        let ascii = pieces.iter().all(|p| !matches!(p, Piece::Text(text) if !text.is_ascii())) && !values.iter().any(|v| self.types.of(v).resolved() == Ty::Char);
+        if !ascii || !self.most_formatted(&pieces, values).is_some_and(|most| most <= super::texts::MOST) {
+            let built = self.built(pieces, values);
+            return Some(call(super::texts::ADD_BUILT, vec![row(), built]));
+        }
+        let start = call(super::texts::START, vec![row()]);
+        let (end, _) = self.pieces_at(start, &pieces, values);
+        Some(call(super::texts::PUT, vec![row(), end]))
+    }
+
+    /// The pieces of text `e`, and the values in them, if it's put together from some: `"id" + str(n)`, or what `format`
+    /// makes.
+    fn pieces_of(&self, e: &Expr, pieces: &mut Vec<Piece>, values: &mut Vec<Expr>) -> Option<()> {
+        match unmarked(e) {
+            Expr::Literal(Literal::String(text)) => pieces.push(Piece::Text(text.clone())),
+            Expr::Call { name, args } if name == strings::FORMAT => {
+                let Some(Expr::Literal(Literal::String(template))) = args.first() else { return None };
+                pieces.extend(format::parse_braces(template));
+                values.extend(args[1..].iter().cloned());
+            }
+            Expr::Cast { expr, ty: Type::String } => {
+                pieces.push(Piece::Hole(Hole { percent: false, flags: String::new(), width: None, precision: None, conversion: None, long: false }));
+                values.push((**expr).clone());
+            }
+            Expr::Binary { left, op: Token::Plus, right } if self.types.of(left).resolved() == Ty::Str => {
+                self.pieces_of(left, pieces, values)?;
+                self.pieces_of(right, pieces, values)?;
+            }
+            // (any other text, as it is)
+            e if self.types.of(e).resolved() == Ty::Str => {
+                pieces.push(Piece::Hole(Hole { percent: false, flags: String::new(), width: None, precision: None, conversion: None, long: false }));
+                values.push(e.clone());
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    /// `pieces` written from `end` on: where they end, and whether they're all ASCII.
+    fn pieces_at(&mut self, mut end: Expr, pieces: &[Piece], values: &[Expr]) -> (Expr, bool) {
         let mut ascii = true;
         let mut values = values.iter();
         for piece in pieces {
@@ -4813,7 +4878,7 @@ impl Lowering<'_> {
                 }
             };
         }
-        call(if ascii { "__sf_pieces_ascii" } else { "__sf_pieces" }, vec![end, start])
+        (end, ascii)
     }
 
     /// `value` shown in placeholder `hole`, added to the pieces `built` so far.

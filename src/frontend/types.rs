@@ -1747,7 +1747,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     pub fn returns(&self, func: &str) -> Ty {
         match self.returns.get(func) {
             Some(t) => t.clone(),
-            None if matches!(func, "__sf_block") || super::clib::gives_pointer(func) => Ty::ptr_to(Ty::Unknown),
+            None if matches!(func, "__sf_block" | "__sf_str_new") || super::clib::gives_pointer(func) => Ty::ptr_to(Ty::Unknown),
             None if super::clib::gives_text(func) => Ty::ptr_to(Ty::U8),
             // (a thread's handle, and which thread this is: as big as an address, see `threads.sf`)
             None if matches!(func, "GetCommandLineW" | "CreateThread" | "pthread_self" | "__sf_atomic_load_ptr" | "__sf_atomic_cas_ptr") => Ty::ptr_to(Ty::U8),

@@ -11,6 +11,7 @@ pub mod runtime;
 pub mod by_cpu;
 pub mod by_value;
 pub mod strings;
+pub mod texts;
 pub mod structs;
 pub mod cells;
 mod generics;

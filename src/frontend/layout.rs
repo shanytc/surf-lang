@@ -28,7 +28,7 @@ type Functions = HashMap<String, (Vec<(String, Type)>, Type)>;
 const LEAST: i64 = 24;
 
 /// The methods that put a struct at a list's end, and those that do the same to both parts.
-const APPEND: [&str; 4] = ["append", "push", "push_back", "add"];
+pub(super) const APPEND: [&str; 4] = ["append", "push", "push_back", "add"];
 const BOTH: [&str; 2] = ["clear", "reserve"];
 
 /// What's known of one struct's lists in one function.
@@ -52,6 +52,7 @@ struct Read {
 
 /// Split the lists of the program's functions `nodes` it's worth it for.
 pub fn split(nodes: &mut Vec<IRNode>, functions: &mut Functions, defs: &mut Defs) {
+    super::texts::together(nodes, defs);
     let mut made: HashMap<String, String> = HashMap::default();
     // the whole program's, where every use of them allows it
     let own: Vec<usize> = (0..nodes.len()).filter(|i| written(&nodes[*i])).collect();
@@ -84,7 +85,7 @@ pub fn split(nodes: &mut Vec<IRNode>, functions: &mut Functions, defs: &mut Defs
 }
 
 /// Whether `node` is the program's own: not Surf's runtime's, nor its libraries'.
-fn written(node: &IRNode) -> bool {
+pub(super) fn written(node: &IRNode) -> bool {
     match node {
         IRNode::Function { name, .. } => match super::structs::method_parts(name) {
             // (`List<Order>`'s are the library's `List`'s)
@@ -646,7 +647,7 @@ impl<'a> Lists<'a> {
 }
 
 /// The variables a loop's step counts up or down.
-fn counters(step: &[IRNode]) -> HashSet<String> {
+pub(super) fn counters(step: &[IRNode]) -> HashSet<String> {
     step.iter()
         .filter_map(|n| match n {
             IRNode::Assign { name, value: Expr::Binary { left, op: Token::Plus | Token::Minus, right } }
@@ -660,7 +661,7 @@ fn counters(step: &[IRNode]) -> HashSet<String> {
 }
 
 /// Whether `index` goes through a list in order in the innermost loop.
-fn in_order(index: &Expr, loops: &[HashSet<String>]) -> bool {
+pub(super) fn in_order(index: &Expr, loops: &[HashSet<String>]) -> bool {
     let Some(counters) = loops.last() else { return false };
     match unchecked(index) {
         Expr::Variable(v) => counters.contains(v),

@@ -1,0 +1,137 @@
+// Lists of texts that a function only adds to and goes through, kept one after the other (see `texts.rs`): of every
+// size, in order, by number and from the end, held after the list is gone, and lists made again and again.
+
+fn many(count: int, wide: int) -> u64 {
+    let v: list[str] = [];
+    for i in 0..count {
+        v.append(f"{i * wide}");
+    }
+    let sum: u64 = 0;
+    for s in v {
+        sum = sum * 31 + len(s) as u64;
+        if s.ends_with("7") { sum += 1; }
+    }
+    return sum;
+}
+
+// (texts of 0 to 130 bytes: some short, some that stay where they are)
+fn sizes(count: int) -> u64 {
+    let v: list[str] = [];
+    let grown = "";
+    for i in 0..count {
+        v.append(grown + "");
+        grown += "abcdefghij"[i % 10];
+        if len(grown) > 130 { grown = ""; }
+    }
+    let sum: u64 = 0;
+    for s in v {
+        sum = sum * 131 + len(s) as u64;
+        if len(s) > 0 { sum += s[-1] as u64; }
+    }
+    return sum + len(v) as u64;
+}
+
+fn accents(count: int) -> int {
+    let v: list[str] = [];
+    let ends = ["ü", "u", "u"];
+    for i in 0..count {
+        v.append(f"né{i}" + ends[i % 3]);
+    }
+    let sum = 0;
+    for s in v { sum += len(s); if s.ends_with("ü") { sum += 1000; } }
+    return sum;
+}
+
+// (what's read is held by something else when the next is)
+fn held(count: int) -> int {
+    let v: list[str] = [];
+    for i in 0..count { v.append(f"text number {i}"); }
+    let last = "";
+    let before = "";
+    let same = 0;
+    let kept: list[str] = [];
+    for s in v {
+        if before != "" && len(before) <= len(last) && len(last) <= len(s) { same += 1; }
+        before = last;
+        last = s;
+        if s.ends_with("9") { kept.append(s); }
+    }
+    print(before, " ", last, " ", len(kept), " ", kept[0], " ", kept[-1]);
+    return same;
+}
+
+fn changed(count: int) -> int {
+    let v: list[str] = [];
+    for i in 0..count { v.append(f"some text {i}"); }
+    let sum = 0;
+    for s in v {
+        let t = s;
+        t += "!";
+        sum += len(t) - len(s);
+    }
+    print(v[0], " ", v[7], " ", v[8], " ", v[-1], " ", v[-9], " ", len(v));
+    return sum;
+}
+
+fn none(count: int) -> int {
+    let v: list[str] = [];
+    for i in 0..count { v.append(f"{i}"); }
+    let sum = 0;
+    for s in v { sum += len(s); }
+    return sum + len(v);
+}
+
+fn few(count: int) -> int {
+    let v: list[str] = [];
+    for i in 0..count { v.append(f"{i} of a few"); }
+    let sum = 0;
+    for s in v { sum += len(s); }
+    return sum + len(v);
+}
+
+// (C++'s way: empty where it's declared)
+fn cpp(count: int) -> int {
+    std::vector<std::string> v;
+    for (int i = 0; i < count; i++) { v.push_back("name " + std::to_string(i * 7)); }
+    int sum = 0;
+    for (const auto& s : v) { sum += s.size(); }
+    return sum + v.size();
+}
+
+// (a loop that changes them: a list as others are)
+fn through(count: int) -> int {
+    std::vector<std::string> v;
+    for (int i = 0; i < count; i++) { v.push_back("name " + std::to_string(i)); }
+    for (auto& s : v) { s += "!"; }
+    int sum = 0;
+    for (const auto& s : v) { sum += s.size(); if (s.ends_with("!")) { sum += 1; } }
+    return sum;
+}
+
+// (in a loop: a list as others are)
+fn often(count: int) -> int {
+    let v: list[str] = [];
+    for i in 0..count { v.append(f"{i} of {count}"); }
+    let sum = 0;
+    for s in v { sum += len(s); }
+    return sum;
+}
+
+fn main() {
+    print(none(0), " ", few(9), " ", many(100000, 21474));
+    print(sizes(5000), " ", cpp(5000), " ", through(500));
+    print(accents(5000));
+    print(held(3000));
+    print(changed(3000));
+    let all = 0;
+    for i in 0..2000 { all += often(i % 40); }
+    print(all);
+    // (in a loop: each round's its own)
+    let total = 0;
+    for round in 0..50 {
+        let v: list[str] = [];
+        for i in 0..round * 3 { v.append(f"r{round} number {i}"); }
+        for s in v { total += len(s); }
+    }
+    print(total);
+}

@@ -135,6 +135,30 @@ fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
     assert!(failures.is_empty(), "{} builds failed:\n\n{}\n", failures.len(), failures.join("\n\n"));
 }
 
+/// A list of texts that's only added to and gone through is kept as its texts in a row (`texts.rs`), whichever language's
+/// way it's written: its answers are the same as any list's, so nothing else would say that it no longer is.
+#[test]
+fn lists_of_texts_are_kept_in_a_row() {
+    let programs = [
+        ("python", "fn main() { let v: list[str] = []; for i in 0..3000 { v.append(f\"name {i}\"); } let n = 0; for s in v { n += len(s); } print(n); }"),
+        ("rust", "fn main() { let mut v: Vec<String> = Vec::new(); for i in 0..3000 { v.push(format!(\"name {}\", i)); } let mut n = 0; for s in &v { n += s.len(); } print(n); }"),
+        (
+            "cpp",
+            "int main() { std::vector<std::string> v; for (int i = 0; i < 3000; i++) { v.push_back(\"name \" + std::to_string(i)); } int n = 0; for (const auto& s : v) { n += s.size(); } print(n); return 0; }",
+        ),
+    ];
+    for (name, text) in programs {
+        let file = common::scratch_dir("texts_in_a_row").join(format!("{name}.sf"));
+        std::fs::write(&file, text).unwrap();
+        for opt in [Opt::O2, Opt::O3, Opt::Os] {
+            let target = Target::WINDOWS_X64;
+            let format = toolchain::default_linker(Backend::NASM, target).input_format();
+            let (asm, _) = common::compile_surf_file(&file, &[], Backend::NASM, target, format, opt).unwrap_or_else(|e| panic!("{name} {}: {e}", opt.name()));
+            assert!(asm.contains("__sf_Texts"), "{name} {}: a list as others are", opt.name());
+        }
+    }
+}
+
 /// What only other systems run is checked here for a mistake that would crash it, at each level that
 /// makes the code another way. 64-bit functions have no frame pointer: each one pushes the
 /// registers it must give back, makes its frame once (`sub rsp`), and undoes exactly that before
