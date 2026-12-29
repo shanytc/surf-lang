@@ -327,6 +327,11 @@ pub fn link(linked: Linked) {
     *LINKED.lock().unwrap() = Some(linked);
 }
 
+/// What the code of those of the program made last says of what isn't in it: functions, variables, texts.
+pub fn named() -> Vec<String> {
+    LINKED.lock().unwrap().iter().flat_map(|l| &l.symbols).filter(|(_, section, ..)| *section == 0).map(|(name, ..)| name.clone()).collect()
+}
+
 /// Those of the program made last, if it calls any.
 pub fn linked() -> Option<Linked> {
     LINKED.lock().unwrap().clone()

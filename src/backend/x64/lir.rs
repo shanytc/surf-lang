@@ -4131,7 +4131,7 @@ fn wide_name(e: &Expr) -> bool {
 /// Whether a call of `name` never comes back: the runtime's ways out for a list's or a queue's index that's out
 /// of range and for a value taken from an empty queue, and C's `exit` (not a function of the program's by that name).
 fn never_returns(cg: &CodeGen, name: &str) -> bool {
-    matches!(name, "__sf_list_outside_slow" | "__sf_queue_out_slow" | "__sf_queue_none_slow") || (name == "exit" && !cg.functions.contains_key(name))
+    matches!(name, "__sf_tell" | "__sf_tell_in" | "__sf_list_outside_slow" | "__sf_queue_out_slow" | "__sf_queue_none_slow") || (name == "exit" && !cg.functions.contains_key(name))
 }
 
 /// Address `e` without the pointer casts around it.
@@ -4668,11 +4668,6 @@ impl<'c, 'a> Lower<'c, 'a> {
         if lower.main && lower.cg.cpu > Cpu::Sse2 {
             // the CPU has what the program was built for (see common::CPU_CHECK)
             lower.call_ins(lower.cg.d.function_symbol(common::CPU_CHECK), Vec::new(), None, false);
-        }
-        if lower.main && lower.cg.trapping {
-            // the failed checks are traps, which this sets up to be caught (see
-            // `CodeGen::trap_handler`)
-            lower.call_ins(lower.cg.d.function_symbol(common::TRAPS_INSTALL), Vec::new(), None, false);
         }
         if lower.main && common::main_sets_utf8(lower.cg.d) {
             // the console reads what's printed as UTF-8 until the program ends (see
@@ -20663,16 +20658,15 @@ impl Emit<'_, '_, '_> {
         self.cg.emit(text);
     }
 
-    /// A trap for the check just compared (see `CodeGen::trapping`): `j<fails>` to a `ud2` after
-    /// the function's code; for the shorter code, `j<holds>` over a `ud2` right there (4 bytes, not
-    /// a jump that may take 6).
+    /// A trap for the check just compared (see `CodeGen::trapping`): `j<fails>` to a call after
+    /// the function's code; for the shorter code, `j<holds>` over a call right there (7 bytes, not
+    /// with a jump that may take 6).
     fn trap(&mut self, fails: &str, holds: &str, kind: u8, (reg, len): (u8, i64), at: &str) {
         let label = self.cg.trap_label();
         if self.f.small {
             let over = self.cg.new_label();
             self.emit(&format!("j{holds} {over}"));
             self.cg.place_trap(&label);
-            self.emit("ud2");
             self.cg.place_label(&over);
         } else {
             self.emit(&format!("j{fails} {label}"));

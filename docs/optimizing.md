@@ -109,24 +109,23 @@ with `error: this program needs a CPU with AVX2 (it was built with --cpu avx2)` 
 them. Every `--cpu` gives the same results, as every level does.
 A program checks every index of an array against its length, every divisor against zero and
 every pointer it uses against null while it runs, and stops with a message when one is wrong.
-On 64-bit Windows and Linux, a check that fails is a trap: a `ud2` (2 bytes)
-after the function's code, or right after the check at `-Os`, instead of code that hands the
-runtime what to report; the program sets up what catches it as it starts (Windows' vectored
-exception handler, Linux's `SIGILL`), and a table in its data says what each trap reports, so the
-message is the same, and the code is 5% to 17% smaller (Words at `-Os`: 2,931 bytes, 2,428 with
-traps). `--no-checks` leaves those checks out, as C does: the code is smaller and faster still,
-and a mistake goes unnoticed.
+On 64-bit Windows and Linux, a check that fails makes one call (5 bytes) after the function's
+code, or right after the check at `-Os`, instead of handing the runtime what to report: where it
+was called from says which check it was, and a table in the program's data what to say of it. A
+program whose checks are all known to hold as it's compiled has none of this. `--no-checks`
+leaves those checks out, as C does: the code is smaller and faster still, and a mistake goes
+unnoticed.
 
 Snake's executables at each level (bytes):
 
 | Target | Backend | `-O0` | `-O2` | `-O2 --no-checks` | `-O3` | `-O3 --no-checks` | `-Os` | `-Os --no-checks` |
 |---|---|---|---|---|---|---|---|---|
-| `windows-x64` | `masm` | 7,168 | 6,656 | 5,120 | 6,656 | 5,120 | 6,144 | 4,096 |
-| `windows-x64` | `nasm` | 7,168 | 6,656 | 5,120 | 6,656 | 5,120 | 6,144 | 4,096 |
-| `windows-x64` | `fasm` | 7,168 | 6,656 | 5,632 | 6,656 | 5,632 | 5,632 | 4,096 |
-| `windows-x86` | `masm` | 13,824 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
-| `windows-x86` | `nasm` | 13,824 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
-| `windows-x86` | `fasm` | 13,824 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
+| `windows-x64` | `masm` | 6,656 | 6,656 | 5,120 | 6,656 | 5,120 | 5,632 | 4,096 |
+| `windows-x64` | `nasm` | 6,656 | 6,656 | 5,120 | 6,656 | 5,120 | 5,632 | 4,096 |
+| `windows-x64` | `fasm` | 6,656 | 6,656 | 5,632 | 6,656 | 5,632 | 5,632 | 4,096 |
+| `windows-x86` | `masm` | 13,312 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
+| `windows-x86` | `nasm` | 13,312 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
+| `windows-x86` | `fasm` | 13,312 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
 
 [`plain.sf`](../examples/snake/plain.sf), the same game written as `snake.c` is, compares the two
 compilers on one program (64-bit Windows): its executable is 5,120 bytes at `-Os` (3,072 with

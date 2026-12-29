@@ -105,11 +105,7 @@ fn __sf_queue_none_slow(what: *u8) {
 
 // The program stopped: there's no value number `i` of `n`.
 fn __sf_queue_out_slow(i: int, n: int) {
-    fflush(0);
-    let text: *u8 = malloc(300);
-    sprintf(text, "error: index %d is out of range for a queue of length %d\n", i, n);
-    __sf_say(text);
-    exit(1);
+    __sf_tell("error: index %d is out of range for a queue of length %d", i as *u8, n as *u8, "", 0, 0);
 }
 
 // Index `i` of `n` values, counted from the end if it's negative; the program stops if there's no such one.

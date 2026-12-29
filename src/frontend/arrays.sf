@@ -103,11 +103,7 @@ fn array_fill<T>(a: *T, n: int, x: T) {
 // `a.swap(i, j)` (Rust): the values at `i` and `j` change places.
 fn array_swap<T>(a: *T, n: int, i: int, j: int) {
     if i < 0 or i >= n or j < 0 or j >= n {
-        fflush(0);
-        let text: *u8 = malloc(300);
-        sprintf(text, "error: index %d is out of range for an array of %d\n", i < 0 or i >= n ? i : j, n);
-        __sf_say(text);
-        exit(1);
+        __sf_tell("error: index %d is out of range for an array of %d", (i < 0 or i >= n ? i : j) as *u8, n as *u8, "", 0, 0);
     }
     array_exchange<T>(a, i, j);
 }
@@ -131,11 +127,7 @@ fn array_exchange<T>(a: *T, i: int, j: int) {
 // `n`, as these do.)
 fn array_rotate_left<T>(a: *T, n: int, k: int) {
     if k < 0 or k > n {
-        fflush(0);
-        let text: *u8 = malloc(300);
-        sprintf(text, "error: can't rotate an array of %d by %d\n", n, k);
-        __sf_say(text);
-        exit(1);
+        __sf_tell("error: can't rotate an array of %d by %d", n as *u8, k as *u8, "", 0, 0);
     }
     if k == 0 or k == n {
         return;
@@ -147,11 +139,7 @@ fn array_rotate_left<T>(a: *T, n: int, k: int) {
 }
 fn array_rotate_right<T>(a: *T, n: int, k: int) {
     if k < 0 or k > n {
-        fflush(0);
-        let text: *u8 = malloc(300);
-        sprintf(text, "error: can't rotate an array of %d by %d\n", n, k);
-        __sf_say(text);
-        exit(1);
+        __sf_tell("error: can't rotate an array of %d by %d", n as *u8, k as *u8, "", 0, 0);
     }
     array_rotate_left<T>(a, n, n - k);
 }

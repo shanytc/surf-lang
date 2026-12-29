@@ -883,11 +883,7 @@ fn __sf_list_last(list: *u8, back: int, size: int, at: *u8) -> *u8 {
 
 // (code generation knows it doesn't return: see `never_returns` in `backend::x64::lir`)
 fn __sf_list_outside_slow(i: int, count: int, at: *u8) {
-    fflush(0);
-    let text: *u8 = malloc(300 + strlen(at));
-    sprintf(text, "error: index %d is out of range for a list of length %d at %s\n", i, count, at);
-    __sf_say(text);
-    exit(1);
+    __sf_tell("error: index %d is out of range for a list of length %d at ", i as *u8, count as *u8, at, 0, 0);
 }
 
 // A shared variable's place: `size` bytes, zeroed, held once, with a lambda's object's header.
@@ -992,11 +988,7 @@ fn __sf_str_release_all(at: **u8, n: int) {
 // `error: index 7 is out of range for a string of length 5 at prog.sf:5:7` on stderr, then
 // exit code 1; what was printed before comes first.
 fn __sf_str_out_of_range(i: int, n: int, at: *u8) {
-    fflush(0);
-    let text: *u8 = malloc(300 + strlen(at));
-    sprintf(text, "error: index %d is out of range for a string of length %d at %s\n", i, n, at);
-    __sf_say(text);
-    exit(1);
+    __sf_tell("error: index %d is out of range for a string of length %d at ", i as *u8, n as *u8, at, 0, 0);
 }
 
 // How many bytes the character starting with byte `b` takes, and the one encoding `c` takes.
@@ -2483,11 +2475,7 @@ fn __sf_input(prompt: *u8) -> *u8 {
 
 // `error: 7 isn't the number of any value of `Color` at prog.sf:5:7` on stderr, then exit code 1.
 fn __sf_enum_no_value(n: int, name: *u8, at: *u8) {
-    fflush(0);
-    let text: *u8 = malloc(300 + strlen(name));
-    sprintf(text, "error: %d isn't the number of any value of `%s` at %s\n", n, name, at);
-    __sf_say(text);
-    exit(1);
+    __sf_tell("error: %d isn't the number of any value of `%s` at ", n as *u8, name, at, 0, 0);
 }
 
 // ---------------------------------------------------------------------------------- null
@@ -2498,11 +2486,7 @@ fn __sf_enum_no_value(n: int, name: *u8, at: *u8) {
 // `error: null pointer used at prog.sf:5:7` on stderr, then exit code 1; what was printed before
 // comes first.
 fn __sf_null_used(at: *u8) -> *u8 {
-    fflush(0);
-    let text: *u8 = malloc(300 + strlen(at));
-    sprintf(text, "error: null pointer used at %s\n", at);
-    __sf_say(text);
-    exit(1);
+    __sf_tell("error: null pointer used at ", 0 as *u8, 0 as *u8, at, 0, 0);
     return at;
 }
 
@@ -2510,10 +2494,11 @@ fn __sf_null_used(at: *u8) -> *u8 {
 // (`opt!`, `opt.unwrap()`); with `why`, the text given for it (`opt.expect("no config")`).
 fn __sf_none_used(why: *u8, at: *u8) -> *u8 {
     fflush(0);
-    let said = why == 0 ? "nothing where a value is needed" : why;
-    let text: *u8 = malloc(300 + strlen(said));
-    sprintf(text, "error: %s at %s\n", said, at);
-    __sf_say(text);
+    __sf_say("error: ");
+    __sf_say(why == 0 ? "nothing where a value is needed" : why);
+    __sf_say(" at ");
+    __sf_say(at);
+    __sf_say("\n");
     exit(1);
     return at;
 }

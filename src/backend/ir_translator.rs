@@ -369,8 +369,8 @@ impl IRTranslator {
         let made: Vec<(usize, (usize, usize), String, Vec<String>)> = x64::generate(nodes, functions, &others, dialect, opt, cpu, &types, &ways, &|way, asm, libs| {
             let mut asm = peephole(asm);
             // (one kept to be built again from is whole)
-            if opt == Opt::Os && backend != Backend::FASM && crate::incremental::is_kept_whole(&asm) == Some(false) {
-                asm = crate::backend::fold::fold(asm, dialect.syntax == Syntax::Masm);
+            if opt >= Opt::O1 && backend != Backend::FASM && crate::incremental::is_kept_whole(&asm) == Some(false) {
+                asm = crate::backend::fold::fold(asm, dialect.syntax == Syntax::Masm, &crate::ready::named());
             }
             (if ways.len() > 1 { code_bytes(&asm) } else { 0 }, way, asm, libs)
         });

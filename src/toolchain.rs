@@ -872,7 +872,7 @@ fn read_coff(obj: &Path) -> Result<CoffInfo, String> {
 
 /// Make the labels in COFF object `obj`'s functions static symbols. MASM gives them a class of their own
 /// (IMAGE_SYM_CLASS_LABEL), whose addresses in the data GoLink leaves as they are in the object, without a word:
-/// a failed check's `ud2` wouldn't be found where the traps' table says.
+/// a failed check's call wouldn't be found where the traps' table says.
 fn static_labels(obj: &Path) -> Result<(), String> {
     const LABEL: u8 = 6;
     const STATIC: u8 = 3;

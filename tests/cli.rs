@@ -559,9 +559,20 @@ fn failed_checks_are_traps_where_they_can_be_caught() {
                 assert_eq!(r.code, 0, "{label}: {}", r.stderr);
                 let asm = std::fs::read_to_string(dir.join("prog.asm")).unwrap();
                 let traps = checks && target.is_64_bit() && matches!(target.os, Os::Windows | Os::Linux);
-                assert_eq!(asm.contains("    ud2"), traps, "{label}: a `ud2` in the program's code");
+                assert_eq!(asm.contains("    call sf___sf_trapped"), traps, "{label}: a failed check's call in the program's code");
                 assert_eq!(asm.contains("__sf_traps"), traps, "{label}: the traps' table");
             }
+        }
+    }
+    // (checks that are known to hold: nothing of what would report one, nor what that needs)
+    std::fs::write(dir.join("prog.sf"), source.replace("0..5", "0..3")).unwrap();
+    for target in ["windows-x64", "linux-x64"] {
+        for opt in ["-O1", "-O2", "-O3", "-Os"] {
+            let name = format!("held{target}{opt}");
+            let r = surf(&["prog.sf", "-t", target, opt, "--emit", "asm", "-o", &format!("{name}.asm")], &dir);
+            assert_eq!(r.code, 0, "{target} {opt}: {}", r.stderr);
+            let asm = std::fs::read_to_string(dir.join(format!("{name}.asm"))).unwrap() + &std::fs::read_to_string(dir.join(format!("{name}.runtime.asm"))).unwrap_or_default();
+            assert!(!asm.contains("__sf_trap") && !asm.contains("__sf_tell") && !asm.contains("malloc"), "{target} {opt}: what reports a failed check, where none can fail");
         }
     }
 }

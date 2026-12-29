@@ -1,4 +1,4 @@
-//! Programs made small: functions whose code is the same are kept once (a list of ints and one of characters are freed the
+//! Optimized programs: functions whose code is the same are kept once (a list of ints and one of characters are freed the
 //! same way, say), one that does nothing but go on in another is another name of that, and one that ends going on in
 //! another has that right after it, with no jump; and a function or a text nothing names any more isn't kept (what was
 //! put in place of its calls may have needed none of it). The code is assembly, MASM's or NASM's, each function's between empty
@@ -28,21 +28,22 @@ fn is_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// The assembly `asm`, of a program made small, with one of each function and only what's named.
-pub fn fold(mut asm: String, masm: bool) -> String {
+/// The assembly `asm`, of an optimized program, with one of each function and only what's named: in it,
+/// or by the code made ahead that's linked with it (`ahead`: the names it says).
+pub fn fold(mut asm: String, masm: bool, ahead: &[String]) -> String {
     // (first, as one gone on into with no jump isn't named; and what only one not kept named goes the next time)
-    while let Some(less) = without_unnamed(&asm, masm) {
+    while let Some(less) = without_unnamed(&asm, masm, ahead) {
         asm = less;
     }
     one_of_each(asm, masm)
 }
 
-/// `asm` without its functions and texts that nothing else in it names, if there are any.
-fn without_unnamed(asm: &str, masm: bool) -> Option<String> {
+/// `asm` without its functions and texts that nothing else in it names, nor `ahead`, if there are any.
+fn without_unnamed(asm: &str, masm: bool, ahead: &[String]) -> Option<String> {
     let text = |line: &str| line.split_once(" db ").map(|(name, _)| name).filter(|n| n.strip_prefix("lit").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))).map(str::to_string);
     // (a line that says a name is in the other object, or may be used there)
     let said = |line: &str| ["public ", "extrn ", "global ", "extern "].iter().find_map(|word| line.strip_prefix(word)).map(|rest| rest.split(|c| !is_name(c)).next().unwrap_or(rest).to_string());
-    let mut named: HashMap<&str, usize> = HashMap::default();
+    let mut named: HashMap<&str, usize> = ahead.iter().map(|name| (name.as_str(), 1)).collect();
     let mut all: Vec<(&str, usize, usize)> = Vec::new();
     for block in asm.split("\n\n") {
         let at = block.as_ptr() as usize - asm.as_ptr() as usize;
@@ -270,7 +271,7 @@ mod tests {
             let code: String = code.split(';').map(|l| if l.ends_with(':') { format!("{l}\n") } else { format!("    {}\n", l.trim()) }).collect();
             asm.push_str(&if masm { format!("{name} proc\n{code}{name} endp\n\n") } else { format!("{name}:\n{code}\n") });
         }
-        fold(asm, masm)
+        fold(asm, masm, &[])
     }
 
     /// Each function's place in `asm`, by its name; none if it isn't there.
@@ -313,8 +314,11 @@ mod tests {
     #[test]
     fn what_nothing_names() {
         let asm = "public sf_a\npublic lit0\npublic lit1\n.const\nlit0 db \"one\"\n    db \"more\",0\nlit1 db \"two\",0\nlit2 db \"lit1\",0\n\nmain proc\n    lea rcx, [lit1]\n    call puts\n    ret\nmain endp\n\nsf_a proc\n    lea rcx, [lit2]\n    jmp sf_b\nsf_a endp\n\nsf_b proc\n    lea rcx, [lit0]\n    call sf_a\n    ret\nsf_b endp\n\n";
-        let kept = fold(asm.replace("jmp sf_b", "jmp sf_a"), true);
+        let kept = fold(asm.replace("jmp sf_b", "jmp sf_a"), true, &[]);
         assert!(at(&kept, "sf_b").is_none() && at(&kept, "sf_a").is_none() && !kept.contains("lit0") && !kept.contains("more") && !kept.contains("lit2 ") && kept.contains("public lit1") && kept.contains("lit1 db"), "{kept}");
+        // (but for one that code made ahead names, and what that names)
+        let kept = fold(asm.replace("jmp sf_b", "jmp sf_a"), true, &["sf_b".to_string()]);
+        assert!(at(&kept, "sf_b").is_some() && at(&kept, "sf_a").is_some() && kept.contains("lit0 db") && kept.contains("lit2 db"), "{kept}");
     }
 
     /// The program's own function whose address is kept stays apart from another with its code.

@@ -633,7 +633,8 @@ impl<'t> Assembler<'t> {
                     _ => {
                         self.ended = false;
                         self.instruction(word, rest)?;
-                        self.ended = matches!(word, "ret" | "jmp" | "ud2");
+                        // (a failed check's call: see `common::TRAPPED`)
+                        self.ended = matches!(word, "ret" | "jmp" | "ud2") || word == "call" && rest.ends_with(crate::backend::common::TRAPPED);
                         Ok(())
                     }
                 };

@@ -1443,9 +1443,7 @@ pub fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     }
 }
 
-/// Failed checks as traps (see `x64::CodeGen::trapping`): the function `main` calls first to set
-/// up what catches them, what catches them, and the table of where they are.
-pub const TRAPS_INSTALL: &str = "__sf_traps_install";
+/// Failed checks as traps (see `x64::CodeGen::trapping`): what each calls, and the table of where they are.
 pub const TRAPPED: &str = "__sf_trapped";
 pub const TRAPS: &str = "__sf_traps";
 

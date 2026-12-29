@@ -10,9 +10,11 @@
 =let __sf_big_spare: i64;
 =let __sf_big_given_back: int;
 __sf_say;q;text:*u8;;write
+__sf_tell;q;form:*u8,a:*u8,b:*u8,at:*u8,line:int,column:int;;__sf_linux __sf_tell_in __sf_tell_in __sf_zero
+__sf_tell_in;q;text:*u8,form:*u8,a:*u8,b:*u8,at:*u8,line:int,column:int;;__sf_say
 __sf_division_by_zero;q;message:*u8;;__sf_say
 __sf_fail;q;message:*u8;;__sf_say write write
-__sf_cpu_missing;q;level:int;;__sf_say
+__sf_cpu_missing;q;level:int;;__sf_tell
 __sf_fabs;sq;x:float;float;
 __sf_atomic_add;q;at:*int,n:int;int;
 __sf_atomic_swap;q;at:*int,value:int;int;
@@ -73,10 +75,10 @@ __sf_view_eq;q;a:*u8,b:*u8;int;
 __sf_index;q;i:int,n:int,at:*u8;int;__sf_out_of_range
 __sf_near;q;i:int,same:int,at:*u8;int;__sf_checks __sf_far
 __sf_near_unsigned;q;i:int,same:int,at:*u8;int;__sf_checks __sf_far
-__sf_far;q;at:*u8;;__sf_say
+__sf_far;q;at:*u8;;__sf_tell
 __sf_out_of_range_at;q;i:int,site:*u8;;__sf_out_of_range
-__sf_trap_report;q;site:*int,index:int;;__sf_say
-__sf_out_of_range;q;i:int,n:int,at:*u8;;__sf_say
+__sf_trap_report;q;site:*int,index:int;;__sf_tell
+__sf_out_of_range;q;i:int,n:int,at:*u8;;__sf_tell
 __sf_u32_less;q;a:int,b:int;int;
 __sf_u32_cmp;q;a:int,b:int;int;__sf_u32_less
 __sf_int_u32_cmp;q;a:int,b:int;int;__sf_u32_cmp
@@ -220,7 +222,7 @@ __sf_list_in;q;items:*u8,count:int,i:int,size:int,at:*u8;*u8;__sf_list_index
 __sf_list_index;q;i:int,count:int,at:*u8;int;__sf_checks __sf_list_back_slow
 __sf_list_back_slow;q;i:int,count:int,at:*u8;int;__sf_list_outside_slow
 __sf_list_last;q;list:*u8,back:int,size:int,at:*u8;*u8;__sf_checks __sf_list_outside_slow
-__sf_list_outside_slow;q;i:int,count:int,at:*u8;;__sf_say
+__sf_list_outside_slow;q;i:int,count:int,at:*u8;;__sf_tell
 __sf_cell_new;q;size:int,drop:*u8;*u8;__sf_block
 __sf_cells_swapped;q;a:*u8,b:*u8;;
 __sf_cell_held;q;at:*u8;int;
@@ -231,7 +233,7 @@ __sf_str_keep;q;at:*u8;*u8;__sf_str_retain
 __sf_str_set;;at:**u8,value:*u8;;__sf_str_release
 __sf_str_hold;;at:**u8,value:*u8;*u8;__sf_str_release
 __sf_str_release_all;;at:**u8,n:int;;__sf_str_release
-__sf_str_out_of_range;q;i:int,n:int,at:*u8;;__sf_say
+__sf_str_out_of_range;q;i:int,n:int,at:*u8;;__sf_tell
 __sf_str_step;q;b:int;int;
 __sf_str_char_size;q;c:int;int;
 __sf_str_decode;q;p:*u8;int;
@@ -331,9 +333,9 @@ __sf_str_to_int;q;s:*u8,at:*u8;int;__sf_str_bytes __sf_str_not_a_number __sf_str
 __sf_str_to_float;q;s:*u8,at:*u8;float;__sf_float_word __sf_str_ended __sf_str_not_a_number __sf_str_size __sf_str_size __sf_zero
 __sf_float_word;q;text:*u8,size:int,found:*int;float;
 __sf_input;q;prompt:*u8;*u8;__sf_str_ended __sf_str_from __sf_str_size __sf_zero
-__sf_enum_no_value;q;n:int,name:*u8,at:*u8;;__sf_say
-__sf_null_used;q;at:*u8;*u8;__sf_say
-__sf_none_used;q;why:*u8,at:*u8;*u8;__sf_say
+__sf_enum_no_value;q;n:int,name:*u8,at:*u8;;__sf_tell
+__sf_null_used;q;at:*u8;*u8;__sf_tell
+__sf_none_used;q;why:*u8,at:*u8;*u8;__sf_say __sf_say __sf_say __sf_say __sf_say
 __sf_nonnull;q;p:*u8,at:*u8;*u8;__sf_null_used
 __sf_fmt_new;q;;*u8;__sf_block
 __sf_fmt_room;q;b:*u8,more:int;*u8;__sf_fmt_free

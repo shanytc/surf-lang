@@ -200,11 +200,7 @@ impl<T> List<T> {
     fn place(&self, i: int, extra: int) -> int {
         let at = i < 0 ? i + self.count : i;
         if at < 0 or at >= self.count + extra {
-            fflush(0);
-            let text: *u8 = malloc(300);
-            sprintf(text, "error: index %d is out of range for a list of length %d\n", i, self.count);
-            __sf_say(text);
-            exit(1);
+            __sf_tell("error: index %d is out of range for a list of length %d", i as *u8, self.count as *u8, "", 0, 0);
         }
         return at;
     }
