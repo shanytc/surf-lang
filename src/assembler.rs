@@ -286,6 +286,7 @@ fn instructions() -> &'static HashMap<String, Op> {
             ("sqrtsd", F2, 1, 0x51, false, false),
             ("sqrtss", F3, 1, 0x51, false, false),
             ("sqrtpd", P66, 1, 0x51, true, false),
+            ("sqrtps", 0, 1, 0x51, true, false),
             ("addsd", F2, 1, 0x58, false, false),
             ("addss", F3, 1, 0x58, false, false),
             ("addpd", P66, 1, 0x58, false, false),
@@ -301,6 +302,7 @@ fn instructions() -> &'static HashMap<String, Op> {
             ("minsd", F2, 1, 0x5d, false, false),
             ("minss", F3, 1, 0x5d, false, false),
             ("minpd", P66, 1, 0x5d, false, false),
+            ("minps", 0, 1, 0x5d, false, false),
             ("divsd", F2, 1, 0x5e, false, false),
             ("divss", F3, 1, 0x5e, false, false),
             ("divpd", P66, 1, 0x5e, false, false),
@@ -308,6 +310,7 @@ fn instructions() -> &'static HashMap<String, Op> {
             ("maxsd", F2, 1, 0x5f, false, false),
             ("maxss", F3, 1, 0x5f, false, false),
             ("maxpd", P66, 1, 0x5f, false, false),
+            ("maxps", 0, 1, 0x5f, false, false),
             ("andps", 0, 1, 0x54, false, false),
             ("andpd", P66, 1, 0x54, false, false),
             ("andnps", 0, 1, 0x55, false, false),
@@ -331,6 +334,7 @@ fn instructions() -> &'static HashMap<String, Op> {
             ("shufps", 0, 1, 0xc6, false, true),
             ("shufpd", P66, 1, 0xc6, false, true),
             ("cmpsd", F2, 1, 0xc2, false, true),
+            ("cmpss", F3, 1, 0xc2, false, true),
             ("cmppd", P66, 1, 0xc2, false, true),
             ("pshufd", P66, 1, 0x70, true, true),
             ("pshuflw", F2, 1, 0x70, true, true),
@@ -367,6 +371,7 @@ fn instructions() -> &'static HashMap<String, Op> {
             ("pmuludq", P66, 1, 0xf4, false, false),
             ("pmullw", P66, 1, 0xd5, false, false),
             ("psadbw", P66, 1, 0xf6, false, false),
+            ("pmaddwd", P66, 1, 0xf5, false, false),
         ] {
             all.insert(name.to_string(), Op::Sse(pre, map, op, imm));
             all.insert(format!("v{name}"), Op::Vex(pre, map, op, false, !one, imm));

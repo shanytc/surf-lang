@@ -1,0 +1,59 @@
+// f32s kept as f32s, and as doubles where one is asked for: operations, mixed ones, calls, fields, loops, odd values.
+struct P { x: f32, y: f32, w: float }
+
+fn mix(a: f32, b: f32) -> f32 { return a * b + a / b - b; }
+fn wide(a: f32, b: float) -> float { return a * b + a; }
+fn half(a: f32) -> f32 { return a * 0.5; }
+fn pick(a: f32, b: f32) -> f32 { return a < b ? a : b; }
+fn rec(n: int, x: f32) -> f32 { if n == 0 { return x; } return rec(n - 1, x * 1.1 as f32) + x; }
+
+fn sums(a: list[f32], n: int) -> f32 {
+    let s: f32 = 0.0;
+    let t = 0.0;
+    for i in 0..n { s += a[i]; t += a[i]; }
+    return s - t as f32;
+}
+fn many(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32) -> f32 {
+    let p = a * b; let q = c * d; let r = e * f; let s = g * a; let t = b * c; let u = d * e; let v = f * g; let w = a * c;
+    let p2 = p + q; let q2 = q - r; let r2 = r * s; let s2 = s + t; let t2 = t - u; let u2 = u * v; let v2 = v + w; let w2 = w - p;
+    printf("%.9g %.9g\n", half(p2), half(q2));
+    return p * p2 + q * q2 + r * r2 + s * s2 + t * t2 + u * u2 + v * v2 + w * w2;
+}
+
+fn main() {
+    let a: f32 = 1.1; let b: f32 = 3.3; let d = 2.2;
+    printf("%.9g %.17g %.9g %.9g %.9g\n", mix(a, b), wide(a, d), half(a), pick(a, b), rec(10, a));
+    printf("%.9g %.9g %.9g %.9g %.9g %.17g %.9g\n", a + b, a - b, a * b, a / b, -a, a * d, a + 1);
+    let c = (a as float * b as float) as f32;
+    let e = sqrt(a as float) as f32;
+    let i = 16777217;
+    let g = i as f32;
+    printf("%.9g %.9g %.9g %d %d\n", c, e, g, (a * 100.0) as int, (g / 3.0) as int);
+    printf("%d %d %d %d %d %d\n", (a < b) as int, (a > b) as int, (a == b) as int, (a != b) as int, (a as float == 1.1) as int, (d > a) as int);
+    let xs: list[f32] = [];
+    for k in 0..100 { xs.push((k * k) as f32 * 0.37 - 7.0); }
+    printf("%.9g\n", sums(xs, 100));
+    let m = xs[0]; let least = 0; let neg = 0;
+    for k in 0..100 { if xs[k] > m { m = xs[k]; } if xs[k] < 1.0 { least += 1; } if xs[k] * -1.0 > xs[3] { neg += 1; } }
+    printf("%.9g %d %d\n", m, least, neg);
+    for k in 0..100 { xs[k] = xs[k] < 0.0 ? -xs[k] : xs[k] * 1.5; }
+    printf("%.9g %.9g %.9g\n", xs[0], xs[50], xs[99]);
+    let ps: list[P] = [];
+    for k in 0..20 { ps.push(P { x: k as f32 / 7.0, y: 1.0 - k as f32, w: 0.0 }); }
+    for r in 0..10 { for k in 0..20 { ps[k].w += ps[k].x * ps[k].y; ps[k].x += ps[k].y * 0.01; ps[k].y = ps[k].x - ps[k].w as f32; } }
+    printf("%.9g %.9g %.17g\n", ps[3].x, ps[7].y, ps[19].w);
+    printf("%.9g\n", many(1.1, 2.2, 3.3, 4.4, 5.5, 6.6, 7.7));
+    let big: f32 = 3e38; let tiny: f32 = 1e-40;
+    printf("%d %d %d %d\n", (big * 10.0 > big) as int, (tiny / 3.0 > 0.0) as int, (tiny * tiny == 0.0) as int, (big + 1.0 == big) as int);
+    let y: f32 = 0.0;
+    for k in 1..1000000 { y += 1.0 / k as f32; }
+    printf("%.9g\n", y);
+    let z: f32 = 1.0; let n = 0;
+    while z > 0.0 { z *= 0.5; n += 1; }
+    printf("%d\n", n);
+    let f4: [f32; 8] = [0.0; 8];
+    for k in 0..8 { f4[k] = k as f32 * 0.1; }
+    let t: f32 = 0.0;
+    for k in 0..8 { t += f4[k] * f4[7 - k]; }
+    printf("%.9g\n", t);
+}

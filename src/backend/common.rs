@@ -225,6 +225,8 @@ impl VarKind {
     /// How a variable of type `ty` (as written) with initial value `init` is printed.
     pub fn of(ty: &Type, init: Option<&Literal>) -> VarKind {
         match (ty, init) {
+            // (its type says it: 4 bytes, whatever it starts with)
+            (Type::F32, _) => VarKind::Int,
             (Type::Float, _) | (_, Some(Literal::Float(_))) => VarKind::Float,
             (Type::String, _) | (_, Some(Literal::String(_))) => VarKind::Str,
             _ => VarKind::Int,

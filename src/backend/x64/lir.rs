@@ -37,6 +37,7 @@ mod lanes;
 mod nulls;
 mod own;
 mod rooms;
+mod singles;
 mod scout;
 mod tested;
 mod walks;
@@ -2396,6 +2397,10 @@ struct Func {
     wide: Vec<bool>,
     /// each virtual register: whether it's a float (a double in a vector register)
     float: Vec<bool>,
+    /// each virtual register: whether it's a float that's held as an `f32`, not as a double (see `singles`)
+    single: Vec<bool>,
+    /// the results of functions that give an `f32`: the doubles of those
+    exact: HashSet<V>,
     /// the ones made to hold a value kept in the frame for one instruction: they must get a register
     unspillable: Vec<bool>,
     blocks: Vec<Block>,
@@ -2441,6 +2446,7 @@ impl Func {
     fn fresh(&mut self, wide: bool, unspillable: bool) -> V {
         self.wide.push(wide);
         self.float.push(false);
+        self.single.push(false);
         self.unspillable.push(unspillable);
         self.wide.len() - 1
     }
@@ -2450,6 +2456,14 @@ impl Func {
         let v = self.fresh(false, unspillable);
         self.float[v] = true;
         v
+    }
+
+    /// A virtual register for what `v` holds.
+    fn fresh_as(&mut self, v: V, unspillable: bool) -> V {
+        let new = self.fresh(self.wide[v], unspillable);
+        self.float[new] = self.float[v];
+        self.single[new] = self.single[v];
+        new
     }
 
     /// A virtual register for two doubles.
@@ -4438,7 +4452,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let function = name.to_string();
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
-        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os && !runtime::always_fast(name) || cg.cold(name), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: HashSet::default(), pairs: HashMap::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), quiet: cg.opt >= Opt::O1, scouts: Vec::new() };
+        let f = Func { wide: Vec::new(), float: Vec::new(), single: Vec::new(), exact: HashSet::default(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os && !runtime::always_fast(name) || cg.cold(name), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: HashSet::default(), pairs: HashMap::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), quiet: cg.opt >= Opt::O1, scouts: Vec::new() };
         let mut lower = Lower {
             cg,
             f,
@@ -4495,6 +4509,9 @@ impl<'c, 'a> Lower<'c, 'a> {
         lower.exit = lower.block();
         let returned = lower.cg.types.returns(name).resolved();
         lower.result = if returned.is_float() || matches!(return_type, Type::Float | Type::F32) { lower.float_variable() } else { lower.variable(returned.is_ptr()) };
+        if returned == Ty::F32 || *return_type == Type::F32 {
+            lower.f.exact.insert(lower.result);
+        }
         for global in lower.cg.globals.clone() {
             let ty = match global.kind {
                 VarKind::Float => Ty::Float,
@@ -4533,14 +4550,19 @@ impl<'c, 'a> Lower<'c, 'a> {
                 ArgAt::Reg(r) => Some(r),
                 ArgAt::Stack(_) => None,
             };
-            // a float: it arrives as a double (an `f32` too)
+            // a float: it arrives as a double (an `f32` too, whatever number it was given)
             if ty.is_float() {
+                let rounded = |lower: &mut Self, after: &mut Vec<Ins>, src: V| {
+                    let dst = lower.float_variable();
+                    after.push(Ins::FRound { dst, src });
+                    dst
+                };
                 let single = ty == Ty::F32;
                 let place = match (register, memory) {
                     (Some(r), false) => {
                         let raw = lower.float_variable();
                         arriving.push((raw, r));
-                        Place::Reg(raw)
+                        Place::Reg(if single { rounded(&mut lower, &mut after, raw) } else { raw })
                     }
                     (Some(r), true) => {
                         let (raw, slot) = (lower.fv(), lower.slot(8));
@@ -4551,7 +4573,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     (None, false) => {
                         let dst = lower.float_variable();
                         after.push(Ins::FLoad { dst, addr: stack, single: false });
-                        Place::Reg(dst)
+                        Place::Reg(if single { rounded(&mut lower, &mut after, dst) } else { dst })
                     }
                     (None, true) => {
                         let (value, slot) = (lower.fv(), lower.slot(8));
@@ -4750,6 +4772,9 @@ impl<'c, 'a> Lower<'c, 'a> {
         let after = self.block();
         let returned = self.cg.types.returns(name).resolved();
         let result = if returned.is_float() || matches!(return_type, Type::Float | Type::F32) { self.float_variable() } else { self.variable(returned.is_ptr()) };
+        if returned == Ty::F32 || *return_type == Type::F32 {
+            self.f.exact.insert(result);
+        }
         if *return_type == Type::Void && used {
             self.emit(Ins::Mov { dst: result, src: Op::I(0) });
         }
@@ -5212,7 +5237,12 @@ impl<'c, 'a> Lower<'c, 'a> {
                 dst
             }
             Expr::Call { name, args } => match self.call(name, args, true) {
-                Op::R(v) if self.f.float[v] => v,
+                Op::R(v) if self.f.float[v] => {
+                    if self.cg.types.of(e) == Ty::F32 {
+                        self.f.exact.insert(v);
+                    }
+                    v
+                }
                 // (a function whose result is an int, read as a float)
                 other => {
                     let src = self.reg(other, false);
@@ -12831,7 +12861,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                 match value {
                     Some(e) if self.f.float[result] => {
                         let value = self.fexpr(e);
-                        self.fmov(result, value);
+                        if self.f.exact.contains(&result) {
+                            self.emit(Ins::FRound { dst: result, src: value });
+                        } else {
+                            self.fmov(result, value);
+                        }
                     }
                     Some(e) => {
                         let value = self.expr(e);
@@ -13176,6 +13210,12 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                 && let Some(bits) = floats.get(a)
             {
                 *ins = Ins::FConst { dst: *dst, bits: bits ^ 1 << 63 };
+                changed = true;
+            }
+            if let Ins::FRound { dst, src } = ins
+                && let Some(x) = floats.get(src).map(|bits| f64::from_bits(*bits)).filter(|x| !x.is_nan())
+            {
+                *ins = Ins::FConst { dst: *dst, bits: f64::from(x as f32).to_bits() };
                 changed = true;
             }
             // (two numbers' sum, difference, product or quotient: what the processor would give, as
@@ -18603,8 +18643,8 @@ fn fuse(f: &mut Func) {
         while i < block.ins.len() {
             // (a double read by the one operation that takes it: from memory, no register for it)
             let double = match &block.ins[i] {
-                Ins::FConst { dst, bits } if *bits != 0 && once(*dst) => Some((*dst, FMem::Bits(*bits))),
-                Ins::FLoad { dst, addr, single: false } if once(*dst) => Some((*dst, FMem::At(addr.clone()))),
+                Ins::FConst { dst, bits } if *bits != 0 && once(*dst) => Some((*dst, FMem::Bits(if f.single[*dst] { u64::from(singles::as_single(*bits).unwrap()) } else { *bits }))),
+                Ins::FLoad { dst, addr, single } if *single == f.single[*dst] && once(*dst) => Some((*dst, FMem::At(addr.clone()))),
                 _ => None,
             };
             if let Some((value, mem)) = double {
@@ -19457,7 +19497,7 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
                         continue;
                     }
                     if ins.reads(v) {
-                        let held = if number { f.fresh_float(true) } else { f.fresh(true, true) };
+                        let held = if number { f.fresh_as(v, true) } else { f.fresh(true, true) };
                         let mut again = lea.clone();
                         again.defs_mut().into_iter().for_each(|d| *d = held);
                         ins_out.push(again);
@@ -19466,7 +19506,7 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
                     ins_out.push(ins);
                 }
                 if f.blocks[b].term.reads(v) {
-                    let held = if number { f.fresh_float(true) } else { f.fresh(true, true) };
+                    let held = if number { f.fresh_as(v, true) } else { f.fresh(true, true) };
                     let mut again = lea.clone();
                     again.defs_mut().into_iter().for_each(|d| *d = held);
                     ins_out.push(again);
@@ -19511,10 +19551,11 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
                 }
                 // (and a float number as the int its bits are)
                 if let Ins::FConst { bits, .. } = ins {
+                    let bits = if f.single[v] { u64::from(singles::as_single(bits).unwrap()) } else { bits };
                     ins_out.push(Ins::Store { addr: Addr::slot(slot), src: Op::I(bits as i64), size: 8 });
                     continue;
                 }
-                let held = if float { f.fresh_float(true) } else { f.fresh(wide, true) };
+                let held = f.fresh_as(v, true);
                 if used {
                     ins_out.push(load(held));
                     ins.uses_mut().into_iter().filter(|u| **u == v).for_each(|u| *u = held);
@@ -19526,7 +19567,7 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
                 }
             }
             if f.blocks[b].term.reads(v) {
-                let held = if float { f.fresh_float(true) } else { f.fresh(wide, true) };
+                let held = f.fresh_as(v, true);
                 ins_out.push(load(held));
                 f.blocks[b].term.uses_mut().into_iter().filter(|u| **u == v).for_each(|u| *u = held);
             }
@@ -20397,6 +20438,17 @@ impl Emit<'_, '_, '_> {
                 self.cg.zero_fails.push((fail, at.clone()));
             }
             Wide::Done => self.emit("vzeroupper"),
+        }
+    }
+
+    /// The operation `op` on what `v` holds: a double, or an `f32`.
+    fn fword(&self, op: FOp, v: V) -> &'static str {
+        match op {
+            FOp::Add if self.f.single[v] => "addss",
+            FOp::Sub if self.f.single[v] => "subss",
+            FOp::Mul if self.f.single[v] => "mulss",
+            FOp::Div if self.f.single[v] => "divss",
+            _ => op.word(),
         }
     }
 
@@ -21271,7 +21323,7 @@ impl Emit<'_, '_, '_> {
             Cmp::Test(a, bits) => self.emit(&format!("test {}, {bits}", self.r(*a, 4))),
             Cmp::Byte(a, 0) => self.emit(&format!("test {}, {}", self.r(*a, 1), self.r(*a, 1))),
             Cmp::Byte(a, c) => self.emit(&format!("cmp {}, {c}", self.r(*a, 1))),
-            Cmp::Float(a, b) => self.emit(&format!("ucomisd {}, {}", self.r(*a, 8), self.r(*b, 8))),
+            Cmp::Float(a, b) => self.emit(&format!("{} {}, {}", if self.f.single[*a] { "ucomiss" } else { "ucomisd" }, self.r(*a, 8), self.r(*b, 8))),
         }
     }
 
@@ -21602,6 +21654,9 @@ impl Emit<'_, '_, '_> {
                 let d = self.r(*dst, 8);
                 if *bits == 0 {
                     self.emit(&format!("xorpd {d}, {d}"));
+                } else if self.f.single[*dst] {
+                    let lit = self.cg.numbers(&[u64::from(singles::as_single(*bits).unwrap())]);
+                    self.emit(&format!("movss {d}, {}", self.sized(4, &format!("[{lit}]"))));
                 } else {
                     // (its 8 bytes in the program's data, read by one `movsd`: 8 bytes of code
                     // where `mov r11, n` / `movq` take 15, as C compilers do)
@@ -21618,14 +21673,23 @@ impl Emit<'_, '_, '_> {
             Ins::FLoad { dst, addr, single } => {
                 let mem = self.mem(addr);
                 if *single {
-                    self.emit(&format!("cvtss2sd {}, {}", self.r(*dst, 8), self.sized(4, &mem)));
+                    // (read first: `cvtss2sd` keeps the register's upper bytes, and would wait for them)
+                    let d = self.r(*dst, 8);
+                    if self.f.single[*dst] || !self.f.small {
+                        self.emit(&format!("movss {d}, {}", self.sized(4, &mem)));
+                    }
+                    if !self.f.single[*dst] {
+                        self.emit(&format!("cvtss2sd {d}, {}", if self.f.small { self.sized(4, &mem) } else { d.to_string() }));
+                    }
                 } else {
                     self.emit(&format!("movsd {}, {}", self.r(*dst, 8), self.sized(8, &mem)));
                 }
             }
             Ins::FStore { addr, src, single } => {
                 let mem = self.mem(addr);
-                if *single {
+                if *single && self.f.single[*src] {
+                    self.emit(&format!("movss {}, {}", self.sized(4, &mem), self.r(*src, 8)));
+                } else if *single {
                     self.emit(&format!("cvtsd2ss {XMM_SCRATCH}, {}", self.r(*src, 8)));
                     self.emit(&format!("movss {}, {XMM_SCRATCH}", self.sized(4, &mem)));
                 } else {
@@ -21634,7 +21698,7 @@ impl Emit<'_, '_, '_> {
             }
             Ins::FBin { op, dst, a, b, single } => {
                 let (d, x, y) = (self.r(*dst, 8), self.r(*a, 8), self.r(*b, 8));
-                let word = op.word();
+                let word = self.fword(*op, *dst);
                 if self.reg[*dst] == self.reg[*a] {
                     self.emit(&format!("{word} {d}, {y}"));
                 } else if self.cg.cpu >= Cpu::Avx2 {
@@ -21651,7 +21715,7 @@ impl Emit<'_, '_, '_> {
                     self.emit(&format!("{word} {XMM_SCRATCH}, {y}"));
                     self.emit(&format!("movapd {d}, {XMM_SCRATCH}"));
                 }
-                if *single {
+                if *single && !self.f.single[*dst] {
                     self.emit(&format!("cvtsd2ss {d}, {d}"));
                     self.emit(&format!("cvtss2sd {d}, {d}"));
                 }
@@ -21660,6 +21724,8 @@ impl Emit<'_, '_, '_> {
             // program's data into the scratch register, and `xorpd` or `andpd` with it)
             Ins::FNeg { dst, a } | Ins::FAbs { dst, a } | Ins::FHead { dst, a } | Ins::FPower { dst, a } => {
                 let (bits, op) = match ins {
+                    Ins::FNeg { .. } if self.f.single[*dst] => (1u64 << 31, "xorpd"),
+                    Ins::FAbs { .. } if self.f.single[*dst] => (!(1u64 << 31), "andpd"),
                     Ins::FNeg { .. } => (1u64 << 63, "xorpd"),
                     Ins::FAbs { .. } => (!(1u64 << 63), "andpd"),
                     Ins::FPower { .. } => (0xFFFu64 << 52, "andpd"),
@@ -21687,15 +21753,15 @@ impl Emit<'_, '_, '_> {
                 if self.reg[*dst] != self.reg[*a] {
                     self.emit(&format!("movapd {d}, {}", self.r(*a, 8)));
                 }
-                self.emit(&format!("sqrtsd {d}, {d}"));
+                self.emit(&format!("{} {d}, {d}", if self.f.single[*dst] { "sqrtss" } else { "sqrtsd" }));
             }
             Ins::FFromInt { wide, dst, src } => {
                 let d = self.r(*dst, 8);
                 // (cleared first: cvtsi2sd keeps the register's upper bytes, and would wait for them)
                 self.emit(&format!("xorpd {d}, {d}"));
-                self.emit(&format!("cvtsi2sd {d}, {}", self.r(*src, if *wide { 8 } else { 4 })));
+                self.emit(&format!("{} {d}, {}", if self.f.single[*dst] { "cvtsi2ss" } else { "cvtsi2sd" }, self.r(*src, if *wide { 8 } else { 4 })));
             }
-            Ins::FToInt { wide, dst, src } => self.emit(&format!("cvttsd2si {}, {}", self.r(*dst, if *wide { 8 } else { 4 }), self.r(*src, 8))),
+            Ins::FToInt { wide, dst, src } => self.emit(&format!("{} {}, {}", if self.f.single[*src] { "cvttss2si" } else { "cvttsd2si" }, self.r(*dst, if *wide { 8 } else { 4 }), self.r(*src, 8))),
             Ins::FBits { dst, src, high } => {
                 if *high {
                     let d = self.r(*dst, 8);
@@ -21759,18 +21825,25 @@ impl Emit<'_, '_, '_> {
                         let mem = self.mem(addr);
                         self.sized(16, &mem)
                     }
+                    (_, b) if self.f.single[*dst] => {
+                        let mem = match b {
+                            FMem::Bits(bits) => format!("[{}]", self.cg.numbers(&[*bits])),
+                            FMem::At(addr) => self.mem(addr),
+                        };
+                        self.sized(4, &mem)
+                    }
                     _ => self.fmem(b),
                 };
-                let d = self.r(*dst, 8);
+                let (d, word) = (self.r(*dst, 8), self.fword(*op, *dst));
                 if self.reg[*dst] != self.reg[*a] && self.cg.cpu >= Cpu::Avx2 {
-                    self.emit(&format!("v{} {d}, {}, {mem}", op.word(), self.r(*a, 8)));
+                    self.emit(&format!("v{} {d}, {}, {mem}", word, self.r(*a, 8)));
                 } else {
                     if self.reg[*dst] != self.reg[*a] {
                         self.emit(&format!("movapd {d}, {}", self.r(*a, 8)));
                     }
-                    self.emit(&format!("{} {d}, {mem}", op.word()));
+                    self.emit(&format!("{word} {d}, {mem}"));
                 }
-                if *single {
+                if *single && !self.f.single[*dst] {
                     self.emit(&format!("cvtsd2ss {d}, {d}"));
                     self.emit(&format!("cvtss2sd {d}, {d}"));
                 }
@@ -21992,9 +22065,19 @@ impl Emit<'_, '_, '_> {
                 }
             }
             Ins::FRound { dst, src } => {
-                let d = self.r(*dst, 8);
-                self.emit(&format!("cvtsd2ss {d}, {}", self.r(*src, 8)));
-                self.emit(&format!("cvtss2sd {d}, {d}"));
+                let (d, s) = (self.r(*dst, 8), self.r(*src, 8));
+                // (cleared first: both keep the register's upper bytes, and would wait for them)
+                if d != s && !self.f.small {
+                    self.emit(&format!("xorps {d}, {d}"));
+                }
+                let mut from = s;
+                if !self.f.single[*src] {
+                    self.emit(&format!("cvtsd2ss {d}, {from}"));
+                    from = d;
+                }
+                if !self.f.single[*dst] {
+                    self.emit(&format!("cvtss2sd {d}, {from}"));
+                }
             }
             Ins::FSet { cc, dst, a, b } => {
                 // ucomisd sets CF and ZF as an unsigned comparison does, and CF, ZF and PF for a NaN
@@ -22008,7 +22091,7 @@ impl Emit<'_, '_, '_> {
                     _ => (x, y, "setne"),
                 };
                 let d8 = self.r(*dst, 1);
-                self.emit(&format!("ucomisd {first}, {second}"));
+                self.emit(&format!("{} {first}, {second}", if self.f.single[*a] { "ucomiss" } else { "ucomisd" }));
                 self.emit(&format!("{set} {d8}"));
                 match cc {
                     Cc::E => {
@@ -22038,7 +22121,12 @@ impl Emit<'_, '_, '_> {
             // are equal or one's a NaN, as `x < y ? y : x` does x and `x < y ? x : y` y
             Ins::FSelect { cc: Cc::L | Cc::G, dst, a, b, yes, no } if self.reg[*a] != self.reg[*b] && ((yes, no) == (a, b) || (yes, no) == (b, a)) => {
                 let least = (yes == a) == matches!(ins, Ins::FSelect { cc: Cc::L, .. });
-                let op = if least { "minsd" } else { "maxsd" };
+                let op = match (least, self.f.single[*dst]) {
+                    (true, false) => "minsd",
+                    (false, false) => "maxsd",
+                    (true, true) => "minss",
+                    (false, true) => "maxss",
+                };
                 let (d, first, second) = (self.r(*dst, 8), self.r(*yes, 8), self.r(*no, 8));
                 if self.reg[*dst] == self.reg[*yes] {
                     self.emit(&format!("{op} {d}, {second}"));
@@ -22079,7 +22167,7 @@ impl Emit<'_, '_, '_> {
                     return;
                 }
                 self.emit(&format!("movapd {XMM_SCRATCH}, {}", self.r(*first, 8)));
-                self.emit(&format!("cmpsd {XMM_SCRATCH}, {}, {predicate}", self.r(*second, 8)));
+                self.emit(&format!("{} {XMM_SCRATCH}, {}, {predicate}", if self.f.single[*dst] { "cmpss" } else { "cmpsd" }, self.r(*second, 8)));
                 if self.reg[*dst] != self.reg[*kept] {
                     self.emit(&format!("movapd {d}, {}", self.r(*kept, 8)));
                 }
@@ -22091,7 +22179,7 @@ impl Emit<'_, '_, '_> {
                 // (a NaN isn't 0)
                 let (fail, fine) = (self.cg.new_label(), self.cg.new_label());
                 self.emit(&format!("xorpd {XMM_SCRATCH}, {XMM_SCRATCH}"));
-                self.emit(&format!("ucomisd {}, {XMM_SCRATCH}", self.r(*src, 8)));
+                self.emit(&format!("{} {}, {XMM_SCRATCH}", if self.f.single[*src] { "ucomiss" } else { "ucomisd" }, self.r(*src, 8)));
                 self.emit(&format!("jp {fine}"));
                 if self.cg.trap_now {
                     self.trap("e", "ne", super::TRAP_ZERO, (0, 0), at);
@@ -23553,6 +23641,7 @@ fn numbers_on_the_right(f: &mut Func) {
 
 /// The last changes to `f`'s code before its registers are chosen.
 fn finish(f: &mut Func) {
+    singles::singles(f);
     never_past(f);
     never_null_again(f);
     numbers_on_the_right(f);
@@ -23692,6 +23781,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     if cg.opt < Opt::O1 {
         constants(&mut f, &cg.tables);
         f.clean();
+        singles::singles(&mut f);
         narrowed_twice(&mut f);
         merge_copies(&mut f);
         direct_places(&mut f);
