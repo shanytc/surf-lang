@@ -31,6 +31,19 @@ pub enum Copies {
     Many,
 }
 
+impl Copies {
+    /// Those made at level `opt`. `whole`: all of the program is built each time (see `incremental::is_alone`); at `-O0` one
+    /// that isn't has none, as a change to it would have all of it built again.
+    pub fn at(opt: crate::backend::ir_translator::Opt, whole: bool) -> Copies {
+        use crate::backend::ir_translator::Opt;
+        match opt {
+            Opt::O0 if !whole => Copies::None,
+            Opt::O0 | Opt::Os => Copies::Few,
+            _ => Copies::Many,
+        }
+    }
+}
+
 /// The most copies of one function where they're to be few (`-Os`, `-O0`).
 const SMALL_COPIES: usize = 4;
 

@@ -551,7 +551,8 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
                 surf_lang::fast::done("(record kept)");
                 kept
             });
-            let made = objects.get_or_init(|| toolchain::objects_of(parts, runtime)).as_ref();
+            // (the record has a runtime of every program, one that calls nothing of it too: a change may)
+            let made = objects.get_or_init(|| toolchain::objects_of(parts, Some(runtime.unwrap_or_default()))).as_ref();
             surf_lang::fast::done("assembled");
             let _ = ready.send(made);
             let linked = made.map(|objects| {
@@ -703,11 +704,14 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // (lists of structs in two parts, where that's quicker: see `layout`)
-        surf_lang::frontend::layout::split(&mut ir, &mut parser.functions, &mut parser.defs);
+        // (lists of structs in two parts, where that's quicker: see `layout`; not at -O0 in a program built again in parts, as a change to one that has some builds it all)
+        let whole = opt != Opt::O0 || incremental::is_alone(&ir);
+        if whole {
+            surf_lang::frontend::layout::split(&mut ir, &mut parser.functions, &mut parser.defs);
+        }
         // (only the fields used of a struct read from a list)
         surf_lang::frontend::fields::read(&mut ir, &parser.defs);
-        let (mut ir, functions) = surf_lang::frontend::lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os, !surf_lang::free_all(), if matches!(opt, Opt::O0 | Opt::Os) { surf_lang::frontend::known::Copies::Few } else { surf_lang::frontend::known::Copies::Many });
+        let (mut ir, functions) = surf_lang::frontend::lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os, !surf_lang::free_all(), surf_lang::frontend::known::Copies::at(opt, whole));
         // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
         surf_lang::fast::done("lowered");
         if parser.asked_for_more() {

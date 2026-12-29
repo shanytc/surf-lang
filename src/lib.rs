@@ -93,11 +93,14 @@ pub fn free_all() -> bool {
 
 fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<Option<(String, Vec<String>)>, CompileError> {
     let mut ir = p.parse_program().map_err(|errors| CompileError::in_sources(p.sources().clone(), errors))?;
-    // (lists of structs in two parts, where that's quicker: see `layout`)
-    frontend::layout::split(&mut ir, &mut p.functions, &mut p.defs);
+    // (lists of structs in two parts, where that's quicker: see `layout`; not at -O0 in a program built again in parts, as a change to one that has some builds it all)
+    let whole = opt != Opt::O0 || incremental::is_alone(&ir);
+    if whole {
+        frontend::layout::split(&mut ir, &mut p.functions, &mut p.defs);
+    }
     // (only the fields used of a struct read from a list)
     frontend::fields::read(&mut ir, &p.defs);
-    let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os, !free_all(), if matches!(opt, Opt::O0 | Opt::Os) { frontend::known::Copies::Few } else { frontend::known::Copies::Many });
+    let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os, !free_all(), frontend::known::Copies::at(opt, whole));
     if p.asked_for_more() {
         return Ok(None);
     }

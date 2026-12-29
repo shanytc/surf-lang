@@ -278,7 +278,7 @@ fn random_changes_to_the_test_programs() {
     let wrong: Vec<&String> = results.iter().filter_map(|r| r.as_ref().err()).collect();
     assert!(wrong.is_empty(), "{} programs built again differ:\n{}", wrong.len(), wrong.iter().map(|w| w.as_str()).collect::<Vec<_>>().join("\n"));
     let (again, all) = results.iter().flatten().fold((0, 0), |sum, r| (sum.0 + r.0, sum.1 + r.1));
-    assert!(again * 10 >= all * 7, "only {again} of {all} changes didn't build it all");
+    assert!(again * 10 >= all * 8, "only {again} of {all} changes didn't build it all");
 }
 
 /// `--clean` builds all of it, and a program that didn't change isn't built.
