@@ -1015,7 +1015,7 @@ fn needed(plan: &mut Plan) {
                     used[a] = true;
                     used[b] = true;
                 }
-                LanesOf::By(_, a, _) => used[a] = true,
+                LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) => used[a] = true,
                 _ => {}
             }
         }
@@ -1031,7 +1031,7 @@ fn needed(plan: &mut Plan) {
     for value in &mut plan.values {
         match value {
             LanesOf::Plain(_, a, b) | LanesOf::Bin(_, a, b) => (*a, *b) = (place[*a], place[*b]),
-            LanesOf::By(_, a, _) => *a = place[*a],
+            LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) => *a = place[*a],
             _ => {}
         }
     }
@@ -1080,6 +1080,8 @@ impl Lower<'_, '_> {
             if plan.refs.is_empty() || plan.stores.is_empty() && plan.folds.is_empty() {
                 return None;
             }
+            plan.held = held;
+            plan.turn_round(self.cg.cpu)?;
             needed(&mut plan);
             if !self.kept_apart(&plan) {
                 continue;

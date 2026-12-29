@@ -47,6 +47,10 @@ sum (`psadbw`), the greatest and the least. Where more bits are needed, a vector
 odd ones, with an `and` and a shift; C compilers unpack them into two vectors and pack those again. Most such loops
 are 1.1 to 2 times as fast as what gcc's `-O3` makes of them.
 
+Arrays gone through from their end (`to[i] = from[n - 1 - i]`) are read a vector at a time as well, and its lanes turned round;
+where every array of a loop is gone through that way, nothing has to be turned. A list's indexes made that way need no check
+each round either: one test before the loop shows that all are in range.
+
 Loops of `f32`s and doubles are done a whole vector at a time too: 4 `f32`s or 2 doubles with SSE2, twice as many with
 `--cpu avx2`. What's worked out for each element, `sqrt` and `fabs` among it, choices (`if x > k { x = k; }`), how many
 elements a comparison holds for, and the greatest or least of them. Every number comes out the same to the last bit as one

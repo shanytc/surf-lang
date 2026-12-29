@@ -142,6 +142,7 @@ impl Lower<'_, '_> {
         if plan.refs.is_empty() || plan.stores.is_empty() && plan.folds.is_empty() {
             return None;
         }
+        plan.turn_round(self.cg.cpu)?;
         self.kept_apart(&plan).then_some(plan)
     }
 

@@ -40,7 +40,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
                 last[*b] = i;
                 last[*one] = i;
             }
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => last[*a] = i,
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => last[*a] = i,
             LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Number(_) | LanesOf::Counter => {}
         }
     }
@@ -74,7 +74,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
             // (greater: compared as it stands; less: with the sides swapped)
             LanesOf::Mask { cc: Cc::E | Cc::Ne | Cc::G | Cc::Le, a, .. } => Some(*a).filter(|a| done(*a)),
             LanesOf::Mask { b, .. } => Some(*b).filter(|b| done(*b)),
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => Some(*a).filter(|a| done(*a)),
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => Some(*a).filter(|a| done(*a)),
             _ => None,
         };
         reg[i] = match given {
@@ -91,7 +91,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
                 over(*a);
                 over(*b);
             }
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => over(*a),
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => over(*a),
             _ => {}
         }
         // (one nothing uses)
@@ -302,7 +302,7 @@ pub(super) fn valued<'e>(plan: &mut Plan<'e>, value: LanesOf<&'e Expr>) -> usize
     let same = |v: &LanesOf<&'e Expr>| match (v, &value) {
         (LanesOf::Bin(op, a, b), LanesOf::Bin(p, c, d)) => op == p && a == c && b == d,
         (LanesOf::Plain(op, a, b), LanesOf::Plain(p, c, d)) => op == p && a == c && b == d,
-        (LanesOf::By(op, a, n), LanesOf::By(p, c, m)) => op == p && a == c && n == m,
+        (LanesOf::By(op, a, n), LanesOf::By(p, c, m)) | (LanesOf::Order(op, a, n), LanesOf::Order(p, c, m)) => op == p && a == c && n == m,
         (LanesOf::Number(a), LanesOf::Number(b)) => a == b,
         (LanesOf::Load(a), LanesOf::Load(b)) => a == b,
         (LanesOf::Shift { way, a, by }, LanesOf::Shift { way: w, a: c, by: k }) => way == w && a == c && by == k,

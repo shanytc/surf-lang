@@ -28,6 +28,7 @@
 //! function made this way as 32-bit values; one made the first way, and a C function, gets them
 //! sign-extended; floats go as doubles, in the registers each system's convention says.
 
+mod backwards;
 mod abreast;
 mod ahead;
 mod choices;
@@ -1645,7 +1646,7 @@ fn lane_rounds<S>(values: &[LanesOf<S>]) -> Vec<bool> {
             LanesOf::Load(_) | LanesOf::Counter => true,
             LanesOf::Splat(_) | LanesOf::Number(_) => false,
             LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Ones { a, b, .. } => rounds[*a] || rounds[*b],
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => rounds[*a],
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => rounds[*a],
         };
     }
     rounds
@@ -1756,6 +1757,8 @@ enum LanesOf<S> {
     Plain(&'static str, usize, usize),
     /// one that shifts by a number of bits
     By(&'static str, usize, u8),
+    /// its lanes in another order, by an instruction's name
+    Order(&'static str, usize, u8),
     /// these 32 bits in every 4 bytes
     Number(i64),
     /// -1 in the lanes where the comparison holds, 0 in the others (as signed ints)
@@ -1833,6 +1836,10 @@ struct Kernel {
     twice: bool,
     /// one round a turn, whatever it does: for the runtime's loops over bytes, which every program has
     lone: bool,
+    /// the arrays gone through from their end (see `backwards`), and the register that has the counter's negative: those have the
+    /// counter's elements at `arrays[n]` - counter × `held`. Written before the last of what's read is
+    from_end: Vec<bool>,
+    back: Option<V>,
     /// one array only read, folded from two places at once, its two halves: how many elements each
     /// has, and where each ends. The processor fetches both ahead: a tenth faster than from one
     /// place where the numbers are in the third cache or further, and no slower where they're near
@@ -1878,11 +1885,11 @@ impl Kernel {
     }
 
     fn defs(&self) -> Few {
-        std::iter::once(self.counter_out).chain(self.folds.iter().map(|f| f.to)).chain(self.halves.into_iter().flatten()).collect()
+        std::iter::once(self.counter_out).chain(self.folds.iter().map(|f| f.to)).chain(self.halves.into_iter().flatten()).chain(self.back).collect()
     }
 
     fn defs_mut(&mut self) -> Vec<&mut V> {
-        std::iter::once(&mut self.counter_out).chain(self.folds.iter_mut().map(|f| &mut f.to)).chain(self.halves.iter_mut().flatten()).collect()
+        std::iter::once(&mut self.counter_out).chain(self.folds.iter_mut().map(|f| &mut f.to)).chain(self.halves.iter_mut().flatten()).chain(self.back.as_mut()).collect()
     }
 
     /// How many rounds are done in one turn of a loop that only folds, each with registers of its
@@ -1890,7 +1897,7 @@ impl Kernel {
     fn turns(&self, first_fold: usize, small: bool) -> usize {
         let turns = if self.twice {
             4
-        } else if self.lone {
+        } else if self.lone || self.back.is_some() {
             1
         } else if !small && self.stores.is_empty() && !self.folds.is_empty() && !self.values.contains(&Lanes::Counter) {
             ((KERNEL_REGISTERS - first_fold) / self.folds.len()).min(4)
@@ -9520,8 +9527,15 @@ impl<'c, 'a> Lower<'c, 'a> {
         let (stride, by, plus) = if float {
             self.strided(index, plan.counter, changed)?
         } else {
-            let (by, plus) = self.counter_plus(index, plan.counter, changed)?;
-            (1, by, plus)
+            match self.counter_plus(index, plan.counter, changed) {
+                Some((by, plus)) => (1, by, plus),
+                // (from its end)
+                None if len.is_none() && !self.f.small => {
+                    let (by, from) = self.less_counter(index, plan.counter, changed)?;
+                    (-1, by, Some(from))
+                }
+                None => return None,
+            }
         };
         let (root, bytes, pointed) = self.root(pointer, changed)?;
         let same = |r: &ArrayRef| {
@@ -10151,6 +10165,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             return Some(plan);
         }
+        plan.turn_round(self.cg.cpu)?;
         self.kept_apart(&plan).then_some(plan)
     }
 
@@ -10175,6 +10190,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let (a, b) = (&plan.refs[i], &plan.refs[j]);
                 if !written.contains(&i) && !written.contains(&j) {
                     continue;
+                }
+                // (one of them gone through from its end, or both but from different ones)
+                if a.root == b.root && (a.stride == -1 || b.stride == -1) {
+                    return false;
                 }
                 if a.root == b.root && format!("{:?}", a.plus) == format!("{:?}", b.plus) {
                     let apart = (a.bytes + a.by * i64::from(plan.size)) - (b.bytes + b.by * i64::from(plan.size));
@@ -10477,7 +10496,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let swaps = self.v(false);
         self.emit(Ins::Mov { dst: swaps, src: Op::I(0) });
         let folds = vec![Folded { how: Fold::Sum, value: 0, from: swaps, to: swaps }];
-        self.emit(Ins::Vector(Box::new(Kernel { size: 4, held: 4, real: false, lanes: 1, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![limit], arrays: vec![Addr::at(base, disp)], values: vec![Lanes::Load(0)], stores: vec![(0, 0)], folds, pass: Some(pass.cc), twice: false, lone: false, halves: None })));
+        self.emit(Ins::Vector(Box::new(Kernel { size: 4, held: 4, real: false, lanes: 1, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![limit], arrays: vec![Addr::at(base, disp)], values: vec![Lanes::Load(0)], stores: vec![(0, 0)], folds, pass: Some(pass.cc), twice: false, lone: false, from_end: Vec::new(), back: None, halves: None })));
         for (name, k) in &pass.adds {
             let old = self.read(name);
             let old = self.reg(old, false);
@@ -10599,6 +10618,15 @@ impl<'c, 'a> Lower<'c, 'a> {
         for r in &plan.refs {
             let (least, most) = match r.len {
                 Some(len) => (0, len - 1),
+                // (from its end: the last index is the least)
+                None if r.stride == -1 => {
+                    if let Some(from) = r.plus.filter(|_| !plan.counter.contains(crate::frontend::list_loops::NATURAL)) {
+                        let from = self.expr(from);
+                        lasts.push(self.wide_plus(from, r.by - i64::from(i32::MIN) - (lanes - 1)));
+                        firsts.push(self.wide_plus(from, r.by - i64::from(i32::MAX)));
+                    }
+                    continue;
+                }
                 None if r.by != 0 || r.plus.is_some() => (i64::from(i32::MIN), i64::from(i32::MAX)),
                 None => continue,
             };
@@ -10636,7 +10664,8 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut arrays = Vec::new();
         for r in &plan.refs {
             let (base, disp) = self.base(r.pointer);
-            let disp = disp + r.by * size;
+            // (from its end: where the vector for counter 0 would be)
+            let disp = disp + (if r.stride == -1 { r.by - (lanes - 1) } else { r.by }) * size;
             let (base, disp) = match r.plus {
                 Some(plus) => {
                     let plus = self.expr(plus);
@@ -10668,6 +10697,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let (x, y) = (arrays[a].clone(), arrays[b].clone());
                 let x = self.address(x.base, x.disp);
                 let y = self.address(y.base, y.disp);
+                if plan.from_end(a) != plan.from_end(b) {
+                    let top = self.wide_plus(limit, i64::from(plan.inclusive));
+                    self.far_apart(if plan.from_end(a) { (y, x) } else { (x, y) }, (at, top), (lanes, size), skip);
+                    continue;
+                }
                 let apart = self.v(true);
                 self.emit(Ins::Bin { op: BinOp::Sub, wide: true, dst: apart, a: x, b: Op::R(y) });
                 let (same, other) = (self.block(), self.block());
@@ -10700,6 +10734,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 LanesOf::Number(c) => Lanes::Splat(Op::I(*c)),
                 LanesOf::Plain(word, a, b) => Lanes::Plain(word, *a, *b),
                 LanesOf::By(word, a, by) => Lanes::By(word, *a, *by),
+                LanesOf::Order(word, a, by) => Lanes::Order(word, *a, *by),
                 LanesOf::Splat(e) => {
                     let value = self.expr(e);
                     Lanes::Splat(match value {
@@ -10782,8 +10817,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             _ => None,
         };
         let twice = self.f.small && ends_at.is_none() && self.summed(&plan);
+        let from_end: Vec<bool> = (0..plan.refs.len()).map(|n| plan.from_end(n)).collect();
+        let back = from_end.contains(&true).then(|| self.v(true));
         let mut given = Vec::new();
-        let mut kernel = Kernel { size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds, pass: None, twice, lone: plan.lane != 0 && runtime::is_runtime(&self.inlining[0]), halves: None };
+        let mut kernel = Kernel { size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds, pass: None, twice, lone: plan.lane != 0 && runtime::is_runtime(&self.inlining[0]), from_end: from_end.clone(), back, halves: None };
         if kernel.stores.is_empty() && !kernel.folds.is_empty() && kernel.only_read().is_some() && kernel.turns(kernel.registers().1, self.f.small) >= 2 {
             // (the least of its bounds is the one)
             let least = kernel.lasts.iter().copied().reduce(|a, b| {
@@ -10831,10 +10868,11 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         if let Some((last, arrays, values)) = again.filter(|_| ends_at.is_none()) {
             let (tail, done) = (self.block(), self.block());
+            let again_back = from_end.contains(&true).then(|| self.v(true));
             self.compare_branch(Cc::Ge, false, Op::R(counter), Op::I(last + lanes), done, tail);
             self.start(tail);
             self.emit(Ins::Mov { dst: counter, src: Op::I(last) });
-            self.emit(Ins::Vector(Box::new(Kernel { size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(last)], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, halves: None })));
+            self.emit(Ins::Vector(Box::new(Kernel { size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(last)], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, from_end, back: again_back, halves: None })));
             self.jump(done);
             self.start(done);
         }
@@ -10992,7 +11030,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let rounds = self.block();
         self.jump(rounds);
         self.start(rounds);
-        self.emit(Ins::Vector(Box::new(Kernel { size: 8, held: 8, real: false, lanes, float: true, stride: step, store_at: plan.store_at.clone(), counter, counter_out: counter, lasts: vec![last], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, halves: None })));
+        self.emit(Ins::Vector(Box::new(Kernel { size: 8, held: 8, real: false, lanes, float: true, stride: step, store_at: plan.store_at.clone(), counter, counter_out: counter, lasts: vec![last], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, from_end: Vec::new(), back: None, halves: None })));
         self.depth -= 1;
         self.jump(skip);
         self.start(skip);
@@ -19151,7 +19189,7 @@ impl Graph {
                     Ins::Vector(k) => {
                         changed = ALL_XMM;
                         // (and the halves' registers are written while the rest are still read)
-                        for d in k.halves.iter().flatten() {
+                        for d in k.halves.iter().flatten().chain(&k.back) {
                             for u in uses.iter().filter(|u| !f.float[**u]) {
                                 put(&mut g.with[*d], *u);
                                 put(&mut g.with[*u], *d);
@@ -20963,7 +21001,11 @@ impl Emit<'_, '_, '_> {
                 Base::Slot(slot) => ("rsp".to_string(), addr.disp + emit.place_of(*slot)),
                 Base::Incoming(_) | Base::Symbol(_) => unreachable!("a kernel's array starts from a register or the frame"),
             };
-            sized(CodeGen::memory(&base, Some(("r11", held)), disp + moved.get()))
+            let index = match k.back {
+                Some(back) if k.from_end[n] => emit.r(back, 8),
+                _ => "r11",
+            };
+            sized(CodeGen::memory(&base, Some((index, held)), disp + moved.get()))
         };
         let reg = |n: usize| VectorCode::reg(width, n);
         let mut code = VectorCode { cpu, lines: Vec::new() };
@@ -21044,6 +21086,7 @@ impl Emit<'_, '_, '_> {
                 }
                 _ => code.line(format!("v{word} {}, {}, {by}", reg(i), reg(place[*a]))),
             },
+            Lanes::Order(word, a, by) => code.line(format!("{}{word} {}, {}, {by}", if cpu == Cpu::Sse2 { "" } else { "v" }, reg(i), reg(place[*a]))),
             Lanes::Number(_) => unreachable!("a number is the same in every lane"),
             Lanes::Not(a) => {
                 code.ones(width);
@@ -21093,6 +21136,10 @@ impl Emit<'_, '_, '_> {
             }
         }
         code.line(format!("movsxd r11, {}", self.r(k.counter, 4)));
+        if let Some(back) = k.back {
+            code.line(format!("mov {}, r11", self.r(back, 8)));
+            code.line(format!("neg {}", self.r(back, 8)));
+        }
         let (top, done) = (self.cg.new_label(), self.cg.new_label());
         // one round's work, `turn` rounds on from the counter, folded into that turn's registers
         let folding = |emit: &Self, code: &mut VectorCode, turn: usize| {
@@ -21307,6 +21354,9 @@ impl Emit<'_, '_, '_> {
                 code.bin(VBin::Add, 4, width, i, i, 13);
             }
             code.line(format!("add r11, {}", k.lanes));
+            if let Some(back) = k.back {
+                code.line(format!("sub {}, {}", self.r(back, 8), k.lanes));
+            }
             let lines = std::mem::take(&mut code.lines);
             for line in lines {
                 self.emit(&line);

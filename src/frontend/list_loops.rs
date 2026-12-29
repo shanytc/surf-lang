@@ -397,6 +397,8 @@ enum Beside {
     Nothing,
     Added(Expr),
     Taken(Expr),
+    /// something that stays the same, less the counter
+    From(Expr),
 }
 
 impl Loops<'_> {
@@ -522,6 +524,8 @@ impl Loops<'_> {
             out.push(IRNode::Loop { cond, body: self.inside(body, &held), step: self.nodes(step, &held) });
             return;
         }
+        // (an index made with a variable something else may change is left with its check)
+        let changed = self.unsteady(&node, changed, &held);
         // (`for i in a..=b`, whose rounds are counted down beside `i`: up to the last `i`, where
         // that's an index, so not the greatest int)
         // (for the shorter code: only the loop without checks where no test is needed, `for x in xs`)
@@ -570,6 +574,7 @@ impl Loops<'_> {
             {
                 let mut changed = Vec::new();
                 assigned(std::slice::from_ref(&near.node), &mut changed);
+                let changed = self.unsteady(&near.node, changed, &held);
                 if let Some((sure, counter)) = self.sure(&near.node, &changed, &held) {
                     let Near { before, fits, node: quick, mut after } = near;
                     let mut quick = vec![quick];
@@ -665,9 +670,10 @@ impl Loops<'_> {
                 && let Expr::Cast { expr, ty: Type::Pointer(to) } = &**left
                 && let Expr::Variable(items) = &**expr
                 && held.values().any(|(i, _)| i == items)
-                && beside(right, counter, &[]).is_some()
+                && let Some(beside) = beside(right, counter, &[])
             {
                 uses += 1;
+                fine &= !matches!(beside, Beside::From(_));
                 match kinds.iter().find(|(i, _)| i == items) {
                     Some((_, ty)) => fine &= *ty == **to,
                     None => kinds.push((items.clone(), (**to).clone())),
@@ -737,6 +743,21 @@ impl Loops<'_> {
         }
     }
 
+    /// `changed`, the variables loop `node` changes, with those in it that may change unseen: globals, and those whose address
+    /// is taken.
+    fn unsteady(&self, node: &IRNode, mut changed: Vec<String>, held: &Held) -> Vec<String> {
+        each_expr(std::slice::from_ref(node), &mut |e| {
+            if let Expr::Variable(v) = e
+                && (!self.own.contains(v) || self.taken.contains(v))
+                && !held.values().any(|(_, count)| count == v)
+                && !changed.contains(v)
+            {
+                changed.push(v.clone());
+            }
+        });
+        changed
+    }
+
     /// If the loop counts up to a limit, and lists it has the places of are indexed with the
     /// counter: the test before it that every such index is in range in every round, and the
     /// counter's name.
@@ -781,13 +802,11 @@ impl Loops<'_> {
                 && name == AT
                 && let Expr::Variable(v) = &args[0]
                 && let Some((_, count)) = held.get(v)
-                && let Some(beside) = beside(&args[1], &counter.name, changed)
             {
-                let extra = match &beside {
-                    Beside::Nothing => None,
-                    Beside::Added(e) | Beside::Taken(e) => Some(e),
-                };
-                if extra.is_none_or(|e| self.steady(e, changed)) {
+                // (just those `replace` takes the check from: it sees an index with the lists' lengths known)
+                let mut index = args[1].clone();
+                replace(&mut index, held, None);
+                if let Some(beside) = beside(&index, &counter.name, changed) {
                     all.push((count.clone(), beside));
                 }
             }
@@ -807,6 +826,19 @@ impl Loops<'_> {
                     test(bin(e.clone(), Token::GreaterEqual, int(0)), &mut tests);
                     test(bin(e.clone(), Token::LessEqual, var(&count)), &mut tests);
                     test(below(bin(var(&count), Token::Minus, e)), &mut tests);
+                }
+                Beside::From(e) => {
+                    test(bin(var(&counter.name), Token::GreaterEqual, int(0)), &mut tests);
+                    test(bin(e.clone(), Token::Less, var(&count)), &mut tests);
+                    // (the last one is 0 at least)
+                    let past = match e {
+                        e if counter.inclusive => e,
+                        Expr::Binary { left, op: Token::Minus, right } if same(&right, &int(1)) => (*left).clone(),
+                        e => bin(e, Token::Plus, int(1)),
+                    };
+                    if !same(&past, &counter.limit) {
+                        test(bin(counter.limit.clone(), Token::LessEqual, past), &mut tests);
+                    }
                 }
                 Beside::Taken(e) => {
                     test(bin(e.clone(), Token::GreaterEqual, int(0)), &mut tests);
@@ -1056,6 +1088,12 @@ fn beside(e: &Expr, counter: &str, changed: &[String]) -> Option<Beside> {
         Expr::Binary { left, op: Token::Plus, right } if is_it(left) && steady(right, changed) => Some(Beside::Added((**right).clone())),
         Expr::Binary { left, op: Token::Plus, right } if is_it(right) && steady(left, changed) => Some(Beside::Added((**left).clone())),
         Expr::Binary { left, op: Token::Minus, right } if is_it(left) && steady(right, changed) => Some(Beside::Taken((**right).clone())),
+        // (from the end: `n - 1 - i`, `n - i - 1`)
+        Expr::Binary { left, op: Token::Minus, right } if is_it(right) && steady(left, changed) => Some(Beside::From((**left).clone())),
+        Expr::Binary { left, op: Token::Minus, right } if steady(right, changed) => match beside(left, counter, changed)? {
+            Beside::From(e) => Some(Beside::From(bin(e, Token::Minus, (**right).clone()))),
+            _ => None,
+        },
         _ => None,
     }
 }

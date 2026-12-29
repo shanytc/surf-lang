@@ -1,0 +1,233 @@
+// Arrays gone through from their end, several elements at a time: every type, every length, over one another.
+fn turn_u8(c: list[u8], a: list[u8], n: int) { for i in 0..n { c[i] = a[n - 1 - i]; } }
+fn put_u8(c: list[u8], a: list[u8], n: int, k: int) { for i in 0..n { c[k + n - i] = a[i]; } }
+fn mix_u8(c: list[u8], a: list[u8], b: list[u8], n: int) { for i in 0..n { c[i] = (a[n - i - 1] + b[i]) as u8; } }
+fn same_u8(c: list[u8], a: list[u8], b: list[u8], n: int) { for i in 0..n { c[n - i] = (a[n - i] - b[n - i]) as u8; } }
+fn pick_u8(c: list[u8], a: list[u8], b: list[u8], n: int) { for i in 0..n { c[i] = a[n - 1 - i] > b[i] ? a[n - 1 - i] : b[i]; } }
+fn fold_u8(a: list[u8], n: int) -> i64 { let s: i64 = 0; let most = a[0]; let many = 0; for i in 0..n { if a[n - i] > most { most = a[n - i]; } if a[n - i] > 3 { many += 1; } } for i in 0..n { s += a[n - 1 - i]; } return s + most + many; }
+fn onto_u8(c: list[u8], n: int) { for i in 0..n { c[i] = c[n - 1 - i]; } }
+fn over_u8(p: *u8, q: *u8, n: int) { for i in 0..n { p[i] = q[n - 1 - i]; } }
+fn back_u8(p: *u8, q: *u8, n: int) { for i in 0..n { p[n - i] = q[n - i]; } }
+fn sum_u8(c: list[u8]) -> i64 { let s: i64 = 0; for i in 0..100 { s = s * 31 + c[i] as i64; } return s; }
+fn all_u8() { let a: list[u8] = []; let b: list[u8] = []; let c: list[u8] = [];
+    for i in 0..100 { a.push(((i * 37 + i * i) % 251) as u8); b.push(((i * 29) % 256) as u8); c.push(0); }
+    let h_turn: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } turn_u8(c, a, n); h_turn = h_turn * 1000003 + sum_u8(c); } printf("turn u8 %lld\n", h_turn);
+    let h_put: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } put_u8(c, a, n, n % 5); h_put = h_put * 1000003 + sum_u8(c); } printf("put u8 %lld\n", h_put);
+    let h_mix: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } mix_u8(c, a, b, n); h_mix = h_mix * 1000003 + sum_u8(c); } printf("mix u8 %lld\n", h_mix);
+    let h_same: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } same_u8(c, a, b, n); h_same = h_same * 1000003 + sum_u8(c); } printf("same u8 %lld\n", h_same);
+    let h_pick: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } pick_u8(c, a, b, n); h_pick = h_pick * 1000003 + sum_u8(c); } printf("pick u8 %lld\n", h_pick);
+    let h_onto: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } onto_u8(c, n); h_onto = h_onto * 1000003 + sum_u8(c); } printf("onto u8 %lld\n", h_onto);
+    let h_fold: i64 = 0; for n in 0..70 { h_fold = h_fold * 1000003 + fold_u8(a, n); } printf("fold u8 %lld\n", h_fold);
+    let h_over: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; over_u8(p + d * 9, p + 20, n); h_over = h_over * 1000003 + sum_u8(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; over_u8(q + 20 + d, q + 20 - d * 3, n); h_over = h_over * 1000003 + sum_u8(c); } } printf("over u8 %lld\n", h_over);
+    let h_back: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; back_u8(p + d * 9, p + 20, n); h_back = h_back * 1000003 + sum_u8(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; back_u8(q + 20 + d, q + 20 - d * 3, n); h_back = h_back * 1000003 + sum_u8(c); } } printf("back u8 %lld\n", h_back);
+}
+fn turn_i8(c: list[i8], a: list[i8], n: int) { for i in 0..n { c[i] = a[n - 1 - i]; } }
+fn put_i8(c: list[i8], a: list[i8], n: int, k: int) { for i in 0..n { c[k + n - i] = a[i]; } }
+fn mix_i8(c: list[i8], a: list[i8], b: list[i8], n: int) { for i in 0..n { c[i] = (a[n - i - 1] + b[i]) as i8; } }
+fn same_i8(c: list[i8], a: list[i8], b: list[i8], n: int) { for i in 0..n { c[n - i] = (a[n - i] - b[n - i]) as i8; } }
+fn pick_i8(c: list[i8], a: list[i8], b: list[i8], n: int) { for i in 0..n { c[i] = a[n - 1 - i] > b[i] ? a[n - 1 - i] : b[i]; } }
+fn fold_i8(a: list[i8], n: int) -> i64 { let s: i64 = 0; let most = a[0]; let many = 0; for i in 0..n { if a[n - i] > most { most = a[n - i]; } if a[n - i] > 3 { many += 1; } } for i in 0..n { s += a[n - 1 - i]; } return s + most + many; }
+fn onto_i8(c: list[i8], n: int) { for i in 0..n { c[i] = c[n - 1 - i]; } }
+fn over_i8(p: *i8, q: *i8, n: int) { for i in 0..n { p[i] = q[n - 1 - i]; } }
+fn back_i8(p: *i8, q: *i8, n: int) { for i in 0..n { p[n - i] = q[n - i]; } }
+fn sum_i8(c: list[i8]) -> i64 { let s: i64 = 0; for i in 0..100 { s = s * 31 + c[i] as i64; } return s; }
+fn all_i8() { let a: list[i8] = []; let b: list[i8] = []; let c: list[i8] = [];
+    for i in 0..100 { a.push(((i * 37 + i * i) % 251 - 100) as i8); b.push(((i * 29) % 127 - 60) as i8); c.push(0); }
+    let h_turn: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } turn_i8(c, a, n); h_turn = h_turn * 1000003 + sum_i8(c); } printf("turn i8 %lld\n", h_turn);
+    let h_put: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } put_i8(c, a, n, n % 5); h_put = h_put * 1000003 + sum_i8(c); } printf("put i8 %lld\n", h_put);
+    let h_mix: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } mix_i8(c, a, b, n); h_mix = h_mix * 1000003 + sum_i8(c); } printf("mix i8 %lld\n", h_mix);
+    let h_same: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } same_i8(c, a, b, n); h_same = h_same * 1000003 + sum_i8(c); } printf("same i8 %lld\n", h_same);
+    let h_pick: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } pick_i8(c, a, b, n); h_pick = h_pick * 1000003 + sum_i8(c); } printf("pick i8 %lld\n", h_pick);
+    let h_onto: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } onto_i8(c, n); h_onto = h_onto * 1000003 + sum_i8(c); } printf("onto i8 %lld\n", h_onto);
+    let h_fold: i64 = 0; for n in 0..70 { h_fold = h_fold * 1000003 + fold_i8(a, n); } printf("fold i8 %lld\n", h_fold);
+    let h_over: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; over_i8(p + d * 9, p + 20, n); h_over = h_over * 1000003 + sum_i8(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; over_i8(q + 20 + d, q + 20 - d * 3, n); h_over = h_over * 1000003 + sum_i8(c); } } printf("over i8 %lld\n", h_over);
+    let h_back: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; back_i8(p + d * 9, p + 20, n); h_back = h_back * 1000003 + sum_i8(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; back_i8(q + 20 + d, q + 20 - d * 3, n); h_back = h_back * 1000003 + sum_i8(c); } } printf("back i8 %lld\n", h_back);
+}
+fn turn_u16(c: list[u16], a: list[u16], n: int) { for i in 0..n { c[i] = a[n - 1 - i]; } }
+fn put_u16(c: list[u16], a: list[u16], n: int, k: int) { for i in 0..n { c[k + n - i] = a[i]; } }
+fn mix_u16(c: list[u16], a: list[u16], b: list[u16], n: int) { for i in 0..n { c[i] = (a[n - i - 1] + b[i]) as u16; } }
+fn same_u16(c: list[u16], a: list[u16], b: list[u16], n: int) { for i in 0..n { c[n - i] = (a[n - i] - b[n - i]) as u16; } }
+fn pick_u16(c: list[u16], a: list[u16], b: list[u16], n: int) { for i in 0..n { c[i] = a[n - 1 - i] > b[i] ? a[n - 1 - i] : b[i]; } }
+fn fold_u16(a: list[u16], n: int) -> i64 { let s: i64 = 0; let most = a[0]; let many = 0; for i in 0..n { if a[n - i] > most { most = a[n - i]; } if a[n - i] > 3 { many += 1; } } for i in 0..n { s += a[n - 1 - i]; } return s + most + many; }
+fn onto_u16(c: list[u16], n: int) { for i in 0..n { c[i] = c[n - 1 - i]; } }
+fn over_u16(p: *u16, q: *u16, n: int) { for i in 0..n { p[i] = q[n - 1 - i]; } }
+fn back_u16(p: *u16, q: *u16, n: int) { for i in 0..n { p[n - i] = q[n - i]; } }
+fn sum_u16(c: list[u16]) -> i64 { let s: i64 = 0; for i in 0..100 { s = s * 31 + c[i] as i64; } return s; }
+fn all_u16() { let a: list[u16] = []; let b: list[u16] = []; let c: list[u16] = [];
+    for i in 0..100 { a.push(((i * 37 + i * i) % 251) as u16); b.push(((i * 29) % 256) as u16); c.push(0); }
+    let h_turn: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } turn_u16(c, a, n); h_turn = h_turn * 1000003 + sum_u16(c); } printf("turn u16 %lld\n", h_turn);
+    let h_put: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } put_u16(c, a, n, n % 5); h_put = h_put * 1000003 + sum_u16(c); } printf("put u16 %lld\n", h_put);
+    let h_mix: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } mix_u16(c, a, b, n); h_mix = h_mix * 1000003 + sum_u16(c); } printf("mix u16 %lld\n", h_mix);
+    let h_same: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } same_u16(c, a, b, n); h_same = h_same * 1000003 + sum_u16(c); } printf("same u16 %lld\n", h_same);
+    let h_pick: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } pick_u16(c, a, b, n); h_pick = h_pick * 1000003 + sum_u16(c); } printf("pick u16 %lld\n", h_pick);
+    let h_onto: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } onto_u16(c, n); h_onto = h_onto * 1000003 + sum_u16(c); } printf("onto u16 %lld\n", h_onto);
+    let h_fold: i64 = 0; for n in 0..70 { h_fold = h_fold * 1000003 + fold_u16(a, n); } printf("fold u16 %lld\n", h_fold);
+    let h_over: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; over_u16(p + d * 9, p + 20, n); h_over = h_over * 1000003 + sum_u16(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; over_u16(q + 20 + d, q + 20 - d * 3, n); h_over = h_over * 1000003 + sum_u16(c); } } printf("over u16 %lld\n", h_over);
+    let h_back: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; back_u16(p + d * 9, p + 20, n); h_back = h_back * 1000003 + sum_u16(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; back_u16(q + 20 + d, q + 20 - d * 3, n); h_back = h_back * 1000003 + sum_u16(c); } } printf("back u16 %lld\n", h_back);
+}
+fn turn_i16(c: list[i16], a: list[i16], n: int) { for i in 0..n { c[i] = a[n - 1 - i]; } }
+fn put_i16(c: list[i16], a: list[i16], n: int, k: int) { for i in 0..n { c[k + n - i] = a[i]; } }
+fn mix_i16(c: list[i16], a: list[i16], b: list[i16], n: int) { for i in 0..n { c[i] = (a[n - i - 1] + b[i]) as i16; } }
+fn same_i16(c: list[i16], a: list[i16], b: list[i16], n: int) { for i in 0..n { c[n - i] = (a[n - i] - b[n - i]) as i16; } }
+fn pick_i16(c: list[i16], a: list[i16], b: list[i16], n: int) { for i in 0..n { c[i] = a[n - 1 - i] > b[i] ? a[n - 1 - i] : b[i]; } }
+fn fold_i16(a: list[i16], n: int) -> i64 { let s: i64 = 0; let most = a[0]; let many = 0; for i in 0..n { if a[n - i] > most { most = a[n - i]; } if a[n - i] > 3 { many += 1; } } for i in 0..n { s += a[n - 1 - i]; } return s + most + many; }
+fn onto_i16(c: list[i16], n: int) { for i in 0..n { c[i] = c[n - 1 - i]; } }
+fn over_i16(p: *i16, q: *i16, n: int) { for i in 0..n { p[i] = q[n - 1 - i]; } }
+fn back_i16(p: *i16, q: *i16, n: int) { for i in 0..n { p[n - i] = q[n - i]; } }
+fn sum_i16(c: list[i16]) -> i64 { let s: i64 = 0; for i in 0..100 { s = s * 31 + c[i] as i64; } return s; }
+fn all_i16() { let a: list[i16] = []; let b: list[i16] = []; let c: list[i16] = [];
+    for i in 0..100 { a.push(((i * 37 + i * i) % 251 - 100) as i16); b.push(((i * 29) % 127 - 60) as i16); c.push(0); }
+    let h_turn: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } turn_i16(c, a, n); h_turn = h_turn * 1000003 + sum_i16(c); } printf("turn i16 %lld\n", h_turn);
+    let h_put: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } put_i16(c, a, n, n % 5); h_put = h_put * 1000003 + sum_i16(c); } printf("put i16 %lld\n", h_put);
+    let h_mix: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } mix_i16(c, a, b, n); h_mix = h_mix * 1000003 + sum_i16(c); } printf("mix i16 %lld\n", h_mix);
+    let h_same: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } same_i16(c, a, b, n); h_same = h_same * 1000003 + sum_i16(c); } printf("same i16 %lld\n", h_same);
+    let h_pick: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } pick_i16(c, a, b, n); h_pick = h_pick * 1000003 + sum_i16(c); } printf("pick i16 %lld\n", h_pick);
+    let h_onto: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } onto_i16(c, n); h_onto = h_onto * 1000003 + sum_i16(c); } printf("onto i16 %lld\n", h_onto);
+    let h_fold: i64 = 0; for n in 0..70 { h_fold = h_fold * 1000003 + fold_i16(a, n); } printf("fold i16 %lld\n", h_fold);
+    let h_over: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; over_i16(p + d * 9, p + 20, n); h_over = h_over * 1000003 + sum_i16(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; over_i16(q + 20 + d, q + 20 - d * 3, n); h_over = h_over * 1000003 + sum_i16(c); } } printf("over i16 %lld\n", h_over);
+    let h_back: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; back_i16(p + d * 9, p + 20, n); h_back = h_back * 1000003 + sum_i16(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; back_i16(q + 20 + d, q + 20 - d * 3, n); h_back = h_back * 1000003 + sum_i16(c); } } printf("back i16 %lld\n", h_back);
+}
+fn turn_int(c: list[int], a: list[int], n: int) { for i in 0..n { c[i] = a[n - 1 - i]; } }
+fn put_int(c: list[int], a: list[int], n: int, k: int) { for i in 0..n { c[k + n - i] = a[i]; } }
+fn mix_int(c: list[int], a: list[int], b: list[int], n: int) { for i in 0..n { c[i] = (a[n - i - 1] + b[i]); } }
+fn same_int(c: list[int], a: list[int], b: list[int], n: int) { for i in 0..n { c[n - i] = (a[n - i] - b[n - i]); } }
+fn pick_int(c: list[int], a: list[int], b: list[int], n: int) { for i in 0..n { c[i] = a[n - 1 - i] > b[i] ? a[n - 1 - i] : b[i]; } }
+fn fold_int(a: list[int], n: int) -> i64 { let s: i64 = 0; let most = a[0]; let many = 0; for i in 0..n { if a[n - i] > most { most = a[n - i]; } if a[n - i] > 3 { many += 1; } } for i in 0..n { s += a[n - 1 - i]; } return s + most + many; }
+fn onto_int(c: list[int], n: int) { for i in 0..n { c[i] = c[n - 1 - i]; } }
+fn over_int(p: *int, q: *int, n: int) { for i in 0..n { p[i] = q[n - 1 - i]; } }
+fn back_int(p: *int, q: *int, n: int) { for i in 0..n { p[n - i] = q[n - i]; } }
+fn sum_int(c: list[int]) -> i64 { let s: i64 = 0; for i in 0..100 { s = s * 31 + c[i] as i64; } return s; }
+fn all_int() { let a: list[int] = []; let b: list[int] = []; let c: list[int] = [];
+    for i in 0..100 { a.push(((i * 37 + i * i) % 251 - 100)); b.push(((i * 29) % 127 - 60)); c.push(0); }
+    let h_turn: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } turn_int(c, a, n); h_turn = h_turn * 1000003 + sum_int(c); } printf("turn int %lld\n", h_turn);
+    let h_put: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } put_int(c, a, n, n % 5); h_put = h_put * 1000003 + sum_int(c); } printf("put int %lld\n", h_put);
+    let h_mix: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } mix_int(c, a, b, n); h_mix = h_mix * 1000003 + sum_int(c); } printf("mix int %lld\n", h_mix);
+    let h_same: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } same_int(c, a, b, n); h_same = h_same * 1000003 + sum_int(c); } printf("same int %lld\n", h_same);
+    let h_pick: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } pick_int(c, a, b, n); h_pick = h_pick * 1000003 + sum_int(c); } printf("pick int %lld\n", h_pick);
+    let h_onto: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } onto_int(c, n); h_onto = h_onto * 1000003 + sum_int(c); } printf("onto int %lld\n", h_onto);
+    let h_fold: i64 = 0; for n in 0..70 { h_fold = h_fold * 1000003 + fold_int(a, n); } printf("fold int %lld\n", h_fold);
+    let h_over: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; over_int(p + d * 9, p + 20, n); h_over = h_over * 1000003 + sum_int(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; over_int(q + 20 + d, q + 20 - d * 3, n); h_over = h_over * 1000003 + sum_int(c); } } printf("over int %lld\n", h_over);
+    let h_back: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; back_int(p + d * 9, p + 20, n); h_back = h_back * 1000003 + sum_int(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; back_int(q + 20 + d, q + 20 - d * 3, n); h_back = h_back * 1000003 + sum_int(c); } } printf("back int %lld\n", h_back);
+}
+fn turn_u32(c: list[u32], a: list[u32], n: int) { for i in 0..n { c[i] = a[n - 1 - i]; } }
+fn put_u32(c: list[u32], a: list[u32], n: int, k: int) { for i in 0..n { c[k + n - i] = a[i]; } }
+fn mix_u32(c: list[u32], a: list[u32], b: list[u32], n: int) { for i in 0..n { c[i] = (a[n - i - 1] + b[i]) as u32; } }
+fn same_u32(c: list[u32], a: list[u32], b: list[u32], n: int) { for i in 0..n { c[n - i] = (a[n - i] - b[n - i]) as u32; } }
+fn pick_u32(c: list[u32], a: list[u32], b: list[u32], n: int) { for i in 0..n { c[i] = a[n - 1 - i] > b[i] ? a[n - 1 - i] : b[i]; } }
+fn fold_u32(a: list[u32], n: int) -> i64 { let s: i64 = 0; let most = a[0]; let many = 0; for i in 0..n { if a[n - i] > most { most = a[n - i]; } if a[n - i] > 3 { many += 1; } } for i in 0..n { s += a[n - 1 - i]; } return s + most + many; }
+fn onto_u32(c: list[u32], n: int) { for i in 0..n { c[i] = c[n - 1 - i]; } }
+fn over_u32(p: *u32, q: *u32, n: int) { for i in 0..n { p[i] = q[n - 1 - i]; } }
+fn back_u32(p: *u32, q: *u32, n: int) { for i in 0..n { p[n - i] = q[n - i]; } }
+fn sum_u32(c: list[u32]) -> i64 { let s: i64 = 0; for i in 0..100 { s = s * 31 + c[i] as i64; } return s; }
+fn all_u32() { let a: list[u32] = []; let b: list[u32] = []; let c: list[u32] = [];
+    for i in 0..100 { a.push(((i * 37 + i * i) % 251) as u32); b.push(((i * 29) % 256) as u32); c.push(0); }
+    let h_turn: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } turn_u32(c, a, n); h_turn = h_turn * 1000003 + sum_u32(c); } printf("turn u32 %lld\n", h_turn);
+    let h_put: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } put_u32(c, a, n, n % 5); h_put = h_put * 1000003 + sum_u32(c); } printf("put u32 %lld\n", h_put);
+    let h_mix: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } mix_u32(c, a, b, n); h_mix = h_mix * 1000003 + sum_u32(c); } printf("mix u32 %lld\n", h_mix);
+    let h_same: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } same_u32(c, a, b, n); h_same = h_same * 1000003 + sum_u32(c); } printf("same u32 %lld\n", h_same);
+    let h_pick: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } pick_u32(c, a, b, n); h_pick = h_pick * 1000003 + sum_u32(c); } printf("pick u32 %lld\n", h_pick);
+    let h_onto: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } onto_u32(c, n); h_onto = h_onto * 1000003 + sum_u32(c); } printf("onto u32 %lld\n", h_onto);
+    let h_fold: i64 = 0; for n in 0..70 { h_fold = h_fold * 1000003 + fold_u32(a, n); } printf("fold u32 %lld\n", h_fold);
+    let h_over: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; over_u32(p + d * 9, p + 20, n); h_over = h_over * 1000003 + sum_u32(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; over_u32(q + 20 + d, q + 20 - d * 3, n); h_over = h_over * 1000003 + sum_u32(c); } } printf("over u32 %lld\n", h_over);
+    let h_back: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; back_u32(p + d * 9, p + 20, n); h_back = h_back * 1000003 + sum_u32(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; back_u32(q + 20 + d, q + 20 - d * 3, n); h_back = h_back * 1000003 + sum_u32(c); } } printf("back u32 %lld\n", h_back);
+}
+fn turn_i64(c: list[i64], a: list[i64], n: int) { for i in 0..n { c[i] = a[n - 1 - i]; } }
+fn put_i64(c: list[i64], a: list[i64], n: int, k: int) { for i in 0..n { c[k + n - i] = a[i]; } }
+fn mix_i64(c: list[i64], a: list[i64], b: list[i64], n: int) { for i in 0..n { c[i] = (a[n - i - 1] + b[i]) as i64; } }
+fn same_i64(c: list[i64], a: list[i64], b: list[i64], n: int) { for i in 0..n { c[n - i] = (a[n - i] - b[n - i]) as i64; } }
+fn pick_i64(c: list[i64], a: list[i64], b: list[i64], n: int) { for i in 0..n { c[i] = a[n - 1 - i] > b[i] ? a[n - 1 - i] : b[i]; } }
+fn fold_i64(a: list[i64], n: int) -> i64 { let s: i64 = 0; let most = a[0]; let many = 0; for i in 0..n { if a[n - i] > most { most = a[n - i]; } if a[n - i] > 3 { many += 1; } } for i in 0..n { s += a[n - 1 - i]; } return s + most + many; }
+fn onto_i64(c: list[i64], n: int) { for i in 0..n { c[i] = c[n - 1 - i]; } }
+fn over_i64(p: *i64, q: *i64, n: int) { for i in 0..n { p[i] = q[n - 1 - i]; } }
+fn back_i64(p: *i64, q: *i64, n: int) { for i in 0..n { p[n - i] = q[n - i]; } }
+fn sum_i64(c: list[i64]) -> i64 { let s: i64 = 0; for i in 0..100 { s = s * 31 + c[i] as i64; } return s; }
+fn all_i64() { let a: list[i64] = []; let b: list[i64] = []; let c: list[i64] = [];
+    for i in 0..100 { a.push(((i * 37 + i * i) % 251 - 100) as i64); b.push(((i * 29) % 127 - 60) as i64); c.push(0); }
+    let h_turn: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } turn_i64(c, a, n); h_turn = h_turn * 1000003 + sum_i64(c); } printf("turn i64 %lld\n", h_turn);
+    let h_put: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } put_i64(c, a, n, n % 5); h_put = h_put * 1000003 + sum_i64(c); } printf("put i64 %lld\n", h_put);
+    let h_mix: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } mix_i64(c, a, b, n); h_mix = h_mix * 1000003 + sum_i64(c); } printf("mix i64 %lld\n", h_mix);
+    let h_same: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } same_i64(c, a, b, n); h_same = h_same * 1000003 + sum_i64(c); } printf("same i64 %lld\n", h_same);
+    let h_pick: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } pick_i64(c, a, b, n); h_pick = h_pick * 1000003 + sum_i64(c); } printf("pick i64 %lld\n", h_pick);
+    let h_onto: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } onto_i64(c, n); h_onto = h_onto * 1000003 + sum_i64(c); } printf("onto i64 %lld\n", h_onto);
+    let h_fold: i64 = 0; for n in 0..70 { h_fold = h_fold * 1000003 + fold_i64(a, n); } printf("fold i64 %lld\n", h_fold);
+    let h_over: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; over_i64(p + d * 9, p + 20, n); h_over = h_over * 1000003 + sum_i64(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; over_i64(q + 20 + d, q + 20 - d * 3, n); h_over = h_over * 1000003 + sum_i64(c); } } printf("over i64 %lld\n", h_over);
+    let h_back: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; back_i64(p + d * 9, p + 20, n); h_back = h_back * 1000003 + sum_i64(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; back_i64(q + 20 + d, q + 20 - d * 3, n); h_back = h_back * 1000003 + sum_i64(c); } } printf("back i64 %lld\n", h_back);
+}
+fn turn_u64(c: list[u64], a: list[u64], n: int) { for i in 0..n { c[i] = a[n - 1 - i]; } }
+fn put_u64(c: list[u64], a: list[u64], n: int, k: int) { for i in 0..n { c[k + n - i] = a[i]; } }
+fn mix_u64(c: list[u64], a: list[u64], b: list[u64], n: int) { for i in 0..n { c[i] = (a[n - i - 1] + b[i]) as u64; } }
+fn same_u64(c: list[u64], a: list[u64], b: list[u64], n: int) { for i in 0..n { c[n - i] = (a[n - i] - b[n - i]) as u64; } }
+fn pick_u64(c: list[u64], a: list[u64], b: list[u64], n: int) { for i in 0..n { c[i] = a[n - 1 - i] > b[i] ? a[n - 1 - i] : b[i]; } }
+fn fold_u64(a: list[u64], n: int) -> i64 { let s: i64 = 0; let most = a[0]; let many = 0; for i in 0..n { if a[n - i] > most { most = a[n - i]; } if a[n - i] > 3 { many += 1; } } for i in 0..n { s += a[n - 1 - i]; } return s + most + many; }
+fn onto_u64(c: list[u64], n: int) { for i in 0..n { c[i] = c[n - 1 - i]; } }
+fn over_u64(p: *u64, q: *u64, n: int) { for i in 0..n { p[i] = q[n - 1 - i]; } }
+fn back_u64(p: *u64, q: *u64, n: int) { for i in 0..n { p[n - i] = q[n - i]; } }
+fn sum_u64(c: list[u64]) -> i64 { let s: i64 = 0; for i in 0..100 { s = s * 31 + c[i] as i64; } return s; }
+fn all_u64() { let a: list[u64] = []; let b: list[u64] = []; let c: list[u64] = [];
+    for i in 0..100 { a.push(((i * 37 + i * i) % 251) as u64); b.push(((i * 29) % 256) as u64); c.push(0); }
+    let h_turn: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } turn_u64(c, a, n); h_turn = h_turn * 1000003 + sum_u64(c); } printf("turn u64 %lld\n", h_turn);
+    let h_put: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } put_u64(c, a, n, n % 5); h_put = h_put * 1000003 + sum_u64(c); } printf("put u64 %lld\n", h_put);
+    let h_mix: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } mix_u64(c, a, b, n); h_mix = h_mix * 1000003 + sum_u64(c); } printf("mix u64 %lld\n", h_mix);
+    let h_same: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } same_u64(c, a, b, n); h_same = h_same * 1000003 + sum_u64(c); } printf("same u64 %lld\n", h_same);
+    let h_pick: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } pick_u64(c, a, b, n); h_pick = h_pick * 1000003 + sum_u64(c); } printf("pick u64 %lld\n", h_pick);
+    let h_onto: i64 = 0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } onto_u64(c, n); h_onto = h_onto * 1000003 + sum_u64(c); } printf("onto u64 %lld\n", h_onto);
+    let h_fold: i64 = 0; for n in 0..70 { h_fold = h_fold * 1000003 + fold_u64(a, n); } printf("fold u64 %lld\n", h_fold);
+    let h_over: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; over_u64(p + d * 9, p + 20, n); h_over = h_over * 1000003 + sum_u64(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; over_u64(q + 20 + d, q + 20 - d * 3, n); h_over = h_over * 1000003 + sum_u64(c); } } printf("over u64 %lld\n", h_over);
+    let h_back: i64 = 0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; back_u64(p + d * 9, p + 20, n); h_back = h_back * 1000003 + sum_u64(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; back_u64(q + 20 + d, q + 20 - d * 3, n); h_back = h_back * 1000003 + sum_u64(c); } } printf("back u64 %lld\n", h_back);
+}
+fn turn_f32(c: list[f32], a: list[f32], n: int) { for i in 0..n { c[i] = a[n - 1 - i]; } }
+fn put_f32(c: list[f32], a: list[f32], n: int, k: int) { for i in 0..n { c[k + n - i] = a[i]; } }
+fn mix_f32(c: list[f32], a: list[f32], b: list[f32], n: int) { for i in 0..n { c[i] = (a[n - i - 1] + b[i]) as f32; } }
+fn same_f32(c: list[f32], a: list[f32], b: list[f32], n: int) { for i in 0..n { c[n - i] = (a[n - i] - b[n - i]) as f32; } }
+fn pick_f32(c: list[f32], a: list[f32], b: list[f32], n: int) { for i in 0..n { c[i] = a[n - 1 - i] > b[i] ? a[n - 1 - i] : b[i]; } }
+fn fold_f32(a: list[f32], n: int) -> float { let s: float = 0; let most = a[0]; let many = 0; for i in 0..n { if a[n - i] > most { most = a[n - i]; } if a[n - i] > 3 { many += 1; } } for i in 0..n { s += a[n - 1 - i]; } return s + most + many; }
+fn onto_f32(c: list[f32], n: int) { for i in 0..n { c[i] = c[n - 1 - i]; } }
+fn over_f32(p: *f32, q: *f32, n: int) { for i in 0..n { p[i] = q[n - 1 - i]; } }
+fn back_f32(p: *f32, q: *f32, n: int) { for i in 0..n { p[n - i] = q[n - i]; } }
+fn sum_f32(c: list[f32]) -> float { let s = 0.0; for i in 0..100 { s = s * 0.75 + c[i]; } return s; }
+fn all_f32() { let a: list[f32] = []; let b: list[f32] = []; let c: list[f32] = [];
+    for i in 0..100 { a.push((((i * 37) % 23 - 11) * 0.37) as f32); b.push((((i * 29) % 19 - 9) * 0.61) as f32); c.push(0); }
+    let h_turn: float = 0.0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } turn_f32(c, a, n); h_turn = h_turn * 0.875 + sum_f32(c); } printf("turn f32 %.17g\n", h_turn);
+    let h_put: float = 0.0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } put_f32(c, a, n, n % 5); h_put = h_put * 0.875 + sum_f32(c); } printf("put f32 %.17g\n", h_put);
+    let h_mix: float = 0.0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } mix_f32(c, a, b, n); h_mix = h_mix * 0.875 + sum_f32(c); } printf("mix f32 %.17g\n", h_mix);
+    let h_same: float = 0.0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } same_f32(c, a, b, n); h_same = h_same * 0.875 + sum_f32(c); } printf("same f32 %.17g\n", h_same);
+    let h_pick: float = 0.0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } pick_f32(c, a, b, n); h_pick = h_pick * 0.875 + sum_f32(c); } printf("pick f32 %.17g\n", h_pick);
+    let h_onto: float = 0.0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } onto_f32(c, n); h_onto = h_onto * 0.875 + sum_f32(c); } printf("onto f32 %.17g\n", h_onto);
+    let h_fold: float = 0.0; for n in 0..70 { h_fold = h_fold * 0.875 + fold_f32(a, n); } printf("fold f32 %.17g\n", h_fold);
+    let h_over: float = 0.0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; over_f32(p + d * 9, p + 20, n); h_over = h_over * 0.875 + sum_f32(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; over_f32(q + 20 + d, q + 20 - d * 3, n); h_over = h_over * 0.875 + sum_f32(c); } } printf("over f32 %.17g\n", h_over);
+    let h_back: float = 0.0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; back_f32(p + d * 9, p + 20, n); h_back = h_back * 0.875 + sum_f32(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; back_f32(q + 20 + d, q + 20 - d * 3, n); h_back = h_back * 0.875 + sum_f32(c); } } printf("back f32 %.17g\n", h_back);
+}
+fn turn_float(c: list[float], a: list[float], n: int) { for i in 0..n { c[i] = a[n - 1 - i]; } }
+fn put_float(c: list[float], a: list[float], n: int, k: int) { for i in 0..n { c[k + n - i] = a[i]; } }
+fn mix_float(c: list[float], a: list[float], b: list[float], n: int) { for i in 0..n { c[i] = (a[n - i - 1] + b[i]); } }
+fn same_float(c: list[float], a: list[float], b: list[float], n: int) { for i in 0..n { c[n - i] = (a[n - i] - b[n - i]); } }
+fn pick_float(c: list[float], a: list[float], b: list[float], n: int) { for i in 0..n { c[i] = a[n - 1 - i] > b[i] ? a[n - 1 - i] : b[i]; } }
+fn fold_float(a: list[float], n: int) -> float { let s: float = 0; let most = a[0]; let many = 0; for i in 0..n { if a[n - i] > most { most = a[n - i]; } if a[n - i] > 3 { many += 1; } } for i in 0..n { s += a[n - 1 - i]; } return s + most + many; }
+fn onto_float(c: list[float], n: int) { for i in 0..n { c[i] = c[n - 1 - i]; } }
+fn over_float(p: *float, q: *float, n: int) { for i in 0..n { p[i] = q[n - 1 - i]; } }
+fn back_float(p: *float, q: *float, n: int) { for i in 0..n { p[n - i] = q[n - i]; } }
+fn sum_float(c: list[float]) -> float { let s = 0.0; for i in 0..100 { s = s * 0.75 + c[i]; } return s; }
+fn all_float() { let a: list[float] = []; let b: list[float] = []; let c: list[float] = [];
+    for i in 0..100 { a.push((((i * 37) % 23 - 11) * 0.37)); b.push((((i * 29) % 19 - 9) * 0.61)); c.push(0); }
+    let h_turn: float = 0.0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } turn_float(c, a, n); h_turn = h_turn * 0.875 + sum_float(c); } printf("turn float %.17g\n", h_turn);
+    let h_put: float = 0.0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } put_float(c, a, n, n % 5); h_put = h_put * 0.875 + sum_float(c); } printf("put float %.17g\n", h_put);
+    let h_mix: float = 0.0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } mix_float(c, a, b, n); h_mix = h_mix * 0.875 + sum_float(c); } printf("mix float %.17g\n", h_mix);
+    let h_same: float = 0.0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } same_float(c, a, b, n); h_same = h_same * 0.875 + sum_float(c); } printf("same float %.17g\n", h_same);
+    let h_pick: float = 0.0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } pick_float(c, a, b, n); h_pick = h_pick * 0.875 + sum_float(c); } printf("pick float %.17g\n", h_pick);
+    let h_onto: float = 0.0; for n in 0..70 { for i in 0..100 { c[i] = b[i]; } onto_float(c, n); h_onto = h_onto * 0.875 + sum_float(c); } printf("onto float %.17g\n", h_onto);
+    let h_fold: float = 0.0; for n in 0..70 { h_fold = h_fold * 0.875 + fold_float(a, n); } printf("fold float %.17g\n", h_fold);
+    let h_over: float = 0.0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; over_float(p + d * 9, p + 20, n); h_over = h_over * 0.875 + sum_float(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; over_float(q + 20 + d, q + 20 - d * 3, n); h_over = h_over * 0.875 + sum_float(c); } } printf("over float %.17g\n", h_over);
+    let h_back: float = 0.0; for n in 0..70 { for d in 0..4 { for i in 0..100 { c[i] = b[i]; } let p = &c[0]; back_float(p + d * 9, p + 20, n); h_back = h_back * 0.875 + sum_float(c); for i in 0..100 { c[i] = b[i]; } let q = &c[0]; back_float(q + 20 + d, q + 20 - d * 3, n); h_back = h_back * 0.875 + sum_float(c); } } printf("back float %.17g\n", h_back);
+}
+fn main() {
+    all_u8();
+    all_i8();
+    all_u16();
+    all_i16();
+    all_int();
+    all_u32();
+    all_i64();
+    all_u64();
+    all_f32();
+    all_float();
+}
