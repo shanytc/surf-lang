@@ -57,46 +57,46 @@ fn main() {
 ## Performance
 
 <!-- rivals:start -->
-18 programs, each with a variation on other data, so 36 results for each compiler. Surf against the best of the others in each:
+18 programs, each with a variation on other data, so 36 results for each compiler. Surf against the best of the others in each (a difference below 1% is a tie):
 
 | | Won | Tied | Lost |
 |---|---:|---:|---:|
-| **Speed** | 33 | 3 | 0 |
-| **Memory** | 35 | 1 | 0 |
+| **Speed** | 35 | 1 | 0 |
+| **Memory** | 30 | 6 | 0 |
 | **File size** | 36 | 0 | 0 |
-| **Build time** | 9 | 1 | 26 |
+| **Build time** | 10 | 0 | 26 |
 
 What each compiler's programs take for every 1.00 that Surf's do (geometric mean; above 1.00, Surf is better):
 
 | | gcc | MSVC | Rust | Rust+ | FTLC | Zig | Blood |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **Speed** | 2.34 | 2.56 | 2.53 | 1.99 | 1.85 | 2.32 | 2.03 |
-| **Memory** | 1.35 | 1.30 | 1.40 | 1.39 | 1.30 | 1.28 | 1.35 |
-| **File size** | 2.97 | 20.65 | 19.61 | 19.54 | 4.62 | 85.48 | 17.22 |
-| **Build time** | 5.83 | 4.71 | 22.36 | 22.05 | 0.66 | 91.30 | 25.79 |
+| **Speed** | 2.34 | 2.57 | 2.58 | 2.02 | 1.87 | 2.35 | 2.05 |
+| **Memory** | 1.35 | 1.30 | 1.41 | 1.40 | 1.31 | 1.29 | 1.36 |
+| **File size** | 3.03 | 21.14 | 20.07 | 20.00 | 4.73 | 87.49 | 17.62 |
+| **Build time** | 6.06 | 4.76 | 23.20 | 22.99 | 0.70 | 96.29 | 27.01 |
 
 Milliseconds a run takes, the quickest in bold:
 
 | Program | Surf | gcc | MSVC | Rust | Rust+ | FTLC | Zig | Blood |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| [bytes](bench/bytes) | **49** | 173 | 511 | 567 | 57 | 600 | 510 | 567 |
-| [fib](bench/fib) | **274** | 355 | 1,011 | 563 | 563 | 297 | 659 | 574 |
-| [intmap](bench/intmap) | **128** | 165 | 170 | 298 | 173 | 164 | 203 | 158 |
-| [sort](bench/sort) | **108** | 1,394 | 1,238 | 292 | 200 | 856 | 561 | 181 |
-| [strings](bench/strings) | **71** | 329 | 328 | 399 | 406 | 126 | 212 | 126 |
-| [wordcount](bench/wordcount) | **139** | 436 | 440 | 624 | 309 | 219 | 219 | 218 |
-| [trees](bench/trees) | **99** | 983 | 779 | 796 | 811 | 105 | 311 | 170 |
-| [sieve](bench/sieve) | **105** | 126 | 146 | 331 | 331 | 153 | 164 | 164 |
-| [mandelbrot](bench/mandelbrot) | **61** | 179 | 188 | 180 | 179 | 179 | 179 | 180 |
-| [nbody](bench/nbody) | **166** | 269 | 288 | 276 | 277 | 246 | 169 | 268 |
-| [heapsort](bench/heapsort) | **327** | 466 | 409 | 442 | 461 | 511 | 419 | 469 |
-| [sum](bench/sum) | **316** | 570 | 372 | 350 | 383 | 390 | 2,233 | 385 |
-| [text](bench/text) | **102** | 158 | 190 | 405 | 256 | 167 | 168 | 164 |
-| [records](bench/records) | **88** | 256 | 293 | 270 | 258 | 189 | 326 | 263 |
-| [queues](bench/queues) | **63** | 67 | 70 | 73 | 73 | 68 | 79 | 89 |
-| [algorithms](bench/algorithms) | **270** | 873 | 969 | 449 | 394 | 610 | 683 | 954 |
-| [random](bench/random) | **231** | 408 | 498 | 347 | 278 | 438 | 341 | 477 |
-| [hello](bench/hello) | **8** | 9 | 9 | 9 | 9 | **8** | **8** | 9 |
+| [bytes](bench/bytes) | **48** | 170 | 507 | 561 | 57 | 591 | 505 | 559 |
+| [fib](bench/fib) | **274** | 354 | 1,003 | 560 | 559 | 297 | 657 | 573 |
+| [intmap](bench/intmap) | **125** | 151 | 162 | 337 | 176 | 158 | 192 | 169 |
+| [sort](bench/sort) | **105** | 1,376 | 1,230 | 291 | 203 | 850 | 572 | 182 |
+| [strings](bench/strings) | **71** | 328 | 337 | 399 | 402 | 129 | 211 | 126 |
+| [wordcount](bench/wordcount) | **138** | 442 | 445 | 623 | 311 | 219 | 219 | 219 |
+| [trees](bench/trees) | **97** | 730 | 790 | 798 | 794 | 105 | 310 | 171 |
+| [sieve](bench/sieve) | **104** | 125 | 146 | 331 | 332 | 152 | 163 | 161 |
+| [mandelbrot](bench/mandelbrot) | **60** | 178 | 185 | 177 | 177 | 177 | 177 | 178 |
+| [nbody](bench/nbody) | **163** | 268 | 287 | 275 | 276 | 244 | 168 | 264 |
+| [heapsort](bench/heapsort) | **342** | 444 | 408 | 440 | 445 | 525 | 410 | 467 |
+| [sum](bench/sum) | **323** | 575 | 375 | 370 | 347 | 366 | 2,190 | 385 |
+| [text](bench/text) | **101** | 158 | 188 | 408 | 263 | 166 | 170 | 163 |
+| [records](bench/records) | **97** | 299 | 251 | 250 | 253 | 215 | 306 | 257 |
+| [queues](bench/queues) | **65** | 69 | 70 | 73 | 73 | 68 | 80 | 89 |
+| [algorithms](bench/algorithms) | **267** | 860 | 957 | 530 | 394 | 599 | 697 | 976 |
+| [random](bench/random) | **229** | 409 | 497 | 346 | 275 | 437 | 347 | 475 |
+| [hello](bench/hello) | **8** | **8** | **8** | 9 | 9 | **8** | **8** | 9 |
 
 Flags: Surf `-O2`, gcc `-O2`, MSVC `/O2`, Rust `2`, FTLC `-O3`, Zig `ReleaseFast`, Blood `--opt=2`, for the same kind of CPU (SSE2). Each number is the median of 5 runs on one core of the same machine (64-bit Windows); build times are the quickest of three clean builds (Zig and Blood: one). Rust+ is Rust with what a Rust programmer would change for speed.
 <!-- rivals:end -->

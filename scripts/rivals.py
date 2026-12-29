@@ -274,7 +274,7 @@ def number(cell):
 
 
 def standing(rows):
-    """How many of `rows` Surf (its first numbers) wins, ties and loses against the best of the others, as the numbers are shown."""
+    """How many of `rows` Surf (its first numbers) wins, ties and loses against the best of the others: a tie is a difference below 1%."""
     won = tied = lost = 0
     for row in rows:
         own, others = number(row[1]), [n for n in map(number, row[2:]) if n is not None]
@@ -282,7 +282,7 @@ def standing(rows):
             lost += own is None
             continue
         best = min(others)
-        won, tied, lost = won + (own < best), tied + (own == best), lost + (own > best)
+        won, tied, lost = won + (own < best * 0.99), tied + (best * 0.99 <= own <= best * 1.01), lost + (own > best * 1.01)
     return won, tied, lost
 
 
@@ -327,7 +327,7 @@ def write_readme(measured, level, cpu, times_run):
     how = (f"Flags: {flags}, for the same kind of CPU ({cpu.upper()}). Each number is the median of {times_run} runs on one core of the same machine (64-bit Windows); "
            "build times are the quickest of three clean builds (Zig and Blood: one). Rust+ is Rust with what a Rust programmer would change for speed.")
     rows = len(tables["time"])
-    front = [f"{rows // 2} programs, each with a variation on other data, so {rows} results for each compiler. Surf against the best of the others in each:", "",
+    front = [f"{rows // 2} programs, each with a variation on other data, so {rows} results for each compiler. Surf against the best of the others in each (a difference below 1% is a tie):", "",
              "| | Won | Tied | Lost |", "|---|---:|---:|---:|"]
     front += [f"| **{title}** | " + " | ".join(map(str, standing(tables[kind]))) + " |" for kind, title, _ in kinds]
     front += ["", "What each compiler's programs take for every 1.00 that Surf's do (geometric mean; above 1.00, Surf is better):", "",
