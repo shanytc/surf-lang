@@ -336,6 +336,7 @@ fn instructions() -> &'static HashMap<String, Op> {
             ("cmpsd", F2, 1, 0xc2, false, true),
             ("cmpss", F3, 1, 0xc2, false, true),
             ("cmppd", P66, 1, 0xc2, false, true),
+            ("cmpps", 0, 1, 0xc2, false, true),
             ("pshufd", P66, 1, 0x70, true, true),
             ("pshuflw", F2, 1, 0x70, true, true),
             ("pshufhw", F3, 1, 0x70, true, true),

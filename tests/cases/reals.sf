@@ -1,0 +1,242 @@
+// Loops of f32s and doubles, several at a time: every operation, every length, zeros of both signs, numbers that aren't one,
+// arrays over one another.
+fn add_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] + b[i]; } }
+fn sub_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] - b[i]; } }
+fn rsub_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = k - a[i]; } }
+fn mul_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] * b[i]; } }
+fn axpy_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] * k + b[i]; } }
+fn div_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] / 3.0; } }
+fn neg_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = -a[i]; } }
+fn fill_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = k; } }
+fn copy_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i]; } }
+fn zero_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = 0; } }
+fn mixed_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = (a[i] - b[i]) * (a[i] + b[i]) - k * 0.5; } }
+fn root_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = sqrt(a[i] * a[i]) as f32; } }
+fn abs_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = fabs(a[i]) as f32; } }
+fn onto_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = c[i] + a[i] * k; } }
+fn pickgt_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] > b[i] ? a[i] : b[i]; } }
+fn kcipgt_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] > b[i] ? b[i] : a[i]; } }
+fn or0gt_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] > k ? a[i] : 0.0; } }
+fn countgt_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) -> int { let n = 0; for i in from..to { if a[i] > k { n += 1; } } return n; }
+fn mostgt_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) -> f32 { let m: f32 = k; for i in from..to { if a[i] > m { m = a[i]; } } return m; }
+fn tsomgt_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) -> f32 { let m: f32 = k; for i in from..to { if m > a[i] { m = a[i]; } } return m; }
+fn picklt_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] < b[i] ? a[i] : b[i]; } }
+fn kciplt_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] < b[i] ? b[i] : a[i]; } }
+fn or0lt_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] < k ? a[i] : 0.0; } }
+fn countlt_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) -> int { let n = 0; for i in from..to { if a[i] < k { n += 1; } } return n; }
+fn mostlt_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) -> f32 { let m: f32 = k; for i in from..to { if a[i] < m { m = a[i]; } } return m; }
+fn tsomlt_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) -> f32 { let m: f32 = k; for i in from..to { if m < a[i] { m = a[i]; } } return m; }
+fn pickge_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] >= b[i] ? a[i] : b[i]; } }
+fn kcipge_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] >= b[i] ? b[i] : a[i]; } }
+fn or0ge_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] >= k ? a[i] : 0.0; } }
+fn countge_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) -> int { let n = 0; for i in from..to { if a[i] >= k { n += 1; } } return n; }
+fn mostge_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) -> f32 { let m: f32 = k; for i in from..to { if a[i] >= m { m = a[i]; } } return m; }
+fn tsomge_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) -> f32 { let m: f32 = k; for i in from..to { if m >= a[i] { m = a[i]; } } return m; }
+fn pickle_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] <= b[i] ? a[i] : b[i]; } }
+fn kciple_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] <= b[i] ? b[i] : a[i]; } }
+fn or0le_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] <= k ? a[i] : 0.0; } }
+fn countle_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) -> int { let n = 0; for i in from..to { if a[i] <= k { n += 1; } } return n; }
+fn pickeq_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] == b[i] ? a[i] : b[i]; } }
+fn kcipeq_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] == b[i] ? b[i] : a[i]; } }
+fn or0eq_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] == k ? a[i] : 0.0; } }
+fn counteq_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) -> int { let n = 0; for i in from..to { if a[i] == k { n += 1; } } return n; }
+fn pickne_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] != b[i] ? a[i] : b[i]; } }
+fn kcipne_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] != b[i] ? b[i] : a[i]; } }
+fn or0ne_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = a[i] != k ? a[i] : 0.0; } }
+fn countne_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) -> int { let n = 0; for i in from..to { if a[i] != k { n += 1; } } return n; }
+fn clamp_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { let x: f32 = a[i] * 3.0; if x < -k { x = -k; } if x > k { x = k; } c[i] = x; } }
+fn two_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { let x: f32 = a[i]; if x > b[i] && x < 5.0 || x == k { x = x * 2.0; } else { x = b[i]; } c[i] = x; } }
+fn both_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) -> f32 { let m: f32 = a[0]; let l: f32 = a[0]; let n = 0; for i in from..to { if a[i] > m { m = a[i]; } if a[i] < l { l = a[i]; } if a[i] > 0.0 { n += 1; } } return m * 3.0 - l + n; }
+fn ahead_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i] = c[i + 1] * k; } }
+fn behind_f32(c: list[f32], a: list[f32], b: list[f32], from: int, to: int, k: f32) { for i in from..to { c[i + 1] = c[i] * 0.5 + a[i]; } }
+fn show_f32(x: f32) { if x != x { printf(" none"); } else { printf(" %.9g", x); } }
+fn sum_f32(c: list[f32]) -> float { let s = 0.0; let odd = 0; for i in 0..80 { let x = c[i]; if x != x || x > 1e20 || x < -1e20 { odd += i; } else { s = s * 0.75 + x; } } return s + odd; }
+fn over_f32(p: *f32, q: *f32, n: int, k: f32) { for i in 0..n { p[i] = q[i] * k; } }
+fn add_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] + b[i]; } }
+fn sub_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] - b[i]; } }
+fn rsub_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = k - a[i]; } }
+fn mul_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] * b[i]; } }
+fn axpy_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] * k + b[i]; } }
+fn div_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] / 3.0; } }
+fn neg_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = -a[i]; } }
+fn fill_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = k; } }
+fn copy_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i]; } }
+fn zero_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = 0; } }
+fn mixed_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = (a[i] - b[i]) * (a[i] + b[i]) - k * 0.5; } }
+fn root_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = sqrt(a[i] * a[i]); } }
+fn abs_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = fabs(a[i]); } }
+fn onto_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = c[i] + a[i] * k; } }
+fn pickgt_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] > b[i] ? a[i] : b[i]; } }
+fn kcipgt_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] > b[i] ? b[i] : a[i]; } }
+fn or0gt_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] > k ? a[i] : 0.0; } }
+fn countgt_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) -> int { let n = 0; for i in from..to { if a[i] > k { n += 1; } } return n; }
+fn mostgt_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) -> float { let m: float = k; for i in from..to { if a[i] > m { m = a[i]; } } return m; }
+fn tsomgt_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) -> float { let m: float = k; for i in from..to { if m > a[i] { m = a[i]; } } return m; }
+fn picklt_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] < b[i] ? a[i] : b[i]; } }
+fn kciplt_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] < b[i] ? b[i] : a[i]; } }
+fn or0lt_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] < k ? a[i] : 0.0; } }
+fn countlt_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) -> int { let n = 0; for i in from..to { if a[i] < k { n += 1; } } return n; }
+fn mostlt_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) -> float { let m: float = k; for i in from..to { if a[i] < m { m = a[i]; } } return m; }
+fn tsomlt_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) -> float { let m: float = k; for i in from..to { if m < a[i] { m = a[i]; } } return m; }
+fn pickge_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] >= b[i] ? a[i] : b[i]; } }
+fn kcipge_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] >= b[i] ? b[i] : a[i]; } }
+fn or0ge_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] >= k ? a[i] : 0.0; } }
+fn countge_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) -> int { let n = 0; for i in from..to { if a[i] >= k { n += 1; } } return n; }
+fn mostge_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) -> float { let m: float = k; for i in from..to { if a[i] >= m { m = a[i]; } } return m; }
+fn tsomge_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) -> float { let m: float = k; for i in from..to { if m >= a[i] { m = a[i]; } } return m; }
+fn pickle_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] <= b[i] ? a[i] : b[i]; } }
+fn kciple_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] <= b[i] ? b[i] : a[i]; } }
+fn or0le_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] <= k ? a[i] : 0.0; } }
+fn countle_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) -> int { let n = 0; for i in from..to { if a[i] <= k { n += 1; } } return n; }
+fn pickeq_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] == b[i] ? a[i] : b[i]; } }
+fn kcipeq_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] == b[i] ? b[i] : a[i]; } }
+fn or0eq_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] == k ? a[i] : 0.0; } }
+fn counteq_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) -> int { let n = 0; for i in from..to { if a[i] == k { n += 1; } } return n; }
+fn pickne_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] != b[i] ? a[i] : b[i]; } }
+fn kcipne_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] != b[i] ? b[i] : a[i]; } }
+fn or0ne_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = a[i] != k ? a[i] : 0.0; } }
+fn countne_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) -> int { let n = 0; for i in from..to { if a[i] != k { n += 1; } } return n; }
+fn clamp_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { let x: float = a[i] * 3.0; if x < -k { x = -k; } if x > k { x = k; } c[i] = x; } }
+fn two_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { let x: float = a[i]; if x > b[i] && x < 5.0 || x == k { x = x * 2.0; } else { x = b[i]; } c[i] = x; } }
+fn both_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) -> float { let m: float = a[0]; let l: float = a[0]; let n = 0; for i in from..to { if a[i] > m { m = a[i]; } if a[i] < l { l = a[i]; } if a[i] > 0.0 { n += 1; } } return m * 3.0 - l + n; }
+fn ahead_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i] = c[i + 1] * k; } }
+fn behind_f64(c: list[float], a: list[float], b: list[float], from: int, to: int, k: float) { for i in from..to { c[i + 1] = c[i] * 0.5 + a[i]; } }
+fn show_f64(x: float) { if x != x { printf(" none"); } else { printf(" %.17g", x); } }
+fn sum_f64(c: list[float]) -> float { let s = 0.0; let odd = 0; for i in 0..80 { let x = c[i]; if x != x || x > 1e20 || x < -1e20 { odd += i; } else { s = s * 0.75 + x; } } return s + odd; }
+fn over_f64(p: *float, q: *float, n: int, k: float) { for i in 0..n { p[i] = q[i] * k; } }
+fn main() {
+    let huge_f32: f32 = 1e30; let inf_f32: f32 = huge_f32 * huge_f32; let none_f32: f32 = inf_f32 - inf_f32; let nought_f32: f32 = -0.0;
+    let a_f32: list[f32] = []; let b_f32: list[f32] = []; let c_f32: list[f32] = []; let plain_f32: list[f32] = [];
+    for i in 0..80 {
+        let x: f32 = ((i * 37) % 23 - 11) * 0.37;
+        let y: f32 = ((i * 29) % 19 - 9) * 0.61;
+        plain_f32.push(x);
+        a_f32.push(i % 13 == 5 ? none_f32 : i % 17 == 3 ? inf_f32 : i % 17 == 9 ? -inf_f32 : i % 7 == 2 ? nought_f32 : i % 7 == 4 ? 0.0 : x);
+        b_f32.push(i % 11 == 6 ? none_f32 : i % 7 == 2 ? 0.0 : i % 7 == 4 ? nought_f32 : i % 5 == 1 ? a_f32[i] : y);
+        c_f32.push(1.0);
+    }
+    let huge_f64: float = 1e300; let inf_f64: float = huge_f64 * huge_f64; let none_f64: float = inf_f64 - inf_f64; let nought_f64: float = -0.0;
+    let a_f64: list[float] = []; let b_f64: list[float] = []; let c_f64: list[float] = []; let plain_f64: list[float] = [];
+    for i in 0..80 {
+        let x: float = ((i * 37) % 23 - 11) * 0.37;
+        let y: float = ((i * 29) % 19 - 9) * 0.61;
+        plain_f64.push(x);
+        a_f64.push(i % 13 == 5 ? none_f64 : i % 17 == 3 ? inf_f64 : i % 17 == 9 ? -inf_f64 : i % 7 == 2 ? nought_f64 : i % 7 == 4 ? 0.0 : x);
+        b_f64.push(i % 11 == 6 ? none_f64 : i % 7 == 2 ? 0.0 : i % 7 == 4 ? nought_f64 : i % 5 == 1 ? a_f64[i] : y);
+        c_f64.push(1.0);
+    }
+    let h_add_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } add_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_add_f32 = h_add_f32 * 0.875 + sum_f32(c_f32); } printf("add f32 %.17g", h_add_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_sub_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } sub_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_sub_f32 = h_sub_f32 * 0.875 + sum_f32(c_f32); } printf("sub f32 %.17g", h_sub_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_rsub_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } rsub_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_rsub_f32 = h_rsub_f32 * 0.875 + sum_f32(c_f32); } printf("rsub f32 %.17g", h_rsub_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_mul_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } mul_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_mul_f32 = h_mul_f32 * 0.875 + sum_f32(c_f32); } printf("mul f32 %.17g", h_mul_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_axpy_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } axpy_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_axpy_f32 = h_axpy_f32 * 0.875 + sum_f32(c_f32); } printf("axpy f32 %.17g", h_axpy_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_div_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } div_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_div_f32 = h_div_f32 * 0.875 + sum_f32(c_f32); } printf("div f32 %.17g", h_div_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_neg_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } neg_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_neg_f32 = h_neg_f32 * 0.875 + sum_f32(c_f32); } printf("neg f32 %.17g", h_neg_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_fill_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } fill_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_fill_f32 = h_fill_f32 * 0.875 + sum_f32(c_f32); } printf("fill f32 %.17g", h_fill_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_copy_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } copy_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_copy_f32 = h_copy_f32 * 0.875 + sum_f32(c_f32); } printf("copy f32 %.17g", h_copy_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_zero_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } zero_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_zero_f32 = h_zero_f32 * 0.875 + sum_f32(c_f32); } printf("zero f32 %.17g", h_zero_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_mixed_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } mixed_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_mixed_f32 = h_mixed_f32 * 0.875 + sum_f32(c_f32); } printf("mixed f32 %.17g", h_mixed_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_root_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } root_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_root_f32 = h_root_f32 * 0.875 + sum_f32(c_f32); } printf("root f32 %.17g", h_root_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_abs_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } abs_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_abs_f32 = h_abs_f32 * 0.875 + sum_f32(c_f32); } printf("abs f32 %.17g", h_abs_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_onto_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } onto_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_onto_f32 = h_onto_f32 * 0.875 + sum_f32(c_f32); } printf("onto f32 %.17g", h_onto_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_pickgt_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } pickgt_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_pickgt_f32 = h_pickgt_f32 * 0.875 + sum_f32(c_f32); } printf("pickgt f32 %.17g", h_pickgt_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_kcipgt_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } kcipgt_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_kcipgt_f32 = h_kcipgt_f32 * 0.875 + sum_f32(c_f32); } printf("kcipgt f32 %.17g", h_kcipgt_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_or0gt_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } or0gt_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_or0gt_f32 = h_or0gt_f32 * 0.875 + sum_f32(c_f32); } printf("or0gt f32 %.17g", h_or0gt_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_countgt_f32 = 0; for k in 0..75 { h_countgt_f32 = h_countgt_f32 * 3 % 1000003 + countgt_f32(c_f32, a_f32, b_f32, k % 5, k, 0.0) * 2 + countgt_f32(c_f32, plain_f32, b_f32, k % 5, k, 0.37); } printf("countgt f32 %d\n", h_countgt_f32);
+    printf("mostgt f32"); for k in 0..42 { show_f32(mostgt_f32(c_f32, a_f32, b_f32, k % 5, k, -0.0)); show_f32(mostgt_f32(c_f32, plain_f32, b_f32, k % 5, k + 30, 0.1)); show_f32(mostgt_f32(c_f32, a_f32, b_f32, k % 5, k, none_f32)); } printf("\n");
+    printf("tsomgt f32"); for k in 0..42 { show_f32(tsomgt_f32(c_f32, a_f32, b_f32, k % 5, k, -0.0)); show_f32(tsomgt_f32(c_f32, plain_f32, b_f32, k % 5, k + 30, 0.1)); show_f32(tsomgt_f32(c_f32, a_f32, b_f32, k % 5, k, none_f32)); } printf("\n");
+    let h_picklt_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } picklt_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_picklt_f32 = h_picklt_f32 * 0.875 + sum_f32(c_f32); } printf("picklt f32 %.17g", h_picklt_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_kciplt_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } kciplt_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_kciplt_f32 = h_kciplt_f32 * 0.875 + sum_f32(c_f32); } printf("kciplt f32 %.17g", h_kciplt_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_or0lt_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } or0lt_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_or0lt_f32 = h_or0lt_f32 * 0.875 + sum_f32(c_f32); } printf("or0lt f32 %.17g", h_or0lt_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_countlt_f32 = 0; for k in 0..75 { h_countlt_f32 = h_countlt_f32 * 3 % 1000003 + countlt_f32(c_f32, a_f32, b_f32, k % 5, k, 0.0) * 2 + countlt_f32(c_f32, plain_f32, b_f32, k % 5, k, 0.37); } printf("countlt f32 %d\n", h_countlt_f32);
+    printf("mostlt f32"); for k in 0..42 { show_f32(mostlt_f32(c_f32, a_f32, b_f32, k % 5, k, -0.0)); show_f32(mostlt_f32(c_f32, plain_f32, b_f32, k % 5, k + 30, 0.1)); show_f32(mostlt_f32(c_f32, a_f32, b_f32, k % 5, k, none_f32)); } printf("\n");
+    printf("tsomlt f32"); for k in 0..42 { show_f32(tsomlt_f32(c_f32, a_f32, b_f32, k % 5, k, -0.0)); show_f32(tsomlt_f32(c_f32, plain_f32, b_f32, k % 5, k + 30, 0.1)); show_f32(tsomlt_f32(c_f32, a_f32, b_f32, k % 5, k, none_f32)); } printf("\n");
+    let h_pickge_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } pickge_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_pickge_f32 = h_pickge_f32 * 0.875 + sum_f32(c_f32); } printf("pickge f32 %.17g", h_pickge_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_kcipge_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } kcipge_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_kcipge_f32 = h_kcipge_f32 * 0.875 + sum_f32(c_f32); } printf("kcipge f32 %.17g", h_kcipge_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_or0ge_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } or0ge_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_or0ge_f32 = h_or0ge_f32 * 0.875 + sum_f32(c_f32); } printf("or0ge f32 %.17g", h_or0ge_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_countge_f32 = 0; for k in 0..75 { h_countge_f32 = h_countge_f32 * 3 % 1000003 + countge_f32(c_f32, a_f32, b_f32, k % 5, k, 0.0) * 2 + countge_f32(c_f32, plain_f32, b_f32, k % 5, k, 0.37); } printf("countge f32 %d\n", h_countge_f32);
+    printf("mostge f32"); for k in 0..42 { show_f32(mostge_f32(c_f32, a_f32, b_f32, k % 5, k, -0.0)); show_f32(mostge_f32(c_f32, plain_f32, b_f32, k % 5, k + 30, 0.1)); show_f32(mostge_f32(c_f32, a_f32, b_f32, k % 5, k, none_f32)); } printf("\n");
+    printf("tsomge f32"); for k in 0..42 { show_f32(tsomge_f32(c_f32, a_f32, b_f32, k % 5, k, -0.0)); show_f32(tsomge_f32(c_f32, plain_f32, b_f32, k % 5, k + 30, 0.1)); show_f32(tsomge_f32(c_f32, a_f32, b_f32, k % 5, k, none_f32)); } printf("\n");
+    let h_pickle_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } pickle_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_pickle_f32 = h_pickle_f32 * 0.875 + sum_f32(c_f32); } printf("pickle f32 %.17g", h_pickle_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_kciple_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } kciple_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_kciple_f32 = h_kciple_f32 * 0.875 + sum_f32(c_f32); } printf("kciple f32 %.17g", h_kciple_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_or0le_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } or0le_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_or0le_f32 = h_or0le_f32 * 0.875 + sum_f32(c_f32); } printf("or0le f32 %.17g", h_or0le_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_countle_f32 = 0; for k in 0..75 { h_countle_f32 = h_countle_f32 * 3 % 1000003 + countle_f32(c_f32, a_f32, b_f32, k % 5, k, 0.0) * 2 + countle_f32(c_f32, plain_f32, b_f32, k % 5, k, 0.37); } printf("countle f32 %d\n", h_countle_f32);
+    let h_pickeq_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } pickeq_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_pickeq_f32 = h_pickeq_f32 * 0.875 + sum_f32(c_f32); } printf("pickeq f32 %.17g", h_pickeq_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_kcipeq_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } kcipeq_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_kcipeq_f32 = h_kcipeq_f32 * 0.875 + sum_f32(c_f32); } printf("kcipeq f32 %.17g", h_kcipeq_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_or0eq_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } or0eq_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_or0eq_f32 = h_or0eq_f32 * 0.875 + sum_f32(c_f32); } printf("or0eq f32 %.17g", h_or0eq_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_counteq_f32 = 0; for k in 0..75 { h_counteq_f32 = h_counteq_f32 * 3 % 1000003 + counteq_f32(c_f32, a_f32, b_f32, k % 5, k, 0.0) * 2 + counteq_f32(c_f32, plain_f32, b_f32, k % 5, k, 0.37); } printf("counteq f32 %d\n", h_counteq_f32);
+    let h_pickne_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } pickne_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_pickne_f32 = h_pickne_f32 * 0.875 + sum_f32(c_f32); } printf("pickne f32 %.17g", h_pickne_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_kcipne_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } kcipne_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_kcipne_f32 = h_kcipne_f32 * 0.875 + sum_f32(c_f32); } printf("kcipne f32 %.17g", h_kcipne_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_or0ne_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } or0ne_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_or0ne_f32 = h_or0ne_f32 * 0.875 + sum_f32(c_f32); } printf("or0ne f32 %.17g", h_or0ne_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_countne_f32 = 0; for k in 0..75 { h_countne_f32 = h_countne_f32 * 3 % 1000003 + countne_f32(c_f32, a_f32, b_f32, k % 5, k, 0.0) * 2 + countne_f32(c_f32, plain_f32, b_f32, k % 5, k, 0.37); } printf("countne f32 %d\n", h_countne_f32);
+    let h_clamp_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } clamp_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_clamp_f32 = h_clamp_f32 * 0.875 + sum_f32(c_f32); } printf("clamp f32 %.17g", h_clamp_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_two_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } two_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_two_f32 = h_two_f32 * 0.875 + sum_f32(c_f32); } printf("two f32 %.17g", h_two_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    printf("both f32"); for k in 0..42 { show_f32(both_f32(c_f32, a_f32, b_f32, k % 5, k, -0.0)); show_f32(both_f32(c_f32, plain_f32, b_f32, k % 5, k + 30, 0.1)); show_f32(both_f32(c_f32, a_f32, b_f32, k % 5, k, none_f32)); } printf("\n");
+    let h_ahead_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } ahead_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_ahead_f32 = h_ahead_f32 * 0.875 + sum_f32(c_f32); } printf("ahead f32 %.17g", h_ahead_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_behind_f32 = 0.0; for k in 0..42 { for i in 0..80 { c_f32[i] = 1.5; } behind_f32(c_f32, a_f32, b_f32, k % 5, k + k % 3, 1.25); h_behind_f32 = h_behind_f32 * 0.875 + sum_f32(c_f32); } printf("behind f32 %.17g", h_behind_f32); for i in 0..10 { show_f32(c_f32[i + 1]); } printf("\n");
+    let h_add_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } add_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_add_f64 = h_add_f64 * 0.875 + sum_f64(c_f64); } printf("add f64 %.17g", h_add_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_sub_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } sub_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_sub_f64 = h_sub_f64 * 0.875 + sum_f64(c_f64); } printf("sub f64 %.17g", h_sub_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_rsub_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } rsub_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_rsub_f64 = h_rsub_f64 * 0.875 + sum_f64(c_f64); } printf("rsub f64 %.17g", h_rsub_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_mul_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } mul_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_mul_f64 = h_mul_f64 * 0.875 + sum_f64(c_f64); } printf("mul f64 %.17g", h_mul_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_axpy_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } axpy_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_axpy_f64 = h_axpy_f64 * 0.875 + sum_f64(c_f64); } printf("axpy f64 %.17g", h_axpy_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_div_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } div_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_div_f64 = h_div_f64 * 0.875 + sum_f64(c_f64); } printf("div f64 %.17g", h_div_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_neg_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } neg_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_neg_f64 = h_neg_f64 * 0.875 + sum_f64(c_f64); } printf("neg f64 %.17g", h_neg_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_fill_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } fill_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_fill_f64 = h_fill_f64 * 0.875 + sum_f64(c_f64); } printf("fill f64 %.17g", h_fill_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_copy_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } copy_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_copy_f64 = h_copy_f64 * 0.875 + sum_f64(c_f64); } printf("copy f64 %.17g", h_copy_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_zero_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } zero_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_zero_f64 = h_zero_f64 * 0.875 + sum_f64(c_f64); } printf("zero f64 %.17g", h_zero_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_mixed_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } mixed_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_mixed_f64 = h_mixed_f64 * 0.875 + sum_f64(c_f64); } printf("mixed f64 %.17g", h_mixed_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_root_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } root_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_root_f64 = h_root_f64 * 0.875 + sum_f64(c_f64); } printf("root f64 %.17g", h_root_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_abs_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } abs_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_abs_f64 = h_abs_f64 * 0.875 + sum_f64(c_f64); } printf("abs f64 %.17g", h_abs_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_onto_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } onto_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_onto_f64 = h_onto_f64 * 0.875 + sum_f64(c_f64); } printf("onto f64 %.17g", h_onto_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_pickgt_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } pickgt_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_pickgt_f64 = h_pickgt_f64 * 0.875 + sum_f64(c_f64); } printf("pickgt f64 %.17g", h_pickgt_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_kcipgt_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } kcipgt_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_kcipgt_f64 = h_kcipgt_f64 * 0.875 + sum_f64(c_f64); } printf("kcipgt f64 %.17g", h_kcipgt_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_or0gt_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } or0gt_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_or0gt_f64 = h_or0gt_f64 * 0.875 + sum_f64(c_f64); } printf("or0gt f64 %.17g", h_or0gt_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_countgt_f64 = 0; for k in 0..75 { h_countgt_f64 = h_countgt_f64 * 3 % 1000003 + countgt_f64(c_f64, a_f64, b_f64, k % 5, k, 0.0) * 2 + countgt_f64(c_f64, plain_f64, b_f64, k % 5, k, 0.37); } printf("countgt f64 %d\n", h_countgt_f64);
+    printf("mostgt f64"); for k in 0..42 { show_f64(mostgt_f64(c_f64, a_f64, b_f64, k % 5, k, -0.0)); show_f64(mostgt_f64(c_f64, plain_f64, b_f64, k % 5, k + 30, 0.1)); show_f64(mostgt_f64(c_f64, a_f64, b_f64, k % 5, k, none_f64)); } printf("\n");
+    printf("tsomgt f64"); for k in 0..42 { show_f64(tsomgt_f64(c_f64, a_f64, b_f64, k % 5, k, -0.0)); show_f64(tsomgt_f64(c_f64, plain_f64, b_f64, k % 5, k + 30, 0.1)); show_f64(tsomgt_f64(c_f64, a_f64, b_f64, k % 5, k, none_f64)); } printf("\n");
+    let h_picklt_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } picklt_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_picklt_f64 = h_picklt_f64 * 0.875 + sum_f64(c_f64); } printf("picklt f64 %.17g", h_picklt_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_kciplt_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } kciplt_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_kciplt_f64 = h_kciplt_f64 * 0.875 + sum_f64(c_f64); } printf("kciplt f64 %.17g", h_kciplt_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_or0lt_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } or0lt_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_or0lt_f64 = h_or0lt_f64 * 0.875 + sum_f64(c_f64); } printf("or0lt f64 %.17g", h_or0lt_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_countlt_f64 = 0; for k in 0..75 { h_countlt_f64 = h_countlt_f64 * 3 % 1000003 + countlt_f64(c_f64, a_f64, b_f64, k % 5, k, 0.0) * 2 + countlt_f64(c_f64, plain_f64, b_f64, k % 5, k, 0.37); } printf("countlt f64 %d\n", h_countlt_f64);
+    printf("mostlt f64"); for k in 0..42 { show_f64(mostlt_f64(c_f64, a_f64, b_f64, k % 5, k, -0.0)); show_f64(mostlt_f64(c_f64, plain_f64, b_f64, k % 5, k + 30, 0.1)); show_f64(mostlt_f64(c_f64, a_f64, b_f64, k % 5, k, none_f64)); } printf("\n");
+    printf("tsomlt f64"); for k in 0..42 { show_f64(tsomlt_f64(c_f64, a_f64, b_f64, k % 5, k, -0.0)); show_f64(tsomlt_f64(c_f64, plain_f64, b_f64, k % 5, k + 30, 0.1)); show_f64(tsomlt_f64(c_f64, a_f64, b_f64, k % 5, k, none_f64)); } printf("\n");
+    let h_pickge_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } pickge_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_pickge_f64 = h_pickge_f64 * 0.875 + sum_f64(c_f64); } printf("pickge f64 %.17g", h_pickge_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_kcipge_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } kcipge_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_kcipge_f64 = h_kcipge_f64 * 0.875 + sum_f64(c_f64); } printf("kcipge f64 %.17g", h_kcipge_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_or0ge_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } or0ge_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_or0ge_f64 = h_or0ge_f64 * 0.875 + sum_f64(c_f64); } printf("or0ge f64 %.17g", h_or0ge_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_countge_f64 = 0; for k in 0..75 { h_countge_f64 = h_countge_f64 * 3 % 1000003 + countge_f64(c_f64, a_f64, b_f64, k % 5, k, 0.0) * 2 + countge_f64(c_f64, plain_f64, b_f64, k % 5, k, 0.37); } printf("countge f64 %d\n", h_countge_f64);
+    printf("mostge f64"); for k in 0..42 { show_f64(mostge_f64(c_f64, a_f64, b_f64, k % 5, k, -0.0)); show_f64(mostge_f64(c_f64, plain_f64, b_f64, k % 5, k + 30, 0.1)); show_f64(mostge_f64(c_f64, a_f64, b_f64, k % 5, k, none_f64)); } printf("\n");
+    printf("tsomge f64"); for k in 0..42 { show_f64(tsomge_f64(c_f64, a_f64, b_f64, k % 5, k, -0.0)); show_f64(tsomge_f64(c_f64, plain_f64, b_f64, k % 5, k + 30, 0.1)); show_f64(tsomge_f64(c_f64, a_f64, b_f64, k % 5, k, none_f64)); } printf("\n");
+    let h_pickle_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } pickle_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_pickle_f64 = h_pickle_f64 * 0.875 + sum_f64(c_f64); } printf("pickle f64 %.17g", h_pickle_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_kciple_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } kciple_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_kciple_f64 = h_kciple_f64 * 0.875 + sum_f64(c_f64); } printf("kciple f64 %.17g", h_kciple_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_or0le_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } or0le_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_or0le_f64 = h_or0le_f64 * 0.875 + sum_f64(c_f64); } printf("or0le f64 %.17g", h_or0le_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_countle_f64 = 0; for k in 0..75 { h_countle_f64 = h_countle_f64 * 3 % 1000003 + countle_f64(c_f64, a_f64, b_f64, k % 5, k, 0.0) * 2 + countle_f64(c_f64, plain_f64, b_f64, k % 5, k, 0.37); } printf("countle f64 %d\n", h_countle_f64);
+    let h_pickeq_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } pickeq_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_pickeq_f64 = h_pickeq_f64 * 0.875 + sum_f64(c_f64); } printf("pickeq f64 %.17g", h_pickeq_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_kcipeq_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } kcipeq_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_kcipeq_f64 = h_kcipeq_f64 * 0.875 + sum_f64(c_f64); } printf("kcipeq f64 %.17g", h_kcipeq_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_or0eq_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } or0eq_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_or0eq_f64 = h_or0eq_f64 * 0.875 + sum_f64(c_f64); } printf("or0eq f64 %.17g", h_or0eq_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_counteq_f64 = 0; for k in 0..75 { h_counteq_f64 = h_counteq_f64 * 3 % 1000003 + counteq_f64(c_f64, a_f64, b_f64, k % 5, k, 0.0) * 2 + counteq_f64(c_f64, plain_f64, b_f64, k % 5, k, 0.37); } printf("counteq f64 %d\n", h_counteq_f64);
+    let h_pickne_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } pickne_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_pickne_f64 = h_pickne_f64 * 0.875 + sum_f64(c_f64); } printf("pickne f64 %.17g", h_pickne_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_kcipne_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } kcipne_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_kcipne_f64 = h_kcipne_f64 * 0.875 + sum_f64(c_f64); } printf("kcipne f64 %.17g", h_kcipne_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_or0ne_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } or0ne_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_or0ne_f64 = h_or0ne_f64 * 0.875 + sum_f64(c_f64); } printf("or0ne f64 %.17g", h_or0ne_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_countne_f64 = 0; for k in 0..75 { h_countne_f64 = h_countne_f64 * 3 % 1000003 + countne_f64(c_f64, a_f64, b_f64, k % 5, k, 0.0) * 2 + countne_f64(c_f64, plain_f64, b_f64, k % 5, k, 0.37); } printf("countne f64 %d\n", h_countne_f64);
+    let h_clamp_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } clamp_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_clamp_f64 = h_clamp_f64 * 0.875 + sum_f64(c_f64); } printf("clamp f64 %.17g", h_clamp_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_two_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } two_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_two_f64 = h_two_f64 * 0.875 + sum_f64(c_f64); } printf("two f64 %.17g", h_two_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    printf("both f64"); for k in 0..42 { show_f64(both_f64(c_f64, a_f64, b_f64, k % 5, k, -0.0)); show_f64(both_f64(c_f64, plain_f64, b_f64, k % 5, k + 30, 0.1)); show_f64(both_f64(c_f64, a_f64, b_f64, k % 5, k, none_f64)); } printf("\n");
+    let h_ahead_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } ahead_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_ahead_f64 = h_ahead_f64 * 0.875 + sum_f64(c_f64); } printf("ahead f64 %.17g", h_ahead_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    let h_behind_f64 = 0.0; for k in 0..42 { for i in 0..80 { c_f64[i] = 1.5; } behind_f64(c_f64, a_f64, b_f64, k % 5, k + k % 3, 1.25); h_behind_f64 = h_behind_f64 * 0.875 + sum_f64(c_f64); } printf("behind f64 %.17g", h_behind_f64); for i in 0..10 { show_f64(c_f64[i + 1]); } printf("\n");
+    f32 room_f32[96];
+    for apart in 0..13 {
+        for i in 0..96 { room_f32[i] = i * 0.5; }
+        over_f32(&room_f32[20 + apart], &room_f32[20], 40, 0.75);
+        over_f32(&room_f32[40], &room_f32[40 + apart], 40, 1.25);
+        let h = 0.0; for i in 0..96 { h = h * 0.9375 + room_f32[i]; }
+        printf("over f32 %d %.17g\n", apart, h);
+    }
+    float room_f64[96];
+    for apart in 0..13 {
+        for i in 0..96 { room_f64[i] = i * 0.5; }
+        over_f64(&room_f64[20 + apart], &room_f64[20], 40, 0.75);
+        over_f64(&room_f64[40], &room_f64[40 + apart], 40, 1.25);
+        let h = 0.0; for i in 0..96 { h = h * 0.9375 + room_f64[i]; }
+        printf("over f64 %d %.17g\n", apart, h);
+    }
+}

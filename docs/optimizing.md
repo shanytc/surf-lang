@@ -40,6 +40,12 @@ as the total first, which would make two to eight vectors of each one read. A la
 at once: of `u32`s into a `u64`, two, their sum lo + hi × 2^32; the upper halves are added up by themselves too, and at
 the end that's put right. That's 1.3 to 5 times as fast as what gcc's `-O3` makes of the same loops.
 
+Loops of `f32`s and doubles are done a whole vector at a time too: 4 `f32`s or 2 doubles with SSE2, twice as many with
+`--cpu avx2`. What's worked out for each element, `sqrt` and `fabs` among it, choices (`if x > k { x = k; }`), how many
+elements a comparison holds for, and the greatest or least of them. Every number comes out the same to the last bit as one
+at a time, so a sum of them, which would be added up in another order, isn't done this way; and where the greatest is a 0 or
+isn't a number (NaN), the loop as it's written says which.
+
 A loop that adds up squares, and its code on 64-bit Windows (at every level but `-Os`, which puts
 the test after the round and jumps to it first, for a shorter one):
 ```text

@@ -24,6 +24,7 @@ pub(super) fn as_single(bits: u64) -> Option<u32> {
 fn takes(ins: &Ins, ones: &[bool]) -> bool {
     match ins {
         Ins::FRound { .. } | Ins::FStore { single: true, .. } | Ins::FToInt { .. } | Ins::FZero { .. } => true,
+        Ins::Vector(k) => k.real && k.size == 4,
         Ins::FMov { dst, .. } | Ins::FNeg { dst, .. } | Ins::FAbs { dst, .. } | Ins::FSqrt { dst, .. } => ones[*dst],
         Ins::FBin { dst, a, b, .. } => ones[*dst] && ones[*a] && ones[*b],
         Ins::FSelect { dst, a, b, yes, no, .. } => [dst, a, b, yes, no].iter().all(|v| ones[**v]),
@@ -62,6 +63,7 @@ pub(super) fn singles(f: &mut Func) {
             for ins in &f.blocks[b].ins {
                 let fine = match ins {
                     Ins::FRound { .. } | Ins::FLoad { single: true, .. } => true,
+                    Ins::Vector(k) => k.real && k.size == 4,
                     Ins::FConst { bits, .. } => as_single(*bits).is_some(),
                     Ins::FMov { src: a, .. } | Ins::FNeg { a, .. } | Ins::FAbs { a, .. } => ones[*a],
                     Ins::FSelect { a, b, yes, no, .. } => [a, b, yes, no].iter().all(|v| ones[**v]),

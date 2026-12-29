@@ -40,7 +40,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
                 last[*b] = i;
                 last[*one] = i;
             }
-            LanesOf::Shift { a, .. } | LanesOf::Not(a) => last[*a] = i,
+            LanesOf::Shift { a, .. } | LanesOf::Not(a) | LanesOf::Root(a) => last[*a] = i,
             LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Counter => {}
         }
     }
@@ -67,13 +67,13 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
         let given = match &values[i] {
             LanesOf::Bin(op, a, b) => match op {
                 _ if done(*a) => Some(*a),
-                VBin::Sub | VBin::AndNot => None,
+                VBin::Sub | VBin::Div | VBin::AndNot => None,
                 _ => Some(*b).filter(|b| done(*b)),
             },
             // (greater: compared as it stands; less: with the sides swapped)
             LanesOf::Mask { cc: Cc::E | Cc::Ne | Cc::G | Cc::Le, a, .. } => Some(*a).filter(|a| done(*a)),
             LanesOf::Mask { b, .. } => Some(*b).filter(|b| done(*b)),
-            LanesOf::Shift { a, .. } | LanesOf::Not(a) => Some(*a).filter(|a| done(*a)),
+            LanesOf::Shift { a, .. } | LanesOf::Not(a) | LanesOf::Root(a) => Some(*a).filter(|a| done(*a)),
             _ => None,
         };
         reg[i] = match given {
@@ -90,7 +90,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
                 over(*a);
                 over(*b);
             }
-            LanesOf::Shift { a, .. } | LanesOf::Not(a) => over(*a),
+            LanesOf::Shift { a, .. } | LanesOf::Not(a) | LanesOf::Root(a) => over(*a),
             _ => {}
         }
         // (one nothing uses)
@@ -238,7 +238,7 @@ impl Lower<'_, '_> {
 
     /// Whether what a branch works out, the values from `from` on, may be worked out in every lane: it reads nothing
     /// there but arrays read already, or whose length is known (the rounds stop where one would be past its end).
-    fn harmless(plan: &Plan, from: usize) -> bool {
+    pub(super) fn harmless(plan: &Plan, from: usize) -> bool {
         plan.values[from..].iter().all(|v| match v {
             LanesOf::Load(array) => plan.refs[*array].len.is_some(),
             _ => true,
@@ -287,7 +287,7 @@ pub(super) fn valued<'e>(plan: &mut Plan<'e>, value: LanesOf<&'e Expr>) -> usize
     let same = |v: &LanesOf<&'e Expr>| match (v, &value) {
         (LanesOf::Bin(op, a, b), LanesOf::Bin(p, c, d)) => op == p && a == c && b == d,
         (LanesOf::Shift { way, a, by }, LanesOf::Shift { way: w, a: c, by: k }) => way == w && a == c && by == k,
-        (LanesOf::Not(a), LanesOf::Not(b)) => a == b,
+        (LanesOf::Not(a), LanesOf::Not(b)) | (LanesOf::Root(a), LanesOf::Root(b)) => a == b,
         (LanesOf::Mask { cc, a, b }, LanesOf::Mask { cc: k, a: c, b: d }) => cc == k && a == c && b == d,
         _ => false,
     };
