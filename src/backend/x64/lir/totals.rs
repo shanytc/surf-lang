@@ -165,6 +165,10 @@ impl Lower<'_, '_> {
                 let part = self.v(long);
                 self.emit(Ins::Bin { op: BinOp::Mul, wide: long, dst: part, a: second, b: Op::I(times) });
                 bin(self, BinOp::Add, Op::R(part));
+            } else if times == 1 << 32 {
+                let up = self.v(long);
+                self.emit(Ins::Shift { left: true, wide: long, dst: up, a: second, count: Op::I(32) });
+                bin(self, BinOp::Add, Op::R(up));
             } else {
                 // (1 - 2^32: it, less it moved up)
                 let up = self.v(long);

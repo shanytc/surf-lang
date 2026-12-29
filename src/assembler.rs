@@ -410,6 +410,7 @@ fn instructions() -> &'static HashMap<String, Op> {
             ("vperm2f128", 3, 0x06, false, true, true),
             ("vinserti128", 3, 0x38, false, true, true),
             ("vinsertf128", 3, 0x18, false, true, true),
+            ("vblendvpd", 3, 0x4b, false, true, true),
         ] {
             all.insert(name.to_string(), Op::Vex(P66, map, op, w, two, imm));
         }
@@ -522,6 +523,8 @@ struct Assembler<'t> {
     fixed: Vec<u8>,
     /// whether the code's section is aligned by 64, not by 16
     lines: bool,
+    /// whether `loops_in_lines` has been done
+    lined: bool,
     /// whether it isn't at all
     close: bool,
     /// where the code is in the program's, if that's known, and how many bytes are before its first function
@@ -1148,6 +1151,11 @@ impl<'t> Assembler<'t> {
             (Op::Vex(pre, map, op, w, true, false), [R(d), R(v), rm @ (R(_) | M(_))]) if d.size >= 16 && v.size == d.size && size_of_vector(rm) => {
                 self.vex(pre, map, op, w, d.size == 32, d.n, v.n, rm, 0);
             }
+            // (a fourth register, in the upper half of a byte after the rest)
+            (Op::Vex(pre, map, op @ 0x4b, w, true, true), [R(d), R(v), rm @ (R(_) | M(_)), R(last)]) if d.size >= 16 && v.size == d.size && last.size == d.size && size_of_vector(rm) => {
+                self.vex(pre, map, op, w, d.size == 32, d.n, v.n, rm, 1);
+                self.code.push(last.n << 4);
+            }
             (Op::Vex(pre, map, op, w, true, true), [R(d), R(v), rm @ (R(_) | M(_)), Imm(n)]) if d.size >= 16 && v.size == d.size && size_of_vector(rm) => {
                 let n = u8::try_from(*n).map_err(|_| UNKNOWN)?;
                 self.vex(pre, map, op, w, d.size == 32, d.n, v.n, rm, 1);
@@ -1203,6 +1211,36 @@ impl<'t> Assembler<'t> {
 
     // ---- the object's file ----
 
+    /// The processor reads code by lines of 64 bytes, and a loop that would fit in one but is in two takes up to twice as
+    /// long a round. One that's aligned and that short goes on by what it's short of being in one line, not to the next
+    /// multiple of what was asked for: nothing, mostly.
+    fn loops_in_lines(&mut self) {
+        // (one after the last jump)
+        self.point(What::Label);
+        let mut ends: HashMap<u32, u32> = HashMap::default();
+        for (i, point) in self.points.iter().enumerate() {
+            if let What::Jump(_, symbol, _) = point.what
+                && let Where::Point(to) = self.symbols[symbol as usize].at
+                && (to as usize) < i
+            {
+                ends.insert(to, i as u32);
+            }
+        }
+        for i in 0..self.points.len() {
+            if !matches!(self.points[i].what, What::Align(16..)) {
+                continue;
+            }
+            let at = self.points[i].at;
+            let labels = self.points[i + 1..].iter().take_while(|p| p.at == at && matches!(p.what, What::Label)).count();
+            let Some((start, end)) = (i + 1..=i + labels).find_map(|l| ends.get(&(l as u32)).map(|end| (l, *end as usize))) else { continue };
+            let inside = &self.points[start..=end];
+            let jumps: u32 = inside.iter().map(|p| if let What::Jump(cond, _, long) = p.what { jump_size(cond, long) } else { 0 }).sum();
+            if inside[inside.len() - 1].at - at + jumps <= 64 && !inside.iter().any(|p| matches!(p.what, What::Align(_) | What::Room(..))) {
+                self.points[i].what = What::Room((start - i) as u32, (end + 1 - i) as u32);
+            }
+        }
+    }
+
     /// Where each point of the code ends up (its first byte), each jump as short as where it goes allows, and
     /// how long the code is.
     fn places(&mut self) -> Done<(Vec<u32>, u32)> {
@@ -1215,6 +1253,10 @@ impl<'t> Assembler<'t> {
                     _ => return Err("a jump to nowhere".to_string()),
                 }
             }
+        }
+        if self.like.is_none() && self.lines && !self.lined {
+            self.lined = true;
+            self.loops_in_lines();
         }
         let mut places = vec![0; self.points.len()];
         if let Some(like) = self.like {

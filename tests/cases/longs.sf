@@ -1,0 +1,258 @@
+// Loops of 64-bit whole numbers, several at a time: every operation, every length, the greatest and the least there are.
+fn add_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] + b[i]; } }
+fn sub_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] - k; } }
+fn rsub_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = k - a[i]; } }
+fn mul_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] * b[i]; } }
+fn mulk_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] * k; } }
+fn ten_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] * 10 + k; } }
+fn fifty_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] * 50; } }
+fn odd_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] * 12345; } }
+fn sq_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] * a[i] - 1; } }
+fn hash_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = (a[i] ^ (a[i] >> 29)) * -7046029254386353131; } }
+fn bits_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = (a[i] & b[i]) ^ (a[i] | k); } }
+fn inv_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = ~a[i]; } }
+fn shl_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] << 13; } }
+fn shr_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] >> 7; } }
+fn shr63_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] >> 63; } }
+fn mean_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = (a[i] + b[i]) >> 1; } }
+fn fill_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = k; } }
+fn onto_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = c[i] + a[i] * k; } }
+fn rev_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[to - 1 - i + from]; } }
+fn pickgt_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] > b[i] ? a[i] : k; } }
+fn somegt_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] > k ? a[i] : 0; } }
+fn countgt_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> int { let n = 0; for i in from..to { if a[i] > b[i] { n += 1; } } return n; }
+fn mostgt_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let m = k; for i in from..to { if a[i] > m { m = a[i]; } } return m; }
+fn tsomgt_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let m = k; for i in from..to { m = m > a[i] ? m : a[i]; } return m; }
+fn sumifgt_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = k; for i in from..to { if a[i] > b[i] { s += a[i]; } } return s; }
+fn picklt_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] < b[i] ? a[i] : k; } }
+fn somelt_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] < k ? a[i] : 0; } }
+fn countlt_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> int { let n = 0; for i in from..to { if a[i] < b[i] { n += 1; } } return n; }
+fn mostlt_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let m = k; for i in from..to { if a[i] < m { m = a[i]; } } return m; }
+fn tsomlt_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let m = k; for i in from..to { m = m < a[i] ? m : a[i]; } return m; }
+fn sumiflt_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = k; for i in from..to { if a[i] < b[i] { s += a[i]; } } return s; }
+fn pickge_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] >= b[i] ? a[i] : k; } }
+fn somege_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] >= k ? a[i] : 0; } }
+fn countge_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> int { let n = 0; for i in from..to { if a[i] >= b[i] { n += 1; } } return n; }
+fn sumifge_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = k; for i in from..to { if a[i] >= b[i] { s += a[i]; } } return s; }
+fn pickle_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] <= b[i] ? a[i] : k; } }
+fn somele_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] <= k ? a[i] : 0; } }
+fn countle_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> int { let n = 0; for i in from..to { if a[i] <= b[i] { n += 1; } } return n; }
+fn sumifle_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = k; for i in from..to { if a[i] <= b[i] { s += a[i]; } } return s; }
+fn pickeq_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] == b[i] ? a[i] : k; } }
+fn someeq_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] == k ? a[i] : 0; } }
+fn counteq_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> int { let n = 0; for i in from..to { if a[i] == b[i] { n += 1; } } return n; }
+fn sumifeq_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = k; for i in from..to { if a[i] == b[i] { s += a[i]; } } return s; }
+fn pickne_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] != b[i] ? a[i] : k; } }
+fn somene_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] != k ? a[i] : 0; } }
+fn countne_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> int { let n = 0; for i in from..to { if a[i] != b[i] { n += 1; } } return n; }
+fn sumifne_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = k; for i in from..to { if a[i] != b[i] { s += a[i]; } } return s; }
+fn abs_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] < 0 ? -a[i] : a[i]; } }
+fn sign_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] < 0 ? k : b[i]; } }
+fn plus_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = a[i] >= 0 ? a[i] : 0; } }
+fn far_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = 0; for i in from..to { let d = a[i] - b[i]; s += d < 0 ? -d : d; } return s; }
+fn raf_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = 0; for i in from..to { let d = a[i] - k; s += d > 0 ? d : -d; } return s; }
+fn clamp_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { let x = a[i]; if x > k { x = k; } c[i] = x; } }
+fn two_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { let x = a[i]; if x > b[i] && x != k || x == 7 { x = x * 2; } else { x = b[i]; } c[i] = x; } }
+fn dot_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = k; for i in from..to { s += a[i] * b[i]; } return s; }
+fn sqs_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = 0; for i in from..to { s += a[i] * a[i]; } return s; }
+fn rdot_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = 0; for i in from..to { s += a[i] * b[to - 1 - i + from]; } return s; }
+fn less_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = k; for i in from..to { s -= a[i] ^ k; } return s; }
+fn flip_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = k; for i in from..to { s ^= a[i] * 3; } return s; }
+fn prefix_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let s: i64 = 0; for i in from..to { s += a[i]; c[i] = s; } return s; }
+fn both_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) -> i64 { let m = a[0]; let l = a[0]; let n = 0; let s: i64 = 0; for i in from..to { if a[i] > m { m = a[i]; } if a[i] < l { l = a[i]; } if a[i] == k { n += 1; } s += a[i]; } return m * 3 - l + n as i64 + s; }
+fn ahead_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i] = c[i + 1] + k; } }
+fn behind_i64(c: list[i64], a: list[i64], b: list[i64], from: int, to: int, k: i64) { for i in from..to { c[i + 1] = c[i] ^ a[i]; } }
+fn over_i64(p: *i64, q: *i64, n: int, k: i64) { for i in 0..n { p[i] = q[i] * k; } }
+fn sum_i64(c: list[i64]) -> i64 { let s: i64 = 0; for i in 0..40 { s = s * 31 + c[i]; } return s; }
+fn add_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] + b[i]; } }
+fn sub_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] - k; } }
+fn rsub_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = k - a[i]; } }
+fn mul_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] * b[i]; } }
+fn mulk_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] * k; } }
+fn ten_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] * 10 + k; } }
+fn fifty_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] * 50; } }
+fn odd_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] * 12345; } }
+fn sq_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] * a[i] - 1; } }
+fn hash_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = (a[i] ^ (a[i] >> 29)) * 0x9e3779b97f4a7c15u64; } }
+fn bits_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = (a[i] & b[i]) ^ (a[i] | k); } }
+fn inv_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = ~a[i]; } }
+fn shl_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] << 13; } }
+fn shr_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] >> 7; } }
+fn shr63_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] >> 63; } }
+fn mean_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = (a[i] + b[i]) >> 1; } }
+fn fill_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = k; } }
+fn onto_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = c[i] + a[i] * k; } }
+fn rev_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[to - 1 - i + from]; } }
+fn pickgt_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] > b[i] ? a[i] : k; } }
+fn somegt_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] > k ? a[i] : 0; } }
+fn countgt_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> int { let n = 0; for i in from..to { if a[i] > b[i] { n += 1; } } return n; }
+fn mostgt_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let m = k; for i in from..to { if a[i] > m { m = a[i]; } } return m; }
+fn tsomgt_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let m = k; for i in from..to { m = m > a[i] ? m : a[i]; } return m; }
+fn sumifgt_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let s: u64 = k; for i in from..to { if a[i] > b[i] { s += a[i]; } } return s; }
+fn picklt_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] < b[i] ? a[i] : k; } }
+fn somelt_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] < k ? a[i] : 0; } }
+fn countlt_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> int { let n = 0; for i in from..to { if a[i] < b[i] { n += 1; } } return n; }
+fn mostlt_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let m = k; for i in from..to { if a[i] < m { m = a[i]; } } return m; }
+fn tsomlt_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let m = k; for i in from..to { m = m < a[i] ? m : a[i]; } return m; }
+fn sumiflt_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let s: u64 = k; for i in from..to { if a[i] < b[i] { s += a[i]; } } return s; }
+fn pickge_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] >= b[i] ? a[i] : k; } }
+fn somege_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] >= k ? a[i] : 0; } }
+fn countge_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> int { let n = 0; for i in from..to { if a[i] >= b[i] { n += 1; } } return n; }
+fn sumifge_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let s: u64 = k; for i in from..to { if a[i] >= b[i] { s += a[i]; } } return s; }
+fn pickle_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] <= b[i] ? a[i] : k; } }
+fn somele_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] <= k ? a[i] : 0; } }
+fn countle_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> int { let n = 0; for i in from..to { if a[i] <= b[i] { n += 1; } } return n; }
+fn sumifle_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let s: u64 = k; for i in from..to { if a[i] <= b[i] { s += a[i]; } } return s; }
+fn pickeq_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] == b[i] ? a[i] : k; } }
+fn someeq_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] == k ? a[i] : 0; } }
+fn counteq_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> int { let n = 0; for i in from..to { if a[i] == b[i] { n += 1; } } return n; }
+fn sumifeq_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let s: u64 = k; for i in from..to { if a[i] == b[i] { s += a[i]; } } return s; }
+fn pickne_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] != b[i] ? a[i] : k; } }
+fn somene_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = a[i] != k ? a[i] : 0; } }
+fn countne_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> int { let n = 0; for i in from..to { if a[i] != b[i] { n += 1; } } return n; }
+fn sumifne_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let s: u64 = k; for i in from..to { if a[i] != b[i] { s += a[i]; } } return s; }
+fn clamp_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { let x = a[i]; if x > k { x = k; } c[i] = x; } }
+fn two_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { let x = a[i]; if x > b[i] && x != k || x == 7 { x = x * 2; } else { x = b[i]; } c[i] = x; } }
+fn dot_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let s: u64 = k; for i in from..to { s += a[i] * b[i]; } return s; }
+fn sqs_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let s: u64 = 0; for i in from..to { s += a[i] * a[i]; } return s; }
+fn rdot_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let s: u64 = 0; for i in from..to { s += a[i] * b[to - 1 - i + from]; } return s; }
+fn less_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let s: u64 = k; for i in from..to { s -= a[i] ^ k; } return s; }
+fn flip_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let s: u64 = k; for i in from..to { s ^= a[i] * 3; } return s; }
+fn prefix_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let s: u64 = 0; for i in from..to { s += a[i]; c[i] = s; } return s; }
+fn both_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) -> u64 { let m = a[0]; let l = a[0]; let n = 0; let s: u64 = 0; for i in from..to { if a[i] > m { m = a[i]; } if a[i] < l { l = a[i]; } if a[i] == k { n += 1; } s += a[i]; } return m * 3 - l + n as u64 + s; }
+fn ahead_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i] = c[i + 1] + k; } }
+fn behind_u64(c: list[u64], a: list[u64], b: list[u64], from: int, to: int, k: u64) { for i in from..to { c[i + 1] = c[i] ^ a[i]; } }
+fn over_u64(p: *u64, q: *u64, n: int, k: u64) { for i in 0..n { p[i] = q[i] * k; } }
+fn sum_u64(c: list[u64]) -> u64 { let s: u64 = 0; for i in 0..40 { s = s * 31 + c[i]; } return s; }
+fn all_i64() { let a: list[i64] = []; let b: list[i64] = []; let c: list[i64] = []; let ks: list[i64] = []; let x = 88172645463325252u64;
+    for i in 0..40 { x = x * 6364136223846793005u64 + 1442695040888963407u64; let r = x >> 40; let v = i % 9 == 0 ? 0u64 : i % 9 == 1 ? 9223372036854775807u64 : i % 9 == 2 ? 9223372036854775808u64 : i % 9 == 3 ? 18446744073709551615u64 : i % 9 == 4 ? r % 5 : i % 9 == 5 ? 0u64 - r % 100 : i % 9 == 6 ? 4294967296u64 * (r % 7) + 4294967295u64 : x; a.push(v as i64); b.push((i % 4 == 1 ? v : x >> (i % 64)) as i64); c.push(0); }
+    ks.push(3); ks.push(a[1]); ks.push(a[2]); ks.push(a[3]); ks.push(a[8]);
+    let h_add: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } add_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_add = h_add * 1000003 + sum_i64(c); } printf("add i64 %lld\n", h_add);
+    let h_sub: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } sub_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_sub = h_sub * 1000003 + sum_i64(c); } printf("sub i64 %lld\n", h_sub);
+    let h_rsub: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } rsub_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_rsub = h_rsub * 1000003 + sum_i64(c); } printf("rsub i64 %lld\n", h_rsub);
+    let h_mul: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } mul_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_mul = h_mul * 1000003 + sum_i64(c); } printf("mul i64 %lld\n", h_mul);
+    let h_mulk: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } mulk_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_mulk = h_mulk * 1000003 + sum_i64(c); } printf("mulk i64 %lld\n", h_mulk);
+    let h_ten: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } ten_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_ten = h_ten * 1000003 + sum_i64(c); } printf("ten i64 %lld\n", h_ten);
+    let h_fifty: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } fifty_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_fifty = h_fifty * 1000003 + sum_i64(c); } printf("fifty i64 %lld\n", h_fifty);
+    let h_odd: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } odd_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_odd = h_odd * 1000003 + sum_i64(c); } printf("odd i64 %lld\n", h_odd);
+    let h_sq: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } sq_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_sq = h_sq * 1000003 + sum_i64(c); } printf("sq i64 %lld\n", h_sq);
+    let h_hash: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } hash_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_hash = h_hash * 1000003 + sum_i64(c); } printf("hash i64 %lld\n", h_hash);
+    let h_bits: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } bits_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_bits = h_bits * 1000003 + sum_i64(c); } printf("bits i64 %lld\n", h_bits);
+    let h_inv: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } inv_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_inv = h_inv * 1000003 + sum_i64(c); } printf("inv i64 %lld\n", h_inv);
+    let h_shl: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } shl_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_shl = h_shl * 1000003 + sum_i64(c); } printf("shl i64 %lld\n", h_shl);
+    let h_shr: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } shr_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_shr = h_shr * 1000003 + sum_i64(c); } printf("shr i64 %lld\n", h_shr);
+    let h_shr63: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } shr63_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_shr63 = h_shr63 * 1000003 + sum_i64(c); } printf("shr63 i64 %lld\n", h_shr63);
+    let h_mean: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } mean_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_mean = h_mean * 1000003 + sum_i64(c); } printf("mean i64 %lld\n", h_mean);
+    let h_fill: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } fill_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_fill = h_fill * 1000003 + sum_i64(c); } printf("fill i64 %lld\n", h_fill);
+    let h_onto: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } onto_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_onto = h_onto * 1000003 + sum_i64(c); } printf("onto i64 %lld\n", h_onto);
+    let h_rev: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } rev_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_rev = h_rev * 1000003 + sum_i64(c); } printf("rev i64 %lld\n", h_rev);
+    let h_pickgt: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } pickgt_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_pickgt = h_pickgt * 1000003 + sum_i64(c); } printf("pickgt i64 %lld\n", h_pickgt);
+    let h_somegt: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } somegt_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_somegt = h_somegt * 1000003 + sum_i64(c); } printf("somegt i64 %lld\n", h_somegt);
+    let h_countgt: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_countgt = h_countgt * 1000003 + countgt_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) as i64 + sum_i64(c); } printf("countgt i64 %lld\n", h_countgt);
+    let h_mostgt: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_mostgt = h_mostgt * 1000003 + mostgt_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("mostgt i64 %lld\n", h_mostgt);
+    let h_tsomgt: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_tsomgt = h_tsomgt * 1000003 + tsomgt_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("tsomgt i64 %lld\n", h_tsomgt);
+    let h_sumifgt: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sumifgt = h_sumifgt * 1000003 + sumifgt_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("sumifgt i64 %lld\n", h_sumifgt);
+    let h_picklt: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } picklt_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_picklt = h_picklt * 1000003 + sum_i64(c); } printf("picklt i64 %lld\n", h_picklt);
+    let h_somelt: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } somelt_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_somelt = h_somelt * 1000003 + sum_i64(c); } printf("somelt i64 %lld\n", h_somelt);
+    let h_countlt: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_countlt = h_countlt * 1000003 + countlt_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) as i64 + sum_i64(c); } printf("countlt i64 %lld\n", h_countlt);
+    let h_mostlt: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_mostlt = h_mostlt * 1000003 + mostlt_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("mostlt i64 %lld\n", h_mostlt);
+    let h_tsomlt: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_tsomlt = h_tsomlt * 1000003 + tsomlt_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("tsomlt i64 %lld\n", h_tsomlt);
+    let h_sumiflt: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sumiflt = h_sumiflt * 1000003 + sumiflt_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("sumiflt i64 %lld\n", h_sumiflt);
+    let h_pickge: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } pickge_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_pickge = h_pickge * 1000003 + sum_i64(c); } printf("pickge i64 %lld\n", h_pickge);
+    let h_somege: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } somege_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_somege = h_somege * 1000003 + sum_i64(c); } printf("somege i64 %lld\n", h_somege);
+    let h_countge: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_countge = h_countge * 1000003 + countge_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) as i64 + sum_i64(c); } printf("countge i64 %lld\n", h_countge);
+    let h_sumifge: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sumifge = h_sumifge * 1000003 + sumifge_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("sumifge i64 %lld\n", h_sumifge);
+    let h_pickle: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } pickle_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_pickle = h_pickle * 1000003 + sum_i64(c); } printf("pickle i64 %lld\n", h_pickle);
+    let h_somele: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } somele_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_somele = h_somele * 1000003 + sum_i64(c); } printf("somele i64 %lld\n", h_somele);
+    let h_countle: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_countle = h_countle * 1000003 + countle_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) as i64 + sum_i64(c); } printf("countle i64 %lld\n", h_countle);
+    let h_sumifle: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sumifle = h_sumifle * 1000003 + sumifle_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("sumifle i64 %lld\n", h_sumifle);
+    let h_pickeq: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } pickeq_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_pickeq = h_pickeq * 1000003 + sum_i64(c); } printf("pickeq i64 %lld\n", h_pickeq);
+    let h_someeq: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } someeq_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_someeq = h_someeq * 1000003 + sum_i64(c); } printf("someeq i64 %lld\n", h_someeq);
+    let h_counteq: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_counteq = h_counteq * 1000003 + counteq_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) as i64 + sum_i64(c); } printf("counteq i64 %lld\n", h_counteq);
+    let h_sumifeq: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sumifeq = h_sumifeq * 1000003 + sumifeq_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("sumifeq i64 %lld\n", h_sumifeq);
+    let h_pickne: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } pickne_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_pickne = h_pickne * 1000003 + sum_i64(c); } printf("pickne i64 %lld\n", h_pickne);
+    let h_somene: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } somene_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_somene = h_somene * 1000003 + sum_i64(c); } printf("somene i64 %lld\n", h_somene);
+    let h_countne: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_countne = h_countne * 1000003 + countne_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) as i64 + sum_i64(c); } printf("countne i64 %lld\n", h_countne);
+    let h_sumifne: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sumifne = h_sumifne * 1000003 + sumifne_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("sumifne i64 %lld\n", h_sumifne);
+    let h_abs: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } abs_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_abs = h_abs * 1000003 + sum_i64(c); } printf("abs i64 %lld\n", h_abs);
+    let h_sign: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } sign_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_sign = h_sign * 1000003 + sum_i64(c); } printf("sign i64 %lld\n", h_sign);
+    let h_plus: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } plus_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_plus = h_plus * 1000003 + sum_i64(c); } printf("plus i64 %lld\n", h_plus);
+    let h_far: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_far = h_far * 1000003 + far_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("far i64 %lld\n", h_far);
+    let h_raf: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_raf = h_raf * 1000003 + raf_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("raf i64 %lld\n", h_raf);
+    let h_clamp: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } clamp_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_clamp = h_clamp * 1000003 + sum_i64(c); } printf("clamp i64 %lld\n", h_clamp);
+    let h_two: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } two_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_two = h_two * 1000003 + sum_i64(c); } printf("two i64 %lld\n", h_two);
+    let h_dot: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_dot = h_dot * 1000003 + dot_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("dot i64 %lld\n", h_dot);
+    let h_sqs: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sqs = h_sqs * 1000003 + sqs_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("sqs i64 %lld\n", h_sqs);
+    let h_rdot: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_rdot = h_rdot * 1000003 + rdot_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("rdot i64 %lld\n", h_rdot);
+    let h_less: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_less = h_less * 1000003 + less_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("less i64 %lld\n", h_less);
+    let h_flip: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_flip = h_flip * 1000003 + flip_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("flip i64 %lld\n", h_flip);
+    let h_prefix: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_prefix = h_prefix * 1000003 + prefix_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("prefix i64 %lld\n", h_prefix);
+    let h_both: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_both = h_both * 1000003 + both_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_i64(c); } printf("both i64 %lld\n", h_both);
+    let h_ahead: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } ahead_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_ahead = h_ahead * 1000003 + sum_i64(c); } printf("ahead i64 %lld\n", h_ahead);
+    let h_behind: i64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } behind_i64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_behind = h_behind * 1000003 + sum_i64(c); } printf("behind i64 %lld\n", h_behind);
+    let h: i64 = 0; for n in 0..17 { for d in 0..5 { for i in 0..40 { c[i] = b[i]; } let p = &c[0]; over_i64(p + d * 3, p + 6, n, ks[d]); h = h * 1000003 + sum_i64(c); } } printf("over i64 %lld\n", h);
+}
+fn all_u64() { let a: list[u64] = []; let b: list[u64] = []; let c: list[u64] = []; let ks: list[u64] = []; let x = 88172645463325252u64;
+    for i in 0..40 { x = x * 6364136223846793005u64 + 1442695040888963407u64; let r = x >> 40; let v = i % 9 == 0 ? 0u64 : i % 9 == 1 ? 9223372036854775807u64 : i % 9 == 2 ? 9223372036854775808u64 : i % 9 == 3 ? 18446744073709551615u64 : i % 9 == 4 ? r % 5 : i % 9 == 5 ? 0u64 - r % 100 : i % 9 == 6 ? 4294967296u64 * (r % 7) + 4294967295u64 : x; a.push(v as u64); b.push((i % 4 == 1 ? v : x >> (i % 64)) as u64); c.push(0); }
+    ks.push(3); ks.push(a[1]); ks.push(a[2]); ks.push(a[3]); ks.push(a[8]);
+    let h_add: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } add_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_add = h_add * 1000003 + sum_u64(c); } printf("add u64 %llu\n", h_add);
+    let h_sub: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } sub_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_sub = h_sub * 1000003 + sum_u64(c); } printf("sub u64 %llu\n", h_sub);
+    let h_rsub: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } rsub_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_rsub = h_rsub * 1000003 + sum_u64(c); } printf("rsub u64 %llu\n", h_rsub);
+    let h_mul: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } mul_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_mul = h_mul * 1000003 + sum_u64(c); } printf("mul u64 %llu\n", h_mul);
+    let h_mulk: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } mulk_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_mulk = h_mulk * 1000003 + sum_u64(c); } printf("mulk u64 %llu\n", h_mulk);
+    let h_ten: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } ten_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_ten = h_ten * 1000003 + sum_u64(c); } printf("ten u64 %llu\n", h_ten);
+    let h_fifty: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } fifty_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_fifty = h_fifty * 1000003 + sum_u64(c); } printf("fifty u64 %llu\n", h_fifty);
+    let h_odd: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } odd_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_odd = h_odd * 1000003 + sum_u64(c); } printf("odd u64 %llu\n", h_odd);
+    let h_sq: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } sq_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_sq = h_sq * 1000003 + sum_u64(c); } printf("sq u64 %llu\n", h_sq);
+    let h_hash: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } hash_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_hash = h_hash * 1000003 + sum_u64(c); } printf("hash u64 %llu\n", h_hash);
+    let h_bits: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } bits_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_bits = h_bits * 1000003 + sum_u64(c); } printf("bits u64 %llu\n", h_bits);
+    let h_inv: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } inv_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_inv = h_inv * 1000003 + sum_u64(c); } printf("inv u64 %llu\n", h_inv);
+    let h_shl: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } shl_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_shl = h_shl * 1000003 + sum_u64(c); } printf("shl u64 %llu\n", h_shl);
+    let h_shr: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } shr_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_shr = h_shr * 1000003 + sum_u64(c); } printf("shr u64 %llu\n", h_shr);
+    let h_shr63: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } shr63_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_shr63 = h_shr63 * 1000003 + sum_u64(c); } printf("shr63 u64 %llu\n", h_shr63);
+    let h_mean: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } mean_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_mean = h_mean * 1000003 + sum_u64(c); } printf("mean u64 %llu\n", h_mean);
+    let h_fill: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } fill_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_fill = h_fill * 1000003 + sum_u64(c); } printf("fill u64 %llu\n", h_fill);
+    let h_onto: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } onto_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_onto = h_onto * 1000003 + sum_u64(c); } printf("onto u64 %llu\n", h_onto);
+    let h_rev: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } rev_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_rev = h_rev * 1000003 + sum_u64(c); } printf("rev u64 %llu\n", h_rev);
+    let h_pickgt: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } pickgt_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_pickgt = h_pickgt * 1000003 + sum_u64(c); } printf("pickgt u64 %llu\n", h_pickgt);
+    let h_somegt: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } somegt_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_somegt = h_somegt * 1000003 + sum_u64(c); } printf("somegt u64 %llu\n", h_somegt);
+    let h_countgt: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_countgt = h_countgt * 1000003 + countgt_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) as u64 + sum_u64(c); } printf("countgt u64 %llu\n", h_countgt);
+    let h_mostgt: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_mostgt = h_mostgt * 1000003 + mostgt_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("mostgt u64 %llu\n", h_mostgt);
+    let h_tsomgt: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_tsomgt = h_tsomgt * 1000003 + tsomgt_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("tsomgt u64 %llu\n", h_tsomgt);
+    let h_sumifgt: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sumifgt = h_sumifgt * 1000003 + sumifgt_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("sumifgt u64 %llu\n", h_sumifgt);
+    let h_picklt: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } picklt_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_picklt = h_picklt * 1000003 + sum_u64(c); } printf("picklt u64 %llu\n", h_picklt);
+    let h_somelt: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } somelt_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_somelt = h_somelt * 1000003 + sum_u64(c); } printf("somelt u64 %llu\n", h_somelt);
+    let h_countlt: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_countlt = h_countlt * 1000003 + countlt_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) as u64 + sum_u64(c); } printf("countlt u64 %llu\n", h_countlt);
+    let h_mostlt: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_mostlt = h_mostlt * 1000003 + mostlt_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("mostlt u64 %llu\n", h_mostlt);
+    let h_tsomlt: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_tsomlt = h_tsomlt * 1000003 + tsomlt_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("tsomlt u64 %llu\n", h_tsomlt);
+    let h_sumiflt: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sumiflt = h_sumiflt * 1000003 + sumiflt_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("sumiflt u64 %llu\n", h_sumiflt);
+    let h_pickge: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } pickge_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_pickge = h_pickge * 1000003 + sum_u64(c); } printf("pickge u64 %llu\n", h_pickge);
+    let h_somege: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } somege_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_somege = h_somege * 1000003 + sum_u64(c); } printf("somege u64 %llu\n", h_somege);
+    let h_countge: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_countge = h_countge * 1000003 + countge_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) as u64 + sum_u64(c); } printf("countge u64 %llu\n", h_countge);
+    let h_sumifge: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sumifge = h_sumifge * 1000003 + sumifge_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("sumifge u64 %llu\n", h_sumifge);
+    let h_pickle: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } pickle_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_pickle = h_pickle * 1000003 + sum_u64(c); } printf("pickle u64 %llu\n", h_pickle);
+    let h_somele: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } somele_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_somele = h_somele * 1000003 + sum_u64(c); } printf("somele u64 %llu\n", h_somele);
+    let h_countle: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_countle = h_countle * 1000003 + countle_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) as u64 + sum_u64(c); } printf("countle u64 %llu\n", h_countle);
+    let h_sumifle: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sumifle = h_sumifle * 1000003 + sumifle_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("sumifle u64 %llu\n", h_sumifle);
+    let h_pickeq: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } pickeq_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_pickeq = h_pickeq * 1000003 + sum_u64(c); } printf("pickeq u64 %llu\n", h_pickeq);
+    let h_someeq: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } someeq_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_someeq = h_someeq * 1000003 + sum_u64(c); } printf("someeq u64 %llu\n", h_someeq);
+    let h_counteq: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_counteq = h_counteq * 1000003 + counteq_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) as u64 + sum_u64(c); } printf("counteq u64 %llu\n", h_counteq);
+    let h_sumifeq: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sumifeq = h_sumifeq * 1000003 + sumifeq_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("sumifeq u64 %llu\n", h_sumifeq);
+    let h_pickne: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } pickne_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_pickne = h_pickne * 1000003 + sum_u64(c); } printf("pickne u64 %llu\n", h_pickne);
+    let h_somene: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } somene_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_somene = h_somene * 1000003 + sum_u64(c); } printf("somene u64 %llu\n", h_somene);
+    let h_countne: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_countne = h_countne * 1000003 + countne_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) as u64 + sum_u64(c); } printf("countne u64 %llu\n", h_countne);
+    let h_sumifne: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sumifne = h_sumifne * 1000003 + sumifne_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("sumifne u64 %llu\n", h_sumifne);
+    let h_clamp: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } clamp_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_clamp = h_clamp * 1000003 + sum_u64(c); } printf("clamp u64 %llu\n", h_clamp);
+    let h_two: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } two_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_two = h_two * 1000003 + sum_u64(c); } printf("two u64 %llu\n", h_two);
+    let h_dot: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_dot = h_dot * 1000003 + dot_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("dot u64 %llu\n", h_dot);
+    let h_sqs: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_sqs = h_sqs * 1000003 + sqs_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("sqs u64 %llu\n", h_sqs);
+    let h_rdot: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_rdot = h_rdot * 1000003 + rdot_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("rdot u64 %llu\n", h_rdot);
+    let h_less: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_less = h_less * 1000003 + less_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("less u64 %llu\n", h_less);
+    let h_flip: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_flip = h_flip * 1000003 + flip_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("flip u64 %llu\n", h_flip);
+    let h_prefix: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_prefix = h_prefix * 1000003 + prefix_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("prefix u64 %llu\n", h_prefix);
+    let h_both: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } h_both = h_both * 1000003 + both_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]) + sum_u64(c); } printf("both u64 %llu\n", h_both);
+    let h_ahead: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } ahead_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_ahead = h_ahead * 1000003 + sum_u64(c); } printf("ahead u64 %llu\n", h_ahead);
+    let h_behind: u64 = 0; for n in 0..90 { for i in 0..40 { c[i] = b[i]; } behind_u64(c, a, b, n % 4, n % 4 + n div 5 * 2, ks[n % 5]); h_behind = h_behind * 1000003 + sum_u64(c); } printf("behind u64 %llu\n", h_behind);
+    let h: u64 = 0; for n in 0..17 { for d in 0..5 { for i in 0..40 { c[i] = b[i]; } let p = &c[0]; over_u64(p + d * 3, p + 6, n, ks[d]); h = h * 1000003 + sum_u64(c); } } printf("over u64 %llu\n", h);
+}
+fn main() { all_i64(); all_u64(); }

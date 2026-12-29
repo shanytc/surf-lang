@@ -1003,9 +1003,9 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
 }
 
 /// `plan` with only the values something's made of.
-fn needed(plan: &mut Plan) {
+pub(super) fn needed(plan: &mut Plan) {
     let mut used = vec![false; plan.values.len()];
-    for of in plan.stores.iter().map(|(_, v)| *v).chain(plan.folds.iter().map(|(.., v)| *v)) {
+    for of in plan.stores.iter().map(|(_, v)| *v).chain(plan.folds.iter().map(|(.., v)| *v)).chain(plan.after.iter().filter_map(|a| a.second.map(|(_, v, _)| v))) {
         used[of] = true;
     }
     for i in (0..plan.values.len()).rev().collect::<Vec<_>>() {
@@ -1015,7 +1015,7 @@ fn needed(plan: &mut Plan) {
                     used[a] = true;
                     used[b] = true;
                 }
-                LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) => used[a] = true,
+                LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) => used[a] = true,
                 _ => {}
             }
         }
@@ -1031,12 +1031,13 @@ fn needed(plan: &mut Plan) {
     for value in &mut plan.values {
         match value {
             LanesOf::Plain(_, a, b) | LanesOf::Bin(_, a, b) => (*a, *b) = (place[*a], place[*b]),
-            LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) => *a = place[*a],
+            LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) => *a = place[*a],
             _ => {}
         }
     }
     plan.stores.iter_mut().for_each(|(_, v)| *v = place[*v]);
     plan.folds.iter_mut().for_each(|(.., v)| *v = place[*v]);
+    plan.after.iter_mut().filter_map(|a| a.second.as_mut()).for_each(|(_, v, _)| *v = place[*v]);
 }
 
 impl Lower<'_, '_> {

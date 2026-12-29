@@ -217,6 +217,7 @@ fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<String, i64>) ->
         if let IRNode::Function { name, params, body, .. } = n
             && !params.is_empty()
             && !body.is_empty()
+            && !crate::ready::stands_in(body)
             && may(name)
         {
             let changed = changed(body);
