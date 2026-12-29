@@ -186,7 +186,7 @@ mod tests {
         assert!(text(&["malloc", "qsort"], Forms::Every, false).is_none());
         assert!(object(&["memcpy", "exit", "printf", "atexit"], Forms::Plain, false).is_some());
         // (a program with one thread has nothing for more)
-        let calls = |threads| text(&["printf", "exit"], Forms::Plain, threads).unwrap().matches("call AcquireSRWLockExclusive").count();
+        let calls = |threads| text(&["printf", "exit"], Forms::Plain, threads).unwrap().matches("call qword ptr [__imp_AcquireSRWLockExclusive]").count();
         assert_eq!((calls(false), calls(true)), (0, 2));
     }
 

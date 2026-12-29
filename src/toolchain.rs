@@ -525,17 +525,18 @@ pub fn objects_of(texts: &[String], runtime: Option<&str>) -> Option<Vec<Vec<u8>
 /// has to be made another way.
 pub fn small_program(texts: &[String], runtime: Option<&str>, libs: &[String], exe: &Path) -> Option<()> {
     let objects = objects_of(texts, runtime)?;
+    crate::fast::done("assembled");
     let (ready, own_c) = (crate::ready::linked(), small_c(libs));
     let program = linked(&objects, ready.as_ref(), None, own_c, exe).ok()?;
     let texts: Vec<&str> = texts.iter().map(String::as_str).chain(runtime).collect();
-    let mut room = crate::linker::room_after_code(&program);
-    let mut better = None;
     // (what's put after the code starts at 16s, which may take some of it)
-    while room > 0 && better.is_none() {
-        let Some(objects) = crate::assembler::assemble_in_room(&texts, room) else { break };
-        better = linked(&objects, ready.as_ref(), None, own_c, exe).ok().filter(|p| p.len() <= program.len());
-        room = room.saturating_sub(16);
-    }
+    let room = crate::linker::room_after_code(&program);
+    crate::fast::done("linked");
+    let better = [room, room.saturating_sub(16)].into_iter().filter(|room| *room > 0).find_map(|room| {
+        let objects = crate::assembler::assemble_in_room(&texts, room)?;
+        linked(&objects, ready.as_ref(), None, own_c, exe).ok().filter(|p| p.len() <= program.len())
+    });
+    crate::fast::done("loops moved into the room left");
     std::fs::write(exe, better.unwrap_or(program)).ok()
 }
 

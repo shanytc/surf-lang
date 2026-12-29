@@ -4,14 +4,14 @@
 //! few bytes, as many of them as there's room for, the deepest loops first. The bytes go where nothing runs, after a
 //! jump or a function's end, wherever there's such a place.
 
-use super::{Assembler, What, Where, jump_size};
+use super::{Assembler, Point, What, Where, jump_size};
 use std::collections::BTreeMap;
 
 /// How many bytes of code the processor reads at once, and keeps together once they're made ready.
 const LINE: u32 = 64;
 
-/// The most that are moved, and the longest loop.
-const MOVED: (usize, u32) = (400, 2 * LINE);
+/// The most that are looked at, the longest loop, and how many there's no room for one after another before it's enough.
+const MOVED: (usize, u32, usize) = (400, 2 * LINE, 24);
 
 /// The most bytes that do nothing where the code runs into them: one instruction.
 const RUN: u32 = 9;
@@ -24,6 +24,8 @@ struct Part {
     start: usize,
     end: usize,
     before: usize,
+    /// whether there's such a point
+    free: bool,
     /// where it is with nothing moved, and how long
     at: u32,
     size: u32,
@@ -56,7 +58,7 @@ pub fn assemble_in_room(texts: &[&str], room: u32) -> Option<Vec<Vec<u8>>> {
                 back.insert(to as usize, i);
             }
         }
-        let before = |start: usize| a.unreached[..a.unreached.partition_point(|p| *p as usize <= start)].last().map_or(start, |p| *p as usize);
+        let before = |start: usize| a.unreached[..a.unreached.partition_point(|p| *p as usize <= start)].last().map(|p| *p as usize);
         for (&start, &end) in &back {
             let What::Jump(cond, _, long) = a.points[end].what else { continue };
             let size = places[end] + jump_size(cond, long) - places[start];
@@ -64,7 +66,7 @@ pub fn assemble_in_room(texts: &[&str], room: u32) -> Option<Vec<Vec<u8>>> {
             if size <= MOVED.1 && innermost && !a.points[start..end].iter().any(|p| matches!(p.what, What::Align(_))) {
                 let deep = 1 + back.range(..start).filter(|(_, other)| **other > end).count();
                 // (to after its last jump: the point after that)
-                parts.push(Part { object, start, end: end + 1, before: before(start), at: places[start], size, deep });
+                parts.push(Part { object, start, end: end + 1, before: before(start).unwrap_or(start), free: before(start).is_some(), at: places[start], size, deep });
             }
         }
         // (a short function with no loop in it: one of those called in loops, maybe)
@@ -75,7 +77,7 @@ pub fn assemble_in_room(texts: &[&str], room: u32) -> Option<Vec<Vec<u8>>> {
             let (start, end) = (pair[0], pair[1]);
             let size = places[end] - places[start];
             if size <= LINE && back.range(start..end).next().is_none() && !a.points[start..end].iter().any(|p| matches!(p.what, What::Align(_))) {
-                parts.push(Part { object, start, end, before: before(start), at: places[start], size, deep: 0 });
+                parts.push(Part { object, start, end, before: before(start).unwrap_or(start), free: before(start).is_some(), at: places[start], size, deep: 0 });
             }
         }
         sizes.push((length, a.section_align()));
@@ -92,7 +94,7 @@ pub fn assemble_in_room(texts: &[&str], room: u32) -> Option<Vec<Vec<u8>>> {
             let mut last = 0;
             while let Some(p) = chosen.get(next).filter(|p| p.object == object) {
                 let by = moved(from + added + p.at, p.size);
-                if by > RUN && (p.before < last || p.before == p.start && !all[object].unreached.contains(&(p.start as u32))) {
+                if by > RUN && (p.before < last || !p.free) {
                     return None;
                 }
                 (added, last, next) = (added + by, p.end, next + 1);
@@ -101,37 +103,55 @@ pub fn assemble_in_room(texts: &[&str], room: u32) -> Option<Vec<Vec<u8>>> {
         }
         Some(added)
     };
-    let (mut chosen, mut start): (Vec<&Part>, u32) = (Vec::new(), 0);
-    for p in &parts {
-        let at = chosen.partition_point(|c| (c.object, c.at) < (p.object, p.at));
-        chosen.insert(at, p);
-        match (0..LINE.min(room + 1)).filter_map(|s| added(&chosen, s).map(|all| (all, s))).min() {
-            Some((all, s)) if all <= room => start = s,
-            _ => drop(chosen.remove(at)),
+    let choose = |room: u32| -> (Vec<&Part>, u32) {
+        let (mut chosen, mut start, mut failed): (Vec<&Part>, u32, usize) = (Vec::new(), 0, 0);
+        for p in &parts {
+            let at = chosen.partition_point(|c| (c.object, c.at) < (p.object, p.at));
+            chosen.insert(at, p);
+            // (as it starts now, or from where the least is added)
+            let fits = |s: &u32| added(&chosen, *s).is_some_and(|all| all <= room);
+            let best = if fits(&start) { Some(start) } else { (0..LINE.min(room + 1)).filter_map(|s| added(&chosen, s).map(|all| (all, s))).min().map(|(_, s)| s).filter(fits) };
+            match best {
+                Some(s) => (start, failed) = (s, 0),
+                None => {
+                    chosen.remove(at);
+                    failed += 1;
+                    if failed == MOVED.2 {
+                        break;
+                    }
+                }
+            }
         }
-    }
-    if added(&chosen, start)? == 0 {
-        return None;
-    }
-
-    let mut marks: Vec<(usize, usize, What)> = Vec::new();
-    let mut last = (0, 0);
-    for p in &chosen {
-        let at = if p.before >= last.1 || p.object != last.0 { p.before } else { p.start };
-        marks.push((p.object, at, What::Room((p.start - at) as u32, (p.end - at) as u32)));
-        last = (p.object, p.end);
-    }
-    let (mut from, mut made) = (0, Vec::new());
-    for (object, mut a) in all.into_iter().enumerate() {
-        for (_, at, what) in marks.iter().filter(|(of, ..)| *of == object) {
-            a.points[*at].what = *what;
+        (chosen, start)
+    };
+    // (a jump over what's added may need its long form, which takes some of the room: less is moved then)
+    let points: Vec<Vec<Point>> = all.iter().map(|a| a.points.clone()).collect();
+    let mut left = room;
+    for _ in 0..8 {
+        let (chosen, start) = choose(left);
+        if added(&chosen, start)? == 0 {
+            return None;
         }
-        from = u32::next_multiple_of(from, a.section_align());
-        (a.from, a.start) = (from, if object == 0 { start } else { 0 });
-        from += a.places().ok()?.1;
-        made.push(a.object().ok()?);
+        let (mut last, mut from, mut grown) = ((0, 0), 0, 0);
+        for (object, a) in all.iter_mut().enumerate() {
+            a.points.copy_from_slice(&points[object]);
+            for p in chosen.iter().filter(|p| p.object == object) {
+                let at = if p.before >= last.1 || object != last.0 { p.before } else { p.start };
+                a.points[at].what = What::Room((p.start - at) as u32, (p.end - at) as u32);
+                last = (object, p.end);
+            }
+            from = u32::next_multiple_of(from, a.section_align());
+            (a.from, a.start) = (from, if object == 0 { start } else { 0 });
+            let length = a.places().ok()?.1;
+            from += length;
+            grown += length.saturating_sub(sizes[object].0);
+        }
+        if grown <= room {
+            return all.into_iter().map(|a| a.object().ok()).collect();
+        }
+        left = left.saturating_sub(grown - room);
     }
-    Some(made)
+    None
 }
 
 #[cfg(test)]
