@@ -27,6 +27,7 @@ mod narrow;
 
 use crate::fast::{HashMap, HashSet};
 
+use super::known::Copies;
 use super::format::{self, Hole, Piece};
 use super::strings::{self, Gives, Takes, TextMethod};
 use super::structs::{self, Defs, EnumDef, CONSTRUCTOR, DESTRUCTOR, ENUM_TAG};
@@ -196,7 +197,7 @@ const BIG: usize = 200;
 /// The runtime's functions that lowered program `out` comes to call, where they're without their bodies (see
 /// `runtime::heads`), read and lowered on their own: their types are all written, so what the program does changes
 /// nothing in them. Gives what's said of what they print (see `small_c::Printed`).
-fn write_runtime(out: &mut [IRNode], defs: &Defs, pointer: i64, small: bool, copies: bool) -> Vec<String> {
+fn write_runtime(out: &mut [IRNode], defs: &Defs, pointer: i64, small: bool, copies: Copies) -> Vec<String> {
     use super::runtime;
     // (another thread may have what's the first one's to free: every function of it is made for the program. And a big
     // program is built again from what's left of it, which has all its functions)
@@ -258,13 +259,13 @@ fn write_runtime(out: &mut [IRNode], defs: &Defs, pointer: i64, small: bool, cop
 
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
-pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool, leave: bool, copies: bool) -> (Vec<IRNode>, Functions) {
+pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool, leave: bool, copies: Copies) -> (Vec<IRNode>, Functions) {
     lower_nodes(nodes, functions, defs, pointer, small, leave, copies, true)
 }
 
 /// `lower`; the runtime's functions `nodes` calls are given their bodies if it's a `program`.
 #[allow(clippy::too_many_arguments)]
-fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool, leave: bool, copies: bool, program: bool) -> (Vec<IRNode>, Functions) {
+fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool, leave: bool, copies: Copies, program: bool) -> (Vec<IRNode>, Functions) {
     let printed = crate::small_c::Printed::default();
     // (vectors are arrays from here on, see `vectors`)
     // (and a struct's operators calls of their methods, see `operators`)
@@ -298,7 +299,7 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
     let nodes = super::cells::share(nodes, &defs);
     crate::fast::done("lowering: cells");
     // (a function given a lambda calls that itself, in a copy of its own)
-    let nodes = if copies { super::known::copies(nodes, &mut functions, &mut defs, small) } else { nodes };
+    let nodes = super::known::copies(nodes, &mut functions, &mut defs, copies);
     crate::fast::done("lowering: copies for functions");
     let (functions, defs) = (&functions, &defs);
     let mut types = Types::infer_with(&nodes, HashMap::default(), defs);
@@ -5866,11 +5867,15 @@ impl Lowering<'_> {
             }
             && (matches!(size, 1..=6 | 8..=10 | 12) || (16..=64).contains(&size))
         {
+            let to_held = self.types.of(to).pointee();
             let to = cast(self.expr(to), bytes());
             if name == "memset" {
                 return call(ZERO, vec![to, int(size)]);
             }
+            // (a 64-bit number from its place to another's, a sort's or a queue's: whole, see `wide_from`)
+            let held = [to_held, self.types.of(from).pointee()];
             let from = cast(self.expr(from), bytes());
+            let from = if size == 8 && held.iter().all(|t| matches!(t, Ty::I64 | Ty::U64)) { wide_from(from, &Ty::U64) } else { from };
             return call(COPY, vec![to, from, int(size)]);
         }
         // `__sf_forget(&place)` (in `lists.sf`): what's at a place of any type is let go of

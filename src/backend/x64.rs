@@ -366,7 +366,7 @@ pub fn generate<'a, R: Send>(
     let mut made: Vec<(CodeGen, HashMap<&str, Arc<Made>>)> = Vec::new();
     for (inline_call, once_limit) in ways {
         let mut cg = CodeGen { inline_call: *inline_call, once_limit: *once_limit, ..cg.clone() };
-        let (inline, leaves) = if opt >= Opt::O1 { lir::inlined(&cg, nodes) } else { Default::default() };
+        let (inline, leaves) = if opt >= Opt::O1 { lir::inlined(&cg, nodes) } else { (lir::short_ones(&cg, nodes), Default::default()) };
         if made.iter().any(|(other, _)| same_choices(&other.inline, &inline) && other.leaf_inline.len() == leaves.len() && leaves.keys().all(|k| other.leaf_inline.contains_key(k))) {
             continue;
         }

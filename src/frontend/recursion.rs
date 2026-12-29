@@ -94,12 +94,11 @@ pub fn loops(program: &mut [IRNode], types: &mut Types, wide: bool, (deep, room,
 }
 
 /// How deep calls are put in place, how much of the program (statements and what's in them) a function that ends by calling
-/// itself may become for it, and one that doesn't: made for speed; for the shorter code (`-Os`); and else (`-O1`). (For the
+/// itself may become for it, and one that doesn't: made for speed; and for the shorter code (`-Os`). (For the
 /// shorter code some 300 bytes make `fib` faster by an eighth and Ackermann's function by a fifth, and 60 parts a tree made
 /// and freed by an eighth; the 320 for speed made a program that opens a mine field's empty places a third bigger.)
 pub const FOR_SPEED: (usize, usize, usize) = (7, 400, 320);
 pub const FOR_SHORT: (usize, usize, usize) = (7, 400, 60);
-pub const FOR_SIZE: (usize, usize, usize) = (3, 120, 0);
 
 /// How many statements and expressions `nodes` are.
 fn size(nodes: &[IRNode]) -> usize {

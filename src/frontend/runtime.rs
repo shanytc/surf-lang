@@ -680,7 +680,7 @@ mod tests {
         // (what's said of 64-bit programs is so at every level)
         let [calls, small, calls_32] = [(8, false), (8, true), (4, false)].map(|(pointer, small)| {
             let (nodes, functions, _) = Parser::runtime(SOURCE, true);
-            let (lowered, _) = lower::lower(nodes, &functions, &Defs::default(), pointer, small, false, true);
+            let (lowered, _) = lower::lower(nodes, &functions, &Defs::default(), pointer, small, false, if small { crate::frontend::known::Copies::Few } else { crate::frontend::known::Copies::Many });
             let mut all: std::collections::HashMap<String, Vec<String>> = Default::default();
             for n in &lowered {
                 let IRNode::Function { name, body, .. } = n else { continue };

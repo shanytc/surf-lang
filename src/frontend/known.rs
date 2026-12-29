@@ -5,7 +5,7 @@
 //! What's copied is a function that calls what it's given, or gives it to another that does (a sort its own merge,
 //! which the copy calls a copy of too), and has no lambda in it. A lambda that sees no variables of the function it's
 //! written in needs no value at all: the parameter isn't there in the copy, where nothing else is done with it.
-//! For the smallest program (`-Os`) a function is copied only if all it's ever given are a few that are named: the
+//! For the smallest program (`-Os`), and at `-O0`, a function is copied only if all it's ever given are a few that are named: the
 //! copies are then there in place of it.
 
 use std::collections::VecDeque;
@@ -22,7 +22,16 @@ use crate::shared::VAR_NAME_EXTENSION;
 const COPIES: usize = 24;
 const SIZE: usize = 900;
 
-/// The most copies of one function for the smallest program (`-Os`).
+/// How many functions are copied, each for what it's always given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Copies {
+    None,
+    /// Those only ever given a few that are named (`-Os`, and `-O0`, whose copies are longer than any other level's).
+    Few,
+    Many,
+}
+
+/// The most copies of one function where they're to be few (`-Os`, `-O0`).
 const SMALL_COPIES: usize = 4;
 
 /// What's known of a function that takes others.
@@ -64,7 +73,11 @@ fn named(e: &Expr) -> Option<Named> {
 }
 
 /// `nodes` with those copies, which `functions` gets the signatures of.
-pub fn copies(mut nodes: Vec<IRNode>, functions: &mut super::lower::Functions, defs: &mut Defs, small: bool) -> Vec<IRNode> {
+pub fn copies(mut nodes: Vec<IRNode>, functions: &mut super::lower::Functions, defs: &mut Defs, copies: Copies) -> Vec<IRNode> {
+    if copies == Copies::None {
+        return nodes;
+    }
+    let small = copies == Copies::Few;
     let mut takers: HashMap<&str, Taker> = HashMap::default();
     for node in &nodes {
         if let IRNode::Function { name, params, return_type, body } = node

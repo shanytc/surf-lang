@@ -94,14 +94,10 @@ pub fn free_all() -> bool {
 fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<Option<(String, Vec<String>)>, CompileError> {
     let mut ir = p.parse_program().map_err(|errors| CompileError::in_sources(p.sources().clone(), errors))?;
     // (lists of structs in two parts, where that's quicker: see `layout`)
-    if opt >= Opt::O2 {
-        frontend::layout::split(&mut ir, &mut p.functions, &mut p.defs);
-    }
+    frontend::layout::split(&mut ir, &mut p.functions, &mut p.defs);
     // (only the fields used of a struct read from a list)
-    if opt != Opt::O0 {
-        frontend::fields::read(&mut ir, &p.defs);
-    }
-    let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os, opt != Opt::O0 && !free_all(), opt != Opt::O0);
+    frontend::fields::read(&mut ir, &p.defs);
+    let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os, !free_all(), if matches!(opt, Opt::O0 | Opt::Os) { frontend::known::Copies::Few } else { frontend::known::Copies::Many });
     if p.asked_for_more() {
         return Ok(None);
     }

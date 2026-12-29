@@ -704,14 +704,10 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
     std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // (lists of structs in two parts, where that's quicker: see `layout`)
-        if opt >= Opt::O2 {
-            surf_lang::frontend::layout::split(&mut ir, &mut parser.functions, &mut parser.defs);
-        }
+        surf_lang::frontend::layout::split(&mut ir, &mut parser.functions, &mut parser.defs);
         // (only the fields used of a struct read from a list)
-        if opt != Opt::O0 {
-            surf_lang::frontend::fields::read(&mut ir, &parser.defs);
-        }
-        let (mut ir, functions) = surf_lang::frontend::lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os, opt != Opt::O0 && !surf_lang::free_all(), opt != Opt::O0);
+        surf_lang::frontend::fields::read(&mut ir, &parser.defs);
+        let (mut ir, functions) = surf_lang::frontend::lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os, !surf_lang::free_all(), if matches!(opt, Opt::O0 | Opt::Os) { surf_lang::frontend::known::Copies::Few } else { surf_lang::frontend::known::Copies::Many });
         // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
         surf_lang::fast::done("lowered");
         if parser.asked_for_more() {

@@ -3630,6 +3630,59 @@ const LARGE: usize = 20000;
 /// the most places it's called from, and the most one is times the other, for its code to go in the loops that call it.
 const COPIED: (usize, usize, usize) = (100, 12, 600);
 
+/// For `-O0`, which puts no function's code in place of its calls: the short ones of the runtime's and the libraries' (a
+/// list's length, one of its values, a queue's first), with what those call that's as short. In loops, and in the runtime's own
+/// functions (each there once), a loop through a list being several times faster for it; anywhere (`true`) only what's no
+/// longer than its call: everywhere, the test programs were a tenth bigger.
+pub(super) fn short_ones<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<String, (&'n IRNode, bool)> {
+    let unused = |name: &str, i: usize| cg.unused_params.get(callee(cg, name)).is_some_and(|u| u.get(i) == Some(&true));
+    // (an index checked is a comparison and a jump, the call of what a wrong one does aside)
+    let index = |name: &str| name == "__sf_list_at" || name == crate::frontend::list_loops::INDEX_OF;
+    let most = |name: &str| if name.ends_with("__at__") { SHORT_READ } else { SHORT };
+    let mut left: Vec<(&str, &IRNode, usize, Vec<String>)> = nodes
+        .iter()
+        .filter_map(|node| {
+            let IRNode::Function { name, body, .. } = node else { return None };
+            if !cg.lir.contains(name) || !(crate::frontend::runtime::is_runtime(name) || crate::frontend::preprocess::library_code(name)) || name.ends_with("_slow") || cg.cold(name) || body.iter().any(|n| matches!(n, IRNode::Loop { .. })) {
+                return None;
+            }
+            let size = size(body, &unused);
+            let mut calls = Vec::new();
+            each_call(body, &mut |called| {
+                if !(matches!(called, INDEX | NONNULL | ZERO | COPY) || few_instructions(called) || called.ends_with("_slow")) {
+                    calls.push(callee(cg, called).to_string());
+                }
+            });
+            (index(name) || size <= most(name) && calls.len() <= 2).then_some((name.as_str(), node, size, calls))
+        })
+        .collect();
+    let mut chosen: HashMap<String, (&'n IRNode, bool)> = HashMap::default();
+    let mut sizes: HashMap<&str, usize> = HashMap::default();
+    while let before = chosen.len()
+        && {
+            left.retain(|(name, node, size, calls)| {
+                let Some(called) = calls.iter().map(|c| sizes.get(c.as_str())).sum::<Option<usize>>() else { return true };
+                if index(name) || size + called <= most(name) {
+                    sizes.insert(name, size + called);
+                    chosen.insert(name.to_string(), (node, index(name) || size + called <= NO_BIGGER));
+                }
+                false
+            });
+            chosen.len() > before
+        }
+    {}
+    crate::incremental::settle_inline("inline", chosen)
+}
+
+/// The biggest function `short_ones` chooses, with what it calls (measured: with 60 Python's `random` takes 355 ms and not
+/// the 622 with none, and no program is bigger than with 40); and the biggest that says where an element is (`q[0]`, of a
+/// queue: its place goes round).
+const SHORT: usize = 60;
+const SHORT_READ: usize = 120;
+
+/// The biggest of those that's put in place outside loops too: about what its call takes.
+const NO_BIGGER: usize = 12;
+
 /// The functions whose code is put in place of their calls (in functions made this way): those
 /// called from one place only and the small ones in place of every call (`true`), and the ones a
 /// little bigger in place of calls in a loop (`false`). None calls itself. A function all of
@@ -8784,7 +8837,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         // (in a function of the runtime's that seldom runs, only what's no bigger than a call, or
         // called from there only: see `runtime::cold`)
         if let Some((node, always)) = self.cg.put_in_place(name).or(leaf)
-            && (always || (!self.cg.cold(&self.function) && (self.depth > 0 || self.written_out > 0 || self.library && self.cg.opt != Opt::Os || self.cg.recursive.contains(&self.function))))
+            && (always || (!self.cg.cold(&self.function) && (self.depth > 0 || self.written_out > 0 || self.library && self.cg.opt != Opt::Os || self.cg.opt == Opt::O0 && runtime::is_runtime(&self.function) || self.cg.recursive.contains(&self.function))))
             && self.f.wide.len() < BUDGET
             && self.inlining.len() < 12
             && !self.inlining.iter().any(|f| f == name)
@@ -23535,6 +23588,9 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         merge_copies(&mut f);
         direct_places(&mut f);
         reuse(&mut f);
+        // (addresses kept in the frame for nobody, and an index's upper half cleared: in every read of a list or a queue)
+        write_only(&mut f);
+        zeros_by_itself(&mut f);
         fuse(&mut f);
         bit_tests(&mut f);
         leas(&mut f);
@@ -23835,6 +23891,24 @@ mod tests {
 
     /// What a `quiet` call changes is what its callers count on, down to the last instruction: read from the code
     /// itself, for each system.
+    /// Without optimizations, a loop that reads a list calls nothing for it, and code outside loops calls the library's
+    /// functions (each there once: the smaller program); a list's 64-bit numbers are moved whole.
+    #[test]
+    fn a_lists_values_are_read_in_place_at_o0() {
+        use crate::backend::{Backend, Format, Target};
+        let read = |source: &str, function: &str| {
+            let (code, _) = crate::try_compile_at(source, Backend::NASM, Target::WINDOWS_X64, Format::Object, Opt::O0).unwrap();
+            let lines: Vec<String> = code.lines().map(|l| l.trim().to_string()).collect();
+            let from = lines.iter().position(|l| l.ends_with(&format!("{function}:"))).expect("it's in the program");
+            lines[from + 1..].iter().take_while(|l| *l != "ret").cloned().collect::<Vec<_>>()
+        };
+        let sum = read("fn sum(xs: list[int]) -> int { let t = 0; for i in 0..len(xs) { t += xs[i]; } return t; }\nfn main() { print(sum([1, 2, 3])); }", "sum");
+        assert!(!sum.iter().any(|l| l.starts_with("call ")), "{sum:#?}");
+        let part = read("fn main() { let xs: list[u64] = []; for i in 0..100 { xs.push((100 - i) as u64); } xs.sort(); print(xs[0]); }", "list_sort_part_of_u64_");
+        let halves = |of: &[String]| matches!(of, [a, b] if a.starts_with("mov dword") && b.starts_with("mov ") && b.contains("dword [") && b.contains("+4]"));
+        assert!(part.iter().any(|l| l.contains("qword [")) && !part.windows(2).any(halves), "{part:#?}");
+    }
+
     #[test]
     fn quiet_calls_change_nothing_else() {
         use crate::backend::{Backend, Format, Target};
