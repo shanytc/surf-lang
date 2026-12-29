@@ -35,6 +35,11 @@ checked twice as such: that an int holds it, then that the list has it. So on 64
 counts with ints, used where they hold the counter, the limit and what's added to it (one test before the loop), and the one
 as written.
 
+Small numbers added up into a bigger one (`total += bytes[i]`, `u16`s into an int, ints into an `i64`) aren't each made as big
+as the total first, which would make two to eight vectors of each one read. A lane as wide as the total takes in several
+at once: of `u32`s into a `u64`, two, their sum lo + hi × 2^32; the upper halves are added up by themselves too, and at
+the end that's put right. That's 1.3 to 5 times as fast as what gcc's `-O3` makes of the same loops.
+
 A loop that adds up squares, and its code on 64-bit Windows (at every level but `-Os`, which puts
 the test after the round and jumps to it first, for a shorter one):
 ```text

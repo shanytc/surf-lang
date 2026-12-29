@@ -1,0 +1,180 @@
+// Small numbers added up into a bigger one, several at a time: every kind, every length, the least and the greatest.
+fn u8_int(a: list[u8], from: int, to: int) -> int {
+    let s: int = 5;
+    for i in from..to { s += a[i] as int; }
+    return s;
+}
+fn u8_u32(a: list[u8], from: int, to: int) -> u32 {
+    let s: u32 = 5;
+    for i in from..to { s += a[i] as u32; }
+    return s;
+}
+fn u8_i64(a: list[u8], from: int, to: int) -> i64 {
+    let s: i64 = 5;
+    for i in from..to { s += a[i] as i64; }
+    return s;
+}
+fn u8_u64(a: list[u8], from: int, to: int) -> u64 {
+    let s: u64 = 5;
+    for i in from..to { s += a[i] as u64; }
+    return s;
+}
+fn i8_int(a: list[i8], from: int, to: int) -> int {
+    let s: int = 5;
+    for i in from..to { s += a[i] as int; }
+    return s;
+}
+fn i8_u32(a: list[i8], from: int, to: int) -> u32 {
+    let s: u32 = 5;
+    for i in from..to { s += a[i] as u32; }
+    return s;
+}
+fn i8_i64(a: list[i8], from: int, to: int) -> i64 {
+    let s: i64 = 5;
+    for i in from..to { s += a[i] as i64; }
+    return s;
+}
+fn i8_u64(a: list[i8], from: int, to: int) -> u64 {
+    let s: u64 = 5;
+    for i in from..to { s += a[i] as u64; }
+    return s;
+}
+fn u16_int(a: list[u16], from: int, to: int) -> int {
+    let s: int = 5;
+    for i in from..to { s += a[i] as int; }
+    return s;
+}
+fn u16_u32(a: list[u16], from: int, to: int) -> u32 {
+    let s: u32 = 5;
+    for i in from..to { s += a[i] as u32; }
+    return s;
+}
+fn u16_i64(a: list[u16], from: int, to: int) -> i64 {
+    let s: i64 = 5;
+    for i in from..to { s += a[i] as i64; }
+    return s;
+}
+fn u16_u64(a: list[u16], from: int, to: int) -> u64 {
+    let s: u64 = 5;
+    for i in from..to { s += a[i] as u64; }
+    return s;
+}
+fn i16_int(a: list[i16], from: int, to: int) -> int {
+    let s: int = 5;
+    for i in from..to { s += a[i] as int; }
+    return s;
+}
+fn i16_u32(a: list[i16], from: int, to: int) -> u32 {
+    let s: u32 = 5;
+    for i in from..to { s += a[i] as u32; }
+    return s;
+}
+fn i16_i64(a: list[i16], from: int, to: int) -> i64 {
+    let s: i64 = 5;
+    for i in from..to { s += a[i] as i64; }
+    return s;
+}
+fn i16_u64(a: list[i16], from: int, to: int) -> u64 {
+    let s: u64 = 5;
+    for i in from..to { s += a[i] as u64; }
+    return s;
+}
+fn int_i64(a: list[int], from: int, to: int) -> i64 {
+    let s: i64 = 5;
+    for i in from..to { s += a[i] as i64; }
+    return s;
+}
+fn int_u64(a: list[int], from: int, to: int) -> u64 {
+    let s: u64 = 5;
+    for i in from..to { s += a[i] as u64; }
+    return s;
+}
+fn u32_i64(a: list[u32], from: int, to: int) -> i64 {
+    let s: i64 = 5;
+    for i in from..to { s += a[i] as i64; }
+    return s;
+}
+fn u32_u64(a: list[u32], from: int, to: int) -> u64 {
+    let s: u64 = 5;
+    for i in from..to { s += a[i] as u64; }
+    return s;
+}
+fn main() {
+    let x: u32 = 12345;
+    let v_u8: list[u8] = [];
+    let v_i8: list[i8] = [];
+    let v_u16: list[u16] = [];
+    let v_i16: list[i16] = [];
+    let v_int: list[int] = [];
+    let v_u32: list[u32] = [];
+    for i in 0..1000 {
+        x = x * 1103515245 + 12345;
+        let y = i % 5 == 0 ? 0xffffffffu32 : i % 7 == 0 ? 0x80808080u32 : i % 11 == 0 ? 0x7f7f7f7fu32 : x ^ (x >> 15);
+        v_u8.push(y as u8);
+        v_i8.push(y as i8);
+        v_u16.push(y as u16);
+        v_i16.push(y as i16);
+        v_int.push(y as int);
+        v_u32.push(y as u32);
+    }
+    let h_u8_int: u64 = 0;
+    for k in 0..200 { h_u8_int = h_u8_int * 31 + u8_int(v_u8, k % 9, k) as u64; }
+    print("u8_int ", u8_int(v_u8, 0, 1000), " ", u8_int(v_u8, 3, 3), " ", h_u8_int);
+    let h_u8_u32: u64 = 0;
+    for k in 0..200 { h_u8_u32 = h_u8_u32 * 31 + u8_u32(v_u8, k % 9, k) as u64; }
+    print("u8_u32 ", u8_u32(v_u8, 0, 1000), " ", u8_u32(v_u8, 3, 3), " ", h_u8_u32);
+    let h_u8_i64: u64 = 0;
+    for k in 0..200 { h_u8_i64 = h_u8_i64 * 31 + u8_i64(v_u8, k % 9, k) as u64; }
+    print("u8_i64 ", u8_i64(v_u8, 0, 1000), " ", u8_i64(v_u8, 3, 3), " ", h_u8_i64);
+    let h_u8_u64: u64 = 0;
+    for k in 0..200 { h_u8_u64 = h_u8_u64 * 31 + u8_u64(v_u8, k % 9, k) as u64; }
+    print("u8_u64 ", u8_u64(v_u8, 0, 1000), " ", u8_u64(v_u8, 3, 3), " ", h_u8_u64);
+    let h_i8_int: u64 = 0;
+    for k in 0..200 { h_i8_int = h_i8_int * 31 + i8_int(v_i8, k % 9, k) as u64; }
+    print("i8_int ", i8_int(v_i8, 0, 1000), " ", i8_int(v_i8, 3, 3), " ", h_i8_int);
+    let h_i8_u32: u64 = 0;
+    for k in 0..200 { h_i8_u32 = h_i8_u32 * 31 + i8_u32(v_i8, k % 9, k) as u64; }
+    print("i8_u32 ", i8_u32(v_i8, 0, 1000), " ", i8_u32(v_i8, 3, 3), " ", h_i8_u32);
+    let h_i8_i64: u64 = 0;
+    for k in 0..200 { h_i8_i64 = h_i8_i64 * 31 + i8_i64(v_i8, k % 9, k) as u64; }
+    print("i8_i64 ", i8_i64(v_i8, 0, 1000), " ", i8_i64(v_i8, 3, 3), " ", h_i8_i64);
+    let h_i8_u64: u64 = 0;
+    for k in 0..200 { h_i8_u64 = h_i8_u64 * 31 + i8_u64(v_i8, k % 9, k) as u64; }
+    print("i8_u64 ", i8_u64(v_i8, 0, 1000), " ", i8_u64(v_i8, 3, 3), " ", h_i8_u64);
+    let h_u16_int: u64 = 0;
+    for k in 0..200 { h_u16_int = h_u16_int * 31 + u16_int(v_u16, k % 9, k) as u64; }
+    print("u16_int ", u16_int(v_u16, 0, 1000), " ", u16_int(v_u16, 3, 3), " ", h_u16_int);
+    let h_u16_u32: u64 = 0;
+    for k in 0..200 { h_u16_u32 = h_u16_u32 * 31 + u16_u32(v_u16, k % 9, k) as u64; }
+    print("u16_u32 ", u16_u32(v_u16, 0, 1000), " ", u16_u32(v_u16, 3, 3), " ", h_u16_u32);
+    let h_u16_i64: u64 = 0;
+    for k in 0..200 { h_u16_i64 = h_u16_i64 * 31 + u16_i64(v_u16, k % 9, k) as u64; }
+    print("u16_i64 ", u16_i64(v_u16, 0, 1000), " ", u16_i64(v_u16, 3, 3), " ", h_u16_i64);
+    let h_u16_u64: u64 = 0;
+    for k in 0..200 { h_u16_u64 = h_u16_u64 * 31 + u16_u64(v_u16, k % 9, k) as u64; }
+    print("u16_u64 ", u16_u64(v_u16, 0, 1000), " ", u16_u64(v_u16, 3, 3), " ", h_u16_u64);
+    let h_i16_int: u64 = 0;
+    for k in 0..200 { h_i16_int = h_i16_int * 31 + i16_int(v_i16, k % 9, k) as u64; }
+    print("i16_int ", i16_int(v_i16, 0, 1000), " ", i16_int(v_i16, 3, 3), " ", h_i16_int);
+    let h_i16_u32: u64 = 0;
+    for k in 0..200 { h_i16_u32 = h_i16_u32 * 31 + i16_u32(v_i16, k % 9, k) as u64; }
+    print("i16_u32 ", i16_u32(v_i16, 0, 1000), " ", i16_u32(v_i16, 3, 3), " ", h_i16_u32);
+    let h_i16_i64: u64 = 0;
+    for k in 0..200 { h_i16_i64 = h_i16_i64 * 31 + i16_i64(v_i16, k % 9, k) as u64; }
+    print("i16_i64 ", i16_i64(v_i16, 0, 1000), " ", i16_i64(v_i16, 3, 3), " ", h_i16_i64);
+    let h_i16_u64: u64 = 0;
+    for k in 0..200 { h_i16_u64 = h_i16_u64 * 31 + i16_u64(v_i16, k % 9, k) as u64; }
+    print("i16_u64 ", i16_u64(v_i16, 0, 1000), " ", i16_u64(v_i16, 3, 3), " ", h_i16_u64);
+    let h_int_i64: u64 = 0;
+    for k in 0..200 { h_int_i64 = h_int_i64 * 31 + int_i64(v_int, k % 9, k) as u64; }
+    print("int_i64 ", int_i64(v_int, 0, 1000), " ", int_i64(v_int, 3, 3), " ", h_int_i64);
+    let h_int_u64: u64 = 0;
+    for k in 0..200 { h_int_u64 = h_int_u64 * 31 + int_u64(v_int, k % 9, k) as u64; }
+    print("int_u64 ", int_u64(v_int, 0, 1000), " ", int_u64(v_int, 3, 3), " ", h_int_u64);
+    let h_u32_i64: u64 = 0;
+    for k in 0..200 { h_u32_i64 = h_u32_i64 * 31 + u32_i64(v_u32, k % 9, k) as u64; }
+    print("u32_i64 ", u32_i64(v_u32, 0, 1000), " ", u32_i64(v_u32, 3, 3), " ", h_u32_i64);
+    let h_u32_u64: u64 = 0;
+    for k in 0..200 { h_u32_u64 = h_u32_u64 * 31 + u32_u64(v_u32, k % 9, k) as u64; }
+    print("u32_u64 ", u32_u64(v_u32, 0, 1000), " ", u32_u64(v_u32, 3, 3), " ", h_u32_u64);
+}
