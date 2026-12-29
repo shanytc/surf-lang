@@ -1,0 +1,28 @@
+// Functions whose code is the same, that only go on in another, or end going on in another: -Os keeps one
+// of them, or puts one after the other (`fold.rs`). Some are called by their address too.
+struct Point { x: int; y: int; }
+struct Size { wide: int; high: int; }
+fn area(p: *Point) -> int { let t = 0; for i in 0..p->y { t += p->x; } return t * 3 + 1; }
+fn room(s: *Size) -> int { let t = 0; for i in 0..s->high { t += s->wide; } return t * 3 + 1; }
+fn first(n: int) -> int { let t = 1; while n > 1 { t = t * n % 1000003; n -= 1; } return t; }
+fn second(n: int) -> int { let t = 1; while n > 1 { t = t * n % 1000003; n -= 1; } return t; }
+fn only_on(n: int) -> int { return first(n); }
+fn then_on(n: int) -> int { if n > 40 { printf("big "); n = 40; } return first(n + 1); }
+fn ping(n: int) -> int { if n < 1 { printf("ping "); return 1; } return pong(n - 1); }
+fn pong(n: int) -> int { if n < 1 { printf("pong "); return 2; } return ping(n - 1); }
+fn called(f: fn(int) -> int, n: int) -> int { return f(n) + 1; }
+fn fails(n: int) -> int { if n > 100 { printf("never\n"); exit(9); } return n; }
+
+fn main() {
+    let p = Point { x: 3, y: 4 };
+    let s = Size { wide: 5, high: 6 };
+    print(area(&p), " ", room(&s), " ", area(&p) + room(&s));
+    for n in 5..9 { print(first(n), " ", second(n + 1), " ", only_on(n), " ", then_on(n * 8)); }
+    print(ping(7), " ", ping(8), " ", pong(7), " ", pong(8));
+    print(called(first, 5), " ", called(second, 5), " ", called(only_on, 4), " ", fails(4) + fails(5));
+    let words: list[string] = ["a", "text longer than seven", "b"];
+    let ints: list[int] = [1, 2, 3];
+    let letters: list[char] = ['x', 'y'];
+    words.push("c"); ints.push(4); letters.push('z');
+    print(len(words), " ", len(ints), " ", len(letters), " ", words[1], " ", ints[3], " ", letters[2]);
+}

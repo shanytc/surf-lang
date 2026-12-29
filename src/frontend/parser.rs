@@ -1224,6 +1224,16 @@ impl Parser {
         }
     }
 
+    /// Note whether the type `ty`, just read, is a pointer to bytes, or to what isn't said (see `Defs::raw_bytes`).
+    fn pointed(&mut self, ty: &Type) {
+        if let Type::Pointer(to) = ty
+            && matches!(**to, Type::U8 | Type::I8 | Type::Void | Type::Infer | Type::Auto | Type::Pointer(_))
+            && !self.in_library(self.cur_span)
+        {
+            self.defs.raw_bytes = true;
+        }
+    }
+
     // ---------------------------------------------------------------- tokens
 
     fn advance(&mut self) {
@@ -1231,11 +1241,14 @@ impl Parser {
         let (token, span) = self.peeked.pop_front().unwrap_or_else(|| self.lexer.next_token());
         self.cur_token = token;
         self.cur_span = span;
-        if let Token::Identifier(name) = &self.cur_token
-            && matches!(name.as_str(), "malloc" | "calloc" | "realloc" | "free" | "aligned_alloc" | "strdup")
-            && !self.in_library(span)
-        {
-            self.defs.c_heap = true;
+        if let Token::Identifier(name) = &self.cur_token {
+            let heap = matches!(name.as_str(), "malloc" | "calloc" | "realloc" | "free" | "aligned_alloc" | "strdup");
+            // (a text's bytes as C has them are a pointer to them)
+            let bytes = matches!(name.as_str(), "bytes" | "as_bytes" | "as_ptr" | "c_str") || super::clib::may_change(name);
+            if (heap || bytes) && !self.in_library(span) {
+                self.defs.c_heap |= heap;
+                self.defs.raw_bytes |= bytes;
+            }
         }
         // `board.draw` (a file's name, then something it declares) is `draw`, unless `board` is a
         // variable or struct
@@ -2804,6 +2817,7 @@ impl Parser {
             }
             ty_span = Some(Span::new(start, self.prev_end));
         }
+        self.pointed(&ty);
         if self.cur_token == Token::Colon || self.at_as() {
             self.advance();
             let (written, at) = self.parse_type()?;
@@ -3142,6 +3156,7 @@ impl Parser {
             }
             let pointer = |t: Type| if matches!(t, Type::Trait(_)) { t } else { Type::Pointer(Box::new(t)) };
             let ty = pointer(inner);
+            self.pointed(&ty);
             return Ok((if double { pointer(ty) } else { ty }, span));
         }
         let mut stars = 0;
@@ -3168,6 +3183,7 @@ impl Parser {
                 .help("write `_` for a type to be worked out: `*_`"));
         }
         let ty = (0..stars).fold(base, |ty, _| Type::Pointer(Box::new(ty)));
+        self.pointed(&ty);
         Ok((ty, span))
     }
 
@@ -4587,6 +4603,7 @@ impl Parser {
                     ty = Type::Pointer(Box::new(ty));
                     self.advance();
                 }
+                self.pointed(&ty);
                 let span = if ty == *base {
                     *base_span
                 } else if locals.is_empty() {

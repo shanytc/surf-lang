@@ -225,6 +225,9 @@ pub struct Defs {
     /// whether the program itself (not Surf's libraries) names C's `malloc`, `free` and the like
     /// (see `lower::new_in_blocks`)
     pub c_heap: bool,
+    /// whether the program itself has a pointer to bytes, or calls a C function that changes what one points at: a
+    /// text written in the code, which nothing else changes, may be written to then (see `common::data_section`)
+    pub raw_bytes: bool,
     /// whether a `List`, `Map` or `Set` is one the program itself defines, not Surf's (see `lower::only_frees`)
     pub own_collections: bool,
     /// the generic structs the program makes a value of without its types (`BinaryHeap::new()`): how many types each

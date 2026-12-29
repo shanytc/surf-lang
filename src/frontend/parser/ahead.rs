@@ -49,6 +49,7 @@ struct Read {
     /// what the generic structs made without their types say (see `Defs::says`)
     says: HashMap<String, (usize, super::super::generics::Says)>,
     c_heap: bool,
+    raw_bytes: bool,
 }
 
 /// How much of what only items other than functions add a parser has.
@@ -201,7 +202,7 @@ impl Parser {
         let mut defs = self.defs.clone();
         defs.optionals = Arc::new(std::sync::RwLock::new(self.defs.optionals.read().unwrap().clone()));
         defs.float_texts = HashMap::default();
-        defs.c_heap = false;
+        (defs.c_heap, defs.raw_bytes) = (false, false);
         Parser {
             file: self.file.clone(),
             is_runtime: self.is_runtime,
@@ -276,6 +277,7 @@ impl Parser {
             float_texts: std::mem::take(&mut self.defs.float_texts),
             says: std::mem::take(&mut self.defs.says),
             c_heap: std::mem::take(&mut self.defs.c_heap),
+            raw_bytes: std::mem::take(&mut self.defs.raw_bytes),
         };
         let ordered = self.lambda_count > 0 || !self.lifted.is_empty() || !self.lambda_values.is_empty() || !self.lambda_writes.is_empty();
         let whole = self.errors.is_empty()
@@ -342,6 +344,7 @@ impl Parser {
                 self.defs.float_texts.entry(bits).and_modify(|t| if *t != text { *t = None }).or_insert(text);
             }
             self.defs.c_heap |= read.c_heap;
+            self.defs.raw_bytes |= read.raw_bytes;
         }
         crate::fast::together(functions, 4, |at_once| {
             let all = &mut self.vars;
@@ -414,6 +417,7 @@ impl Parser {
             self.defs.float_texts.entry(bits).and_modify(|t| if *t != text { *t = None }).or_insert(text);
         }
         self.defs.c_heap |= read.c_heap;
+        self.defs.raw_bytes |= read.raw_bytes;
         self.go_on_after(to);
         true
     }

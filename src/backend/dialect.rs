@@ -246,6 +246,19 @@ impl Dialect {
         }
     }
 
+    /// The section of data nothing writes to, for a program the linker puts it beside the code of; None where
+    /// it's in the section with the other data.
+    pub fn fixed_section(self) -> Option<&'static str> {
+        if self.target.os != Os::Windows || !self.target.is_64_bit() || self.format == Format::Executable {
+            return None;
+        }
+        Some(match self.syntax {
+            Syntax::Masm => ".const\n",
+            Syntax::Nasm => "section .rdata rdata align=16\n",
+            Syntax::Fasm => "section '.rdata' data readable align 16\n",
+        })
+    }
+
     /// The section of data that starts as zeroes, which takes no room in the file (the system
     /// zeroes it as it loads the program): `.bss`.
     pub fn zeroed_section(self) -> &'static str {

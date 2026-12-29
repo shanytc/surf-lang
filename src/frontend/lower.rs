@@ -61,6 +61,10 @@ pub const NONNULL: &str = "__sf_nonnull";
 pub const CALL: &str = "__sf_call";
 /// `__sf_fn_address("name")`: the address of function `name`'s code. Made by the code generators.
 pub const FN_ADDRESS: &str = "__sf_fn_address";
+/// What a program with pointers to bytes has a function named (see `Defs::raw_bytes`).
+pub const RAW_BYTES: &str = "__sf_raw_bytes";
+/// What a program has a function named, and then a global's name, for each that starts with constants and never changes.
+pub const FIXED: &str = "__sf_fixed ";
 /// `__sf_new(size)`: room for a struct on the heap (`new`)
 const NEW: &str = "__sf_new";
 /// `delete p` as the parser writes it: a call of this
@@ -419,6 +423,8 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
     // globals that start with constants are data (see `constant_globals`): what sets them is left
     // out of `GLOBALS_FUNCTION`
     let constants = constant_globals(&mut l, &nodes, &types);
+    let written = if program && !constants.is_empty() { crate::incremental::settle_names("written globals", written_globals(&nodes, &constants, &types)) } else { HashSet::default() };
+    let kept: Vec<String> = constants.keys().filter(|name| !written.contains(*name)).map(|name| format!("{FIXED}{name}")).collect();
     // a global declared without a value that's a new one of its type when it has none (a list,
     // a `Lock`: `std::mutex m;`): made where the program starts
     let given: HashSet<&String> = nodes
@@ -577,6 +583,10 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
     super::threads::prepare(&mut out);
     let mut said = if program { write_runtime(&mut out, defs, pointer, small, copies) } else { Vec::new() };
     said.extend(printed.names());
+    said.extend(if program { kept } else { Vec::new() });
+    if program && crate::incremental::settle_flag("raw bytes", defs.raw_bytes) {
+        said.push(RAW_BYTES.to_string());
+    }
     let functions = out
         .iter()
         .filter_map(|n| match n {
@@ -8571,6 +8581,95 @@ fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMa
         }
     }
     constants
+}
+
+/// Those of the globals `constants` that something may write to after they have their first values: all but the
+/// ones only read, an array's elements one by one (or its length). An array whose address gets anywhere counts as written.
+fn written_globals(nodes: &[IRNode], constants: &HashMap<String, Data>, types: &Types) -> HashSet<String> {
+    struct Reads<'a> {
+        /// whether each is an array
+        globals: HashMap<&'a str, bool>,
+        written: HashSet<String>,
+    }
+    impl Reads<'_> {
+        fn is_array(&self, e: &Expr) -> bool {
+            matches!(e, Expr::Variable(v) if self.globals.get(v.as_str()) == Some(&true))
+        }
+        /// `e` worked out for its value
+        fn read(&mut self, e: &Expr) {
+            match e {
+                Expr::Variable(v) => {
+                    if self.is_array(e) {
+                        self.written.insert(v.clone());
+                    }
+                }
+                // (`a[i]`)
+                Expr::Unary { op: Token::Star, expr } if matches!(&**expr, Expr::Binary { left, op: Token::Plus, .. } if self.is_array(left)) => {
+                    let Expr::Binary { right, .. } = &**expr else { unreachable!("matched above") };
+                    self.read(right);
+                }
+                Expr::Unary { op: Token::Ampersand, expr } => self.write(expr),
+                Expr::Method { receiver, args, .. } => {
+                    self.write(receiver);
+                    args.iter().for_each(|a| self.read(a));
+                }
+                Expr::Call { name, args } if name == "len" && args.len() == 1 && self.is_array(&args[0]) => {}
+                _ => super::optimize::children(e).into_iter().for_each(|c| self.read(c)),
+            }
+        }
+        /// What `e` is written to
+        fn write(&mut self, e: &Expr) {
+            match e {
+                Expr::Variable(v) => {
+                    if self.globals.contains_key(v.as_str()) {
+                        self.written.insert(v.clone());
+                    }
+                }
+                Expr::Unary { expr, .. } | Expr::Field { base: expr, .. } | Expr::Cast { expr, .. } | Expr::At { expr, .. } => self.write(expr),
+                Expr::Binary { left, right, .. } => {
+                    self.write(left);
+                    self.read(right);
+                }
+                _ => self.read(e),
+            }
+        }
+        fn statements(&mut self, nodes: &[IRNode], first: bool) {
+            for n in nodes {
+                match n {
+                    IRNode::Function { name, body, .. } => self.statements(body, name == GLOBALS_FUNCTION),
+                    IRNode::Assign { name, value } => {
+                        if !first && self.globals.contains_key(name.as_str()) {
+                            self.written.insert(name.clone());
+                        }
+                        self.read(value);
+                    }
+                    IRNode::Store { dst, value } => {
+                        self.write(dst);
+                        self.read(value);
+                    }
+                    IRNode::Eval(e) | IRNode::Return(Some(e)) => self.read(e),
+                    IRNode::Call { args, .. } => args.iter().for_each(|a| self.read(a)),
+                    IRNode::Print { args, .. } => args.iter().for_each(|a| if let PrintArg::Expr(e) = a { self.read(e) }),
+                    IRNode::If { cond, then_branch, else_branch } => {
+                        self.read(cond);
+                        self.statements(then_branch, false);
+                        else_branch.iter().for_each(|b| self.statements(b, false));
+                    }
+                    IRNode::Loop { cond, body, step } => {
+                        cond.iter().for_each(|c| self.read(c));
+                        self.statements(body, false);
+                        self.statements(step, false);
+                    }
+                    IRNode::VarDecl(_) | IRNode::Break(_) | IRNode::Continue(_) | IRNode::Return(None) => {}
+                }
+            }
+        }
+    }
+    let mut reads = Reads { globals: constants.keys().map(|name| (name.as_str(), matches!(types.var(name), Ty::Array(..)))).collect(), written: HashSet::default() };
+    // (a row of an array of arrays is an address in it)
+    reads.written.extend(constants.keys().filter(|name| matches!(types.var(name), Ty::Array(element, _) if matches!(*element, Ty::Array(..)))).cloned());
+    reads.statements(nodes, false);
+    reads.written
 }
 
 /// Placeholder `hole` written out again (`{}`, `{:8.2}`, `{:.2f}`).

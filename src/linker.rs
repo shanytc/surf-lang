@@ -16,6 +16,8 @@ enum Part {
     Code,
     Data,
     Zeros,
+    /// data nothing writes to
+    Fixed,
 }
 
 struct Section<'o> {
@@ -66,6 +68,7 @@ fn read(data: &[u8]) -> Done<Object<'_>> {
             b".text" | b".text$mn" => Part::Code,
             b".data" => Part::Data,
             b".bss" => Part::Zeros,
+            b".rdata" => Part::Fixed,
             // (IMAGE_SCN_LNK_REMOVE, IMAGE_SCN_MEM_DISCARDABLE, IMAGE_SCN_LNK_INFO)
             _ if flags & 0x0200_0A00 != 0 || size == 0 => {
                 sections.push(None);
@@ -171,7 +174,11 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::L
         None
     };
     if let Some(object) = &own_c {
-        read.push(self::read(object)?);
+        let mut object = self::read(object)?;
+        // (in a program made small, the code of it is one part right after another)
+        let close = read.iter().flat_map(|o| &o.sections).flatten().filter(|s| s.part == Part::Code).all(|s| s.align == 1);
+        object.sections.iter_mut().flatten().filter(|s| close && s.part == Part::Code).for_each(|s| s.align = 1);
+        read.push(object);
     }
     let library = |name: &str| match crate::small_c::dll_of(name) {
         Some(dll) if own_c.is_some() => dll.to_string(),
@@ -179,7 +186,7 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::L
     };
 
     // where each section goes in its part, one after another
-    let mut sizes = [0usize; 3];
+    let mut sizes = [0usize; 4];
     for section in read.iter_mut().flat_map(|o| &mut o.sections).flatten() {
         let size = &mut sizes[section.part as usize];
         section.at = size.next_multiple_of(section.align);
@@ -220,7 +227,9 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::L
     }
     let table = imported(&imports, &library);
 
-    // the program's layout: its code, the jumps to what it imports, the table of that; its data
+    // the program's layout: its code, the jumps to what it imports, the table of that; its data. What nothing writes
+    // to goes after the code or after the other data, wherever the file is the shorter for it (a part of the file is
+    // whole pieces: there's often room left in one), and with the code if it's as long either way
     let jumps_at = sizes[0].next_multiple_of(2);
     let mut jump_places = vec![0; imports.len()];
     let mut end = jumps_at;
@@ -240,10 +249,15 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::L
         None => Vec::new(),
     };
     let code_size = if exported.is_empty() { imported_end } else { exports_at + exported.len() };
-    let data_at = (PAGE + code_size).next_multiple_of(PAGE);
-    let zeros_at = data_at + sizes[1].next_multiple_of(16);
-    let data_size = if sizes[2] == 0 { sizes[1] } else { sizes[1].next_multiple_of(16) + sizes[2] };
-    let starts = [PAGE, data_at, zeros_at];
+    let after = |size: usize| if sizes[3] == 0 { size } else { size.next_multiple_of(16) + sizes[3] };
+    let takes = |code: usize, data: usize| (code.next_multiple_of(PIECE) + data.next_multiple_of(PIECE), code.div_ceil(PAGE) + data.div_ceil(PAGE));
+    let with_code = takes(after(code_size), sizes[1]) <= takes(code_size, after(sizes[1]));
+    let (code_all, data_all) = if with_code { (after(code_size), sizes[1]) } else { (code_size, after(sizes[1])) };
+    let data_at = (PAGE + code_all).next_multiple_of(PAGE);
+    let fixed_at = if with_code { PAGE + code_size.next_multiple_of(16) } else { data_at + sizes[1].next_multiple_of(16) };
+    let zeros_at = data_at + data_all.next_multiple_of(16);
+    let data_size = if sizes[2] == 0 { data_all } else { data_all.next_multiple_of(16) + sizes[2] };
+    let starts = [PAGE, data_at, zeros_at, fixed_at];
     let place = |(part, at): (Part, usize)| starts[part as usize] + at;
     let slot = |number: u32| PAGE + table_at + table.slots[number as usize];
 
@@ -313,7 +327,7 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::L
     whole.sort_unstable();
     let moved = moved(&whole);
     let moved_at = (data_at + data_size).next_multiple_of(PAGE);
-    let mut sections: Vec<(&[u8; 8], usize, usize, u32)> = vec![(b".text\0\0\0", PAGE, code_size, 0x6000_0020)];
+    let mut sections: Vec<(&[u8; 8], usize, usize, u32)> = vec![(b".text\0\0\0", PAGE, code_all, 0x6000_0020)];
     if data_size > 0 {
         sections.push((b".data\0\0\0", data_at, data_size, 0xC000_0040));
     }
@@ -321,8 +335,8 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::L
         sections.push((b".reloc\0\0", moved_at, moved.len(), 0x4200_0040));
     }
     let image = sections.last().map(|(_, at, size, _)| (at + size).next_multiple_of(PAGE)).expect("code at least");
-    let code_file = code_size.next_multiple_of(PIECE);
-    let data_file = sizes[1].next_multiple_of(PIECE);
+    let code_file = code_all.next_multiple_of(PIECE);
+    let data_file = data_all.next_multiple_of(PIECE);
     let mut out: Vec<u8> = Vec::with_capacity(PIECE + code_file + data_file + moved.len().next_multiple_of(PIECE));
     out.extend(DOS);
     out.extend(b"PE\0\0");
@@ -420,8 +434,14 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::L
         out.resize(PIECE + exports_at, 0);
         out.extend(&exported);
     }
+    if with_code {
+        fill(&mut out, Part::Fixed, PIECE + fixed_at - PAGE, 0);
+    }
     out.resize(PIECE + code_file, 0);
     fill(&mut out, Part::Data, PIECE + code_file, 0);
+    if !with_code {
+        fill(&mut out, Part::Fixed, PIECE + code_file + fixed_at - data_at, 0);
+    }
     out.resize(PIECE + code_file + data_file, 0);
     out.extend(&moved);
     out.resize(out.len().next_multiple_of(PIECE), 0);
@@ -574,6 +594,23 @@ mod tests {
         assert!(out.windows(12).any(|w| w == b"puts\0\0msvcrt"), "its name and its DLL's");
         let whole = (BASE + PAGE as u64).to_le_bytes();
         assert!(out.windows(8).any(|w| w == whole), "the address of `main`");
+    }
+
+    /// What's only read is in one section with the code, 16 bytes aligned: a program with no other data has no other.
+    #[test]
+    fn fixed_data_is_with_the_code() {
+        let one = object("extrn there:byte\n.const\nalign 16\nwide db 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7\n.code\npublic main\nmain proc\n    lea rcx, [wide]\n    lea rdx, [there]\n    ret\nmain endp\nend\n");
+        let other = object(".const\npublic there\nthere db \"a text\",0\nend\n");
+        let out = link(&[one.clone(), other.clone()], None, &|_| String::new(), None, None).unwrap();
+        let header = u32_at(&out, 60).unwrap() as usize;
+        assert_eq!((out[header + 6], out.len()), (1, 2 * PIECE), "one section, one piece of the file");
+        let to = |at: usize| PIECE + at + 7 + u32_at(&out, PIECE + at + 3).unwrap() as usize;
+        assert_eq!((&out[to(0)..to(0) + 16], to(0) % 16), (&[7u8; 16][..], 0));
+        assert_eq!(&out[to(7)..to(7) + 7], b"a text\0");
+        // (and with data that's written to: there or here, where the file is the shorter)
+        let written = object(".data\npublic counted\ncounted dd 1\nend\n");
+        let out = link(&[one, other, written], None, &|_| String::new(), None, None).unwrap();
+        assert!(out.windows(7).any(|w| w == b"a text\0") && out.len() <= 3 * PIECE);
     }
 
     /// What it doesn't know is an error, for another linker to do, never a wrong program.

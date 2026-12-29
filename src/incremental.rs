@@ -334,6 +334,35 @@ pub fn is_stub(name: &str) -> bool {
     matches!(&*MODE.read().unwrap(), Mode::Given(given, _) if given.stubs.contains(name))
 }
 
+/// Whether what's made of a function of program `nodes` may hang on all of its callers: nothing is built again from a
+/// record of it. (There's none of a small one, see `main::build`: that's settled here.)
+pub fn is_alone(nodes: &[crate::frontend::IRNode]) -> bool {
+    fn count(nodes: &[crate::frontend::IRNode]) -> usize {
+        use crate::frontend::IRNode;
+        nodes.iter().map(|n| 1 + match n {
+            IRNode::Function { body, .. } => count(body),
+            IRNode::If { then_branch, else_branch, .. } => count(then_branch) + else_branch.as_ref().map_or(0, |b| count(b)),
+            IRNode::Loop { body, step, .. } => count(body) + count(step),
+            _ => 0,
+        }).sum()
+    }
+    let mut mode = MODE.write().unwrap();
+    if matches!(&*mode, Mode::Kept(..)) && std::env::var_os("SURF_RECORD").is_none() && count(nodes) < 6000 {
+        *mode = Mode::Off;
+    }
+    matches!(&*mode, Mode::Off)
+}
+
+/// Whether a program with the assembly `asm` is kept to be built again from, each function in it as it was made; None
+/// for a small program with those made again.
+pub fn is_kept_whole(asm: &str) -> Option<bool> {
+    match &*MODE.read().unwrap() {
+        Mode::Off => Some(false),
+        Mode::Kept(..) => Some(crate::toolchain::is_big(crate::toolchain::split_runtime(asm).0) || std::env::var_os("SURF_RECORD").is_some()),
+        Mode::Given(..) => None,
+    }
+}
+
 /// What the record says, as `what`, of function `name`, which has no body here.
 pub fn of_stub(what: &str, name: &str) -> Option<String> {
     match &*MODE.read().unwrap() {
@@ -1485,7 +1514,7 @@ impl<'t> Taken<'t> {
             } else if line.starts_with("align ") {
                 align = line;
                 last = None;
-            } else if line.starts_with(".data") {
+            } else if line.starts_with(".data") || line == ".const" {
                 (align, last) = ("", None);
             } else if let Some((name, rest)) = line.split_once(' ').filter(|(name, rest)| !name.is_empty() && matches!(rest.get(..3), Some("db " | "dw " | "dd " | "dq "))) {
                 out.data.insert(name, format!("{align}\n{name} {rest}\n"));

@@ -414,6 +414,7 @@ impl Parser {
             let inner = self.tokens_type(after, raw, visiting)?;
             let pointer = |t: Type| if matches!(t, Type::Trait(_)) { t } else { Type::Pointer(Box::new(t)) };
             let once = pointer(inner);
+            self.pointed(&once);
             return Some(if *first == Token::AndAnd { pointer(once) } else { once });
         }
         let mut stars = 0;
@@ -447,7 +448,9 @@ impl Parser {
         } else {
             return None;
         };
-        Some((0..stars).fold(ty, |t, _| Type::Pointer(Box::new(t))))
+        let ty = (0..stars).fold(ty, |t, _| Type::Pointer(Box::new(t)));
+        self.pointed(&ty);
+        Some(ty)
     }
 
     /// The current token's text, if it's a name (keywords included).
@@ -999,6 +1002,7 @@ impl Parser {
                     ty = Type::Pointer(Box::new(ty));
                     self.advance();
                 }
+                self.pointed(&ty);
                 let ty_span = if ty == base { base_span } else { Span::new(start, self.prev_end) };
                 let (name, span) = self.identifier("a field name")?;
                 // C++'s `Complex operator+(const Complex& o) const`: the method `__add__`

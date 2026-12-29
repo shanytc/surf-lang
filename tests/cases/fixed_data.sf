@@ -1,0 +1,38 @@
+// What a program never writes to is in its fixed part (`lower::written_globals`): arrays only read, texts, short
+// ones. And what it does write to isn't, however it does: an element, the whole, through a pointer, in a function
+// given the array, in a loop over it.
+let primes = [2, 3, 5, 7, 11, 13];
+const MOVES = [1, 0, -1, 0, 0, 1, 0, -1];
+let halves = [0.5, 0.25, 0.125];
+let counts = [1, 2, 3, 4];
+let given = [10, 20, 30];
+let pointed = [7, 8, 9];
+let words = ["one", "a text longer than seven", "three"];
+let named = ["x", "y"];
+let start = 41;
+let fixed = 17;
+let big = 5000000000i64;
+fn add_to(all: *int, n: int) { for i in 0..n { all[i] += 1; } }
+fn sum(all: *int, n: int) -> int { let t = 0; for i in 0..n { t += all[i]; } return t; }
+
+fn main() {
+    let t = 0;
+    for p in primes { t += p; }
+    for i in 0..4 { t += MOVES[i * 2] * 10 + MOVES[i * 2 + 1]; }
+    print(t, " ", len(primes), " ", halves[0] + halves[1] + halves[2]);
+    counts[2] = 30;
+    for i in 0..4 { counts[i] += i; }
+    print(counts[0], " ", counts[1], " ", counts[2], " ", counts[3]);
+    add_to(given, 3);
+    add_to(given, 2);
+    print(sum(given, 3), " ", given[0]);
+    let p = &pointed[1];
+    *p = 80;
+    p[1] = 90;
+    print(pointed[0], " ", pointed[1], " ", pointed[2]);
+    named[1] = "changed to a long text";
+    print(words[0], ",", words[1], ",", words[2], " ", named[0], ",", named[1]);
+    start += fixed;
+    big += fixed as i64;
+    print(start, " ", fixed, " ", big);
+}

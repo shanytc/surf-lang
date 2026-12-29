@@ -437,6 +437,8 @@ enum Section {
     Data,
     /// data that starts as zeros
     Zeros,
+    /// data nothing writes to
+    Fixed,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -448,6 +450,7 @@ enum Where {
     Point(u32),
     Data(u32),
     Zeros(u32),
+    Fixed(u32),
 }
 
 struct Symbol<'t> {
@@ -497,6 +500,7 @@ struct Assembler<'t> {
     data: Vec<u8>,
     data_fixups: Vec<Fixup>,
     zeros: u32,
+    fixed: Vec<u8>,
     /// whether the code's section is aligned by 64, not by 16
     lines: bool,
     /// whether it isn't at all
@@ -572,6 +576,7 @@ impl<'t> Assembler<'t> {
             ("surf_text", "ends") => self.section = None,
             (".data", "") => self.section = Some(Section::Data),
             (".data?", "") => self.section = Some(Section::Zeros),
+            (".const", "") => self.section = Some(Section::Fixed),
             ("extrn", _) => {
                 let Some((name, "proc" | "byte" | "qword" | "dword")) = rest.split_once(':') else { return unknown() };
                 self.define(name, Where::Outside)?;
@@ -584,11 +589,13 @@ impl<'t> Assembler<'t> {
             ("db" | "dw" | "dd" | "dq", values) => return self.values(word, values),
             _ if self.section == Some(Section::Code) => {
                 return match rest {
-                    "proc" => {
+                    "proc" | "label near" => {
                         let point = self.point(What::Label);
                         let id = self.define(word, Where::Point(point))?;
                         let symbol = &mut self.symbols[id as usize];
-                        (symbol.public, symbol.function) = (true, true);
+                        // (a function's other name isn't seen elsewhere unless that's said)
+                        symbol.public |= rest == "proc";
+                        symbol.function |= rest == "proc";
                         Ok(())
                     }
                     "endp" => Ok(()),
@@ -599,6 +606,7 @@ impl<'t> Assembler<'t> {
                 let at = match self.section {
                     Some(Section::Data) => Where::Data(self.data.len() as u32),
                     Some(Section::Zeros) => Where::Zeros(self.zeros),
+                    Some(Section::Fixed) => Where::Fixed(self.fixed.len() as u32),
                     _ => return unknown(),
                 };
                 self.define(word, at)?;
@@ -617,9 +625,19 @@ impl<'t> Assembler<'t> {
             }
             Some(Section::Data) => self.data.resize(self.data.len().next_multiple_of(n as usize), 0),
             Some(Section::Zeros) => self.zeros = self.zeros.next_multiple_of(n),
+            Some(Section::Fixed) => self.fixed.resize(self.fixed.len().next_multiple_of(n as usize), 0),
             None => return unknown(),
         }
         Ok(())
+    }
+
+    /// The bytes of section `to`.
+    fn bytes(&mut self, to: Section) -> &mut Vec<u8> {
+        match to {
+            Section::Code => &mut self.code,
+            Section::Fixed => &mut self.fixed,
+            Section::Data | Section::Zeros => &mut self.data,
+        }
     }
 
     /// Data: `db "text",10,0`, `dq lit0+4, 5`, `db 8 dup(?)`.
@@ -641,11 +659,7 @@ impl<'t> Assembler<'t> {
             }
             return Ok(());
         }
-        let in_code = match self.section {
-            Some(Section::Code) => true,
-            Some(Section::Data) => false,
-            _ => return unknown(),
-        };
+        let section = self.section.filter(|to| *to != Section::Zeros).ok_or(UNKNOWN)?;
         let mut rest = values;
         loop {
             rest = rest.trim_ascii_start();
@@ -657,7 +671,7 @@ impl<'t> Assembler<'t> {
                 let mut from = 1;
                 loop {
                     let to = from + rest[from..].find(quote).ok_or(UNKNOWN)?;
-                    let out = if in_code { &mut self.code } else { &mut self.data };
+                    let out = self.bytes(section);
                     out.extend(&rest.as_bytes()[from..to]);
                     if !rest[to + 1..].starts_with(quote) {
                         rest = rest[to + 1..].trim_ascii_start();
@@ -672,7 +686,7 @@ impl<'t> Assembler<'t> {
                 rest = &rest[end..];
                 let n = match number(value) {
                     Some(n) => n,
-                    None if size == 8 && !in_code => {
+                    None if size == 8 && section == Section::Data => {
                         let (name, plus) = value.split_once('+').map_or((value, Some(0)), |(name, n)| (name, number(n)));
                         if !is_name(name) {
                             return unknown();
@@ -687,7 +701,7 @@ impl<'t> Assembler<'t> {
                 if n >= 1 << bits || n < -(1 << (bits - 1)) {
                     return unknown();
                 }
-                let out = if in_code { &mut self.code } else { &mut self.data };
+                let out = self.bytes(section);
                 out.extend(&n.to_le_bytes()[..size]);
             }
             match rest.strip_prefix(',') {
@@ -1308,6 +1322,7 @@ impl<'t> Assembler<'t> {
                 Where::Point(p) => (places[p as usize], 1),
                 Where::Data(at) => (at, 2),
                 Where::Zeros(at) => (at, 3),
+                Where::Fixed(at) => (at, 4),
                 Where::Nowhere => return Err(format!("{} isn't defined", symbol.name)),
             };
             if !(symbol.public || section == 0 || used[i]) {
@@ -1318,11 +1333,13 @@ impl<'t> Assembler<'t> {
             count += 1;
         }
 
-        let sections: [(&[u8; 8], &[u8], u32, &[(u32, u32, u16)], u32); 3] = [
+        let sections: [(&[u8; 8], &[u8], u32, &[(u32, u32, u16)], u32); 4] = [
             (b".text$mn", &code, code.len() as u32, &relocations, if self.lines { 0x6070_0020 } else if self.close { 0x6010_0020 } else { 0x6050_0020 }),
             (b".data\0\0\0", &self.data, self.data.len() as u32, &addresses, 0xC050_0040),
             (b".bss\0\0\0\0", &[], self.zeros, &[], 0xC050_0080),
+            (b".rdata\0\0", &self.fixed, self.fixed.len() as u32, &[], 0x4050_0040),
         ];
+        let sections = &sections[..if self.fixed.is_empty() { 3 } else { 4 }];
         let headers = 20 + 40 * sections.len();
         let size: usize = sections.iter().map(|(_, bytes, _, places, _)| bytes.len() + 10 * places.len()).sum();
         let mut out: Vec<u8> = Vec::with_capacity(headers + size + table.len() + names.len() + 4);
@@ -1333,7 +1350,7 @@ impl<'t> Assembler<'t> {
         out.extend(count.to_le_bytes());
         out.extend([0; 4]);
         let mut at = headers;
-        for (name, bytes, length, places, flags) in &sections {
+        for (name, bytes, length, places, flags) in sections {
             out.extend(*name);
             let start = if bytes.is_empty() { 0 } else { at };
             let list = if places.is_empty() { 0 } else { at + bytes.len() };
@@ -1342,7 +1359,7 @@ impl<'t> Assembler<'t> {
             }
             at += bytes.len() + 10 * places.len();
         }
-        for (_, bytes, _, places, _) in &sections {
+        for (_, bytes, _, places, _) in sections {
             out.extend(*bytes);
             for (at, symbol, kind) in *places {
                 out.extend(at.to_le_bytes());

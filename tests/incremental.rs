@@ -173,6 +173,35 @@ fn types_that_are_not_written() {
     assert!(whole.is_empty(), "built from the start: {whole:?}");
 }
 
+/// A program's arrays and texts that nothing writes to are in its fixed part: a change that writes to one, or that lets a
+/// text be written to through a pointer to bytes, moves them.
+#[test]
+fn what_was_only_read_is_written_to() {
+    const PROGRAM: &str = "let sizes = [3, 1, 4, 1, 5];\nlet shades = [9, 8, 7];\nfn sum() -> int {\n    let t = 0;\n    for i in 0..5 { t += sizes[i] * shades[i % 3]; }\n    return t;\n}\n\
+        fn change(k: int) -> int {\n    return k + 1;\n}\nfn name(k: int) -> string {\n    return k > 3 ? \"a text longer than seven\" : \"few\";\n}\n\
+        fn main() {\n    print(sum(), \" \", change(2), \" \", name(4), \" \", name(1));\n    print(sum());\n}\n";
+    const CHANGES: [&[(&str, &str)]; 3] = [
+        &[("return k + 1;", "sizes[k] = 50; return k + 1;"), ("sizes[k] = 50;", "sizes[k] += 5;"), ("sizes[k] += 5;", "shades[1] = k;"), ("shades[1] = k;", "")],
+        &[("return k + 1;", "let p = &shades[0]; p[k] = 60; return k + 1;"), ("p[k] = 60;", "p[0] = 6;"), ("p[0] = 6;", "")],
+        &[("return k + 1;", "let p: *u8 = \"some letters here\" as *u8; p[k] = 74u8; printf(\"%s\\n\", p); return k + 1;"), ("p[k]", "p[k - 1]"), ("p[k - 1] = 74u8;", "")],
+    ];
+    let jobs: Vec<(&str, usize)> = LEVELS.iter().flat_map(|level| (0..CHANGES.len()).map(move |n| (*level, n))).collect();
+    common::parallel_map(&jobs, |(level, n)| {
+        let dir = folder(&format!("fixed{level}-{n}"));
+        let mut text = PROGRAM.to_string();
+        std::fs::write(dir.join("p.sf"), &text).unwrap();
+        let (good, said) = build(&dir.join("p.sf"), &dir.join("again.exe"), level, true);
+        assert!(good, "{said}");
+        for (from, to) in CHANGES[*n] {
+            assert!(text.contains(from), "{from}");
+            text = text.replacen(from, to, 1);
+            if let Err(why) = changed(&dir, "p.sf", &text, level).map(|made| made.expect("a program")) {
+                panic!("{level}: `{from}` to `{to}`: {why}");
+            }
+        }
+    });
+}
+
 /// Numbers that look random, the same each time.
 struct Random(u64);
 

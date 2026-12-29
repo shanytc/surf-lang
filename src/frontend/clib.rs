@@ -67,6 +67,18 @@ pub fn gives_text(name: &str) -> bool {
     )
 }
 
+/// Whether C's function `name` writes where a pointer it's given points, or gives one to somewhere in there.
+pub fn may_change(name: &str) -> bool {
+    match name.as_bytes() {
+        [b's', b't', b'r', ..] | [b'm', b'e', b'm', ..] | [b'w', b'c' | b'm', ..] => !matches!(name, "strlen" | "strcmp" | "strncmp" | "strcoll" | "strspn" | "strcspn" | "strerror" | "strtol" | "strtoll" | "strtoul" | "strtoull" | "strtod" | "strtof" | "memcmp"),
+        [b'_', ..] => name.starts_with("_str") || name.starts_with("_mbs") || name.starts_with("_swab") || name.ends_with("toa") || name.starts_with("_sn") || name.starts_with("_vsn"),
+        _ => matches!(
+            name,
+            "sprintf" | "snprintf" | "vsprintf" | "vsnprintf" | "swprintf" | "scanf" | "fscanf" | "sscanf" | "vscanf" | "vfscanf" | "vsscanf" | "fread" | "fgets" | "gets" | "setbuf" | "setvbuf" | "tmpnam" | "mbtowc" | "wctomb" | "mbstowcs" | "mbsrtowcs" | "mbrtowc" | "qsort" | "bsearch" | "read" | "itoa" | "ltoa" | "ultoa" | "swab"
+        ),
+    }
+}
+
 /// POSIX's and Windows' functions that Surf's programs (keys read without Enter, the time, threads)
 /// and its runtime call.
 const SYSTEM: &[&str] = &[

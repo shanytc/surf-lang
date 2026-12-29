@@ -331,6 +331,11 @@ pub fn float_method(receiver: Expr, method: &str, mut args: Vec<Expr>) -> Expr {
     }
 }
 
+/// Whether function `name` is one of those of `runtime.facts`.
+pub fn is_known(name: &str) -> bool {
+    fact(name).is_some()
+}
+
 /// Whether `name` belongs to the runtime.
 pub fn is_runtime(name: &str) -> bool {
     name.starts_with(PREFIX)

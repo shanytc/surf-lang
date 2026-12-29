@@ -286,6 +286,13 @@ impl IRTranslator {
         crate::frontend::optimize::speed(&mut chosen, opt != Opt::Os, target.is_64_bit() && cpu >= Cpu::Avx2, shared.is_some(), if target.is_64_bit() { 8 } else { 4 });
         // (its loops through lists made quick: see `list_loops`)
         let mut chosen = if opt >= Opt::O1 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
+        // (what every caller of a function tells it the same built into it: see `told`)
+        let told = if opt == Opt::Os && target.is_64_bit() && functions.contains_key("main") && crate::incremental::is_alone(&chosen) {
+            crate::frontend::told::build_in(&mut chosen, functions)
+        } else {
+            None
+        };
+        let functions = told.as_ref().unwrap_or(functions);
         // the types of the program as written: the optimizer and the code generators use the same
         crate::fast::done("chosen by processor and speed");
         crate::incremental::functions(&chosen);
@@ -355,7 +362,11 @@ impl IRTranslator {
             ways = vec![way];
         }
         let made: Vec<(usize, (usize, usize), String, Vec<String>)> = x64::generate(nodes, functions, &others, dialect, opt, cpu, &types, &ways, &|way, asm, libs| {
-            let asm = peephole(asm);
+            let mut asm = peephole(asm);
+            // (one kept to be built again from is whole)
+            if opt == Opt::Os && backend != Backend::FASM && crate::incremental::is_kept_whole(&asm) == Some(false) {
+                asm = crate::backend::fold::fold(asm, dialect.syntax == Syntax::Masm);
+            }
             (if ways.len() > 1 { code_bytes(&asm) } else { 0 }, way, asm, libs)
         });
         let (_, way, asm, libs) = made.into_iter().min_by_key(|(bytes, ..)| *bytes).expect("a weight to try");

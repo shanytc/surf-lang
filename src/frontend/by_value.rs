@@ -40,12 +40,12 @@ pub fn written(name: &str) -> String {
     format!("{name}.written")
 }
 
-fn is_wide(ty: &Type) -> bool {
+pub fn is_wide(ty: &Type) -> bool {
     matches!(ty, Type::I64 | Type::U64)
 }
 
 /// Whether `ty` is what `lower` makes of a 64-bit number handed over: the address of its 8 bytes.
-fn is_place(ty: &Type) -> bool {
+pub fn is_place(ty: &Type) -> bool {
     matches!(ty, Type::Pointer(to) if matches!(&**to, Type::Array(of, 8) if **of == Type::U8))
 }
 

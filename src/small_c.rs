@@ -149,9 +149,16 @@ fn text(functions: &[&str], forms: Forms, threads: bool) -> Option<String> {
     }
     let mut s = String::new();
     for (name, _, text) in all.iter().filter(|(name, ..)| wanted.contains(name)) {
-        s.push_str(text);
+        for line in text.lines() {
+            // (Windows' functions by their addresses: no jump to each from the program's own code)
+            match line.trim_start().split_once(' ') {
+                Some((how @ ("call" | "jmp"), f)) if CALLED.contains(&f) => s.push_str(&format!("    {how} qword ptr [__imp_{f}]")),
+                _ => s.push_str(line),
+            }
+            s.push('\n');
+        }
         if *name == "start" {
-            s.extend(CALLED.iter().map(|f| format!("extrn {f}:proc\n")));
+            s.extend(CALLED.iter().map(|f| format!("extrn __imp_{f}:qword\n")));
         }
     }
     Some(s)

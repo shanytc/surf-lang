@@ -1,0 +1,11 @@
+// A text written to through a `*u8`: where a program has such pointers, its texts are where it may write.
+fn change(p: *u8, c: u8) { p[0] = c; }
+fn main() {
+    let s: *u8 = "hello there, world" as *u8;
+    change(s, 74u8);
+    printf("%s\n", s);
+    let t: *u8 = "another one, longer than seven" as *u8;
+    t[8] = 'O';
+    strcpy(t + 12, " short");
+    printf("%s\n", t);
+}

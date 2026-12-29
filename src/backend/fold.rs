@@ -1,0 +1,326 @@
+//! Programs made small: functions whose code is the same are kept once (a list of ints and one of characters are freed the
+//! same way, say), one that does nothing but go on in another is another name of that, and one that ends going on in
+//! another has that right after it, with no jump; and a function or a text nothing names any more isn't kept (what was
+//! put in place of its calls may have needed none of it). The code is assembly, MASM's or NASM's, each function's between empty
+//! lines, in which every label's name is its own; the program's functions and the runtime's are two objects.
+
+use crate::fast::{HashMap, HashSet};
+
+/// A function's code in the assembly.
+struct Function<'a> {
+    name: &'a str,
+    /// its lines after the one with its name (without MASM's last, its end)
+    lines: Vec<&'a str>,
+    /// all of it, and where that starts
+    whole: &'a str,
+    at: usize,
+    /// whether it's in the runtime's object
+    runtime: bool,
+}
+
+/// What a line that starts a function says it's called.
+fn started(line: &str, masm: bool) -> Option<&str> {
+    let name = if masm { line.strip_suffix(" proc") } else { line.strip_suffix(':') }?;
+    (!name.is_empty() && !name.contains([' ', '"']) && !name.starts_with("label_")).then_some(name)
+}
+
+fn is_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The assembly `asm`, of a program made small, with one of each function and only what's named.
+pub fn fold(mut asm: String, masm: bool) -> String {
+    // (first, as one gone on into with no jump isn't named; and what only one not kept named goes the next time)
+    while let Some(less) = without_unnamed(&asm, masm) {
+        asm = less;
+    }
+    one_of_each(asm, masm)
+}
+
+/// `asm` without its functions and texts that nothing else in it names, if there are any.
+fn without_unnamed(asm: &str, masm: bool) -> Option<String> {
+    let text = |line: &str| line.split_once(" db ").map(|(name, _)| name).filter(|n| n.strip_prefix("lit").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))).map(str::to_string);
+    // (a line that says a name is in the other object, or may be used there)
+    let said = |line: &str| ["public ", "extrn ", "global ", "extern "].iter().find_map(|word| line.strip_prefix(word)).map(|rest| rest.split(|c| !is_name(c)).next().unwrap_or(rest).to_string());
+    let mut named: HashMap<&str, usize> = HashMap::default();
+    let mut all: Vec<(&str, usize, usize)> = Vec::new();
+    for block in asm.split("\n\n") {
+        let at = block.as_ptr() as usize - asm.as_ptr() as usize;
+        let skipped = block.split_once('\n').filter(|(first, _)| first.starts_with("section") || first.contains(" segment ")).map_or(0, |(first, _)| first.len() + 1);
+        let code = &block[skipped..];
+        let mut inside = None;
+        if let Some((first, _)) = code.split_once('\n')
+            && let Some(name) = started(first, masm)
+            && name.starts_with("sf_")
+            && let Some(last) = code.trim_end().lines().last()
+            && (if masm { last.strip_suffix(" endp") == Some(name) } else { last == "    ret" || last.starts_with("    jmp ") })
+        {
+            inside = Some((name, at + skipped, (at + block.len() + 2).min(asm.len())));
+            all.extend(inside);
+        }
+        let mut in_text = None;
+        for line in block.lines() {
+            let start = line.as_ptr() as usize - asm.as_ptr() as usize;
+            if let Some(name) = text(line) {
+                let name = &line[..name.len()];
+                in_text = Some(name);
+                all.push((name, start, start + line.len() + 1));
+            } else if in_text.is_some() && line.starts_with("    db ") {
+                all.last_mut().expect("the text's").2 = start + line.len() + 1;
+            } else {
+                in_text = None;
+            }
+            if said(line).is_some() {
+                continue;
+            }
+            for (_, word) in words(line) {
+                if inside.is_none_or(|(name, ..)| name != word) && in_text != Some(word) {
+                    *named.entry(word).or_default() += 1;
+                }
+            }
+        }
+    }
+    all.retain(|(name, ..)| !named.contains_key(name));
+    if all.is_empty() {
+        return None;
+    }
+    let gone: HashSet<&str> = all.iter().map(|(name, ..)| *name).collect();
+    for line in asm.lines() {
+        if let Some(name) = said(line).filter(|n| gone.contains(n.as_str())) {
+            let start = line.as_ptr() as usize - asm.as_ptr() as usize;
+            all.push((gone.get(name.as_str()).expect("just asked"), start, start + line.len() + 1));
+        }
+    }
+    all.sort_unstable_by_key(|(_, start, _)| *start);
+    let mut out = String::with_capacity(asm.len());
+    let mut from = 0;
+    for (_, start, end) in all {
+        out.push_str(&asm[from..start]);
+        from = end.min(asm.len());
+    }
+    out.push_str(&asm[from..]);
+    Some(out)
+}
+
+/// `asm` with functions of the same code kept once, and those that end in another put before it.
+fn one_of_each(asm: String, masm: bool) -> String {
+    let runtime_at = asm.find(crate::toolchain::RUNTIME_PART).unwrap_or(asm.len());
+    let functions: Vec<Function> = asm
+        .split("\n\n")
+        .filter_map(|block| {
+            // (the first after a section's line)
+            let block = block.split_once('\n').filter(|(first, _)| first.starts_with("section") || first.contains(" segment ")).map_or(block, |(_, rest)| rest);
+            let (first, body) = block.split_once('\n')?;
+            let name = started(first, masm)?;
+            let mut lines: Vec<&str> = body.lines().collect();
+            if masm && lines.pop()?.strip_suffix(" endp") != Some(name) {
+                return None;
+            }
+            // (what comes after it isn't gone on into)
+            lines.last().is_some_and(|l| *l == "    ret" || l.starts_with("    jmp ")).then(|| Function { name, lines, whole: block, at: block.as_ptr() as usize - asm.as_ptr() as usize, runtime: block.as_ptr() as usize - asm.as_ptr() as usize > runtime_at })
+        })
+        .collect();
+    let known: HashMap<&str, usize> = functions.iter().enumerate().map(|(i, f)| (f.name, i)).collect();
+    if known.len() != functions.len() {
+        return asm;
+    }
+    // (each function's labels, by their place; one named elsewhere too, by a table say, keeps its function)
+    let labels: Vec<HashMap<&str, usize>> = functions.iter().map(|f| f.lines.iter().filter_map(|l| l.strip_suffix(':')).enumerate().map(|(i, l)| (l, i)).collect()).collect();
+    let mut inside = 0;
+    let mut own: HashMap<&str, usize> = HashMap::default();
+    for (f, labels) in functions.iter().zip(&labels) {
+        inside += labels.len();
+        own.extend(labels.keys().map(|l| (*l, 0)));
+        for word in f.whole.split(|c| !is_name(c)).filter(|w| labels.contains_key(w)) {
+            *own.get_mut(word).expect("just put in") += 1;
+        }
+    }
+    if own.len() != inside {
+        return asm;
+    }
+    let mut taken: HashSet<&str> = HashSet::default();
+    for line in asm.lines() {
+        for word in line.split(|c| !is_name(c)).filter(|w| !w.is_empty()) {
+            if let Some(n) = own.get_mut(word) {
+                *n = n.wrapping_sub(1);
+            }
+            // (a function of the program's own whose address is kept is told from the others by it)
+            if let Some(i) = known.get(word)
+                && line.starts_with("    ")
+                && !line.starts_with("    call ")
+                && !line.starts_with("    j")
+                && !word.starts_with("sf___sf_")
+            {
+                taken.insert(functions[*i].name);
+            }
+        }
+    }
+    let alone: Vec<bool> = functions.iter().zip(&labels).map(|(f, labels)| taken.contains(f.name) || f.name == "main" || labels.keys().any(|l| own[l] != 0)).collect();
+
+    // the function each is another name of: itself at first
+    let mut same: Vec<usize> = (0..functions.len()).collect();
+    loop {
+        let mut changed = false;
+        let mut seen: HashMap<String, usize> = HashMap::default();
+        for (i, f) in functions.iter().enumerate() {
+            if same[i] != i {
+                continue;
+            }
+            let to = |name: &str| known.get(name).map(|n| same[*n]);
+            // (nothing but a jump to another)
+            let on = match &f.lines[..] {
+                [only] if !alone[i] => only.strip_prefix("    jmp ").and_then(to).filter(|n| *n != i && functions[*n].runtime == f.runtime),
+                _ => None,
+            };
+            let first = on.or_else(|| {
+                let mut code = String::with_capacity(f.whole.len() + 1);
+                code.push(if f.runtime { '1' } else { '0' });
+                for line in &f.lines {
+                    let mut from = 0;
+                    for (at, word) in words(line) {
+                        let place = match labels[i].get(word) {
+                            _ if alone[i] => None,
+                            Some(n) => Some(format!("@{n}")),
+                            None => to(word).map(|n| if n == i { "@@".to_string() } else { format!("@@{n}") }),
+                        };
+                        if let Some(place) = place {
+                            code.push_str(&line[from..at]);
+                            code.push_str(&place);
+                            from = at + word.len();
+                        }
+                    }
+                    code.push_str(&line[from..]);
+                    code.push('\n');
+                }
+                Some(*seen.entry(code).or_insert(i)).filter(|n| *n != i && !alone[i])
+            });
+            if let Some(first) = first {
+                same[i] = first;
+                // (those that were another name of this one)
+                same.iter_mut().filter(|s| **s == i).for_each(|s| *s = first);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    // what goes right after each: the function it ends going on in, if that's after no other
+    let mut after: Vec<Option<usize>> = vec![None; functions.len()];
+    let mut first: Vec<usize> = (0..functions.len()).collect();
+    let mut placed = vec![false; functions.len()];
+    for (i, f) in functions.iter().enumerate().filter(|(i, _)| same[*i] == *i) {
+        let next = f.lines.last().and_then(|l| l.strip_prefix("    jmp ")).and_then(|name| known.get(name)).map(|n| same[*n]);
+        if let Some(next) = next.filter(|n| !placed[*n] && functions[*n].runtime == f.runtime && first[i] != *n) {
+            after[i] = Some(next);
+            placed[next] = true;
+            // (all that follow it are behind the same one)
+            let (mut one, start) = (Some(next), first[i]);
+            while let Some(k) = one {
+                first[k] = start;
+                one = after[k];
+            }
+        }
+    }
+
+    // written again: each one's other names before its own
+    let mut names: Vec<Vec<&str>> = vec![Vec::new(); functions.len()];
+    for (i, s) in same.iter().enumerate().filter(|(i, s)| i != *s) {
+        names[*s].push(functions[i].name);
+    }
+    let mut out = String::with_capacity(asm.len());
+    let mut from = 0;
+    for (i, f) in functions.iter().enumerate() {
+        out.push_str(&asm[from..f.at]);
+        from = (f.at + f.whole.len() + 2).min(asm.len());
+        let mut one = Some(i).filter(|i| same[*i] == *i && !placed[*i]);
+        while let Some(k) = one {
+            for other in &names[k] {
+                out.push_str(&if masm { format!("{other} label near\n") } else { format!("{other}:\n") });
+            }
+            let whole = functions[k].whole.trim_end_matches('\n');
+            let end = if masm { whole.rfind('\n').expect("its end's line") } else { whole.len() };
+            // (a jump to what comes right after it)
+            let code = if after[k].is_some() { &whole[..whole[..end].rfind('\n').expect("its name's line")] } else { &whole[..end] };
+            out.push_str(code);
+            out.push_str(&whole[end..]);
+            out.push_str("\n\n");
+            one = after[k];
+        }
+    }
+    out.push_str(&asm[from..]);
+    out
+}
+
+/// The words of `line` that may be names, and where they are.
+fn words(line: &str) -> impl Iterator<Item = (usize, &str)> {
+    let start = line.as_ptr() as usize;
+    line.split(|c| !is_name(c)).filter(|w| w.len() > 1 && !w.as_bytes()[0].is_ascii_digit()).map(move |w| (w.as_ptr() as usize - start, w))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The functions `code` made one program of, as each assembler writes them.
+    fn folded(functions: &[(&str, &str)], masm: bool) -> String {
+        let mut asm = String::new();
+        for (name, code) in functions {
+            let code: String = code.split(';').map(|l| if l.ends_with(':') { format!("{l}\n") } else { format!("    {}\n", l.trim()) }).collect();
+            asm.push_str(&if masm { format!("{name} proc\n{code}{name} endp\n\n") } else { format!("{name}:\n{code}\n") });
+        }
+        fold(asm, masm)
+    }
+
+    /// Each function's place in `asm`, by its name; none if it isn't there.
+    fn at(asm: &str, name: &str) -> Option<usize> {
+        [" proc\n", ":\n", " label near\n"].iter().find_map(|end| asm.match_indices(&format!("{name}{end}")).map(|(at, _)| at).find(|at| *at == 0 || asm.as_bytes()[at - 1] == b'\n'))
+    }
+
+    #[test]
+    fn one_of_those_that_are_the_same() {
+        for masm in [true, false] {
+            let asm = folded(
+                &[
+                    ("main", "call sf_a;call sf_b;call sf_on;call sf_c;ret"),
+                    ("sf_a", "label_1:;dec ecx;jne label_1;ret"),
+                    ("sf_b", "label_2:;dec ecx;jne label_2;ret"),
+                    ("sf_c", "label_3:;dec edx;jne label_3;ret"),
+                    ("sf_on", "jmp sf_b"),
+                ],
+                masm,
+            );
+            assert_eq!((asm.matches("dec ecx").count(), asm.matches("dec edx").count(), asm.matches("jmp sf_").count()), (1, 1, 0), "{asm}");
+            assert!(["sf_a", "sf_b", "sf_c", "sf_on"].iter().all(|name| at(&asm, name).is_some()), "{asm}");
+        }
+    }
+
+    /// What's gone on into comes right after, and is kept though nothing names it then.
+    #[test]
+    fn one_after_the_other() {
+        for masm in [true, false] {
+            let asm = folded(&[("main", "call sf_a;ret"), ("sf_a", "inc ecx;jmp sf_c"), ("sf_b", "ret"), ("sf_c", "mov eax, ecx;ret")], masm);
+            assert!(!asm.contains("jmp"), "{asm}");
+            assert!(at(&asm, "sf_a").unwrap() < at(&asm, "sf_c").unwrap() && at(&asm, "sf_b").is_none(), "{asm}");
+        }
+        // (two that end in each other: one jump stays)
+        let asm = folded(&[("main", "call sf_a;ret"), ("sf_a", "dec ecx;jmp sf_b"), ("sf_b", "inc edx;jmp sf_a")], true);
+        assert_eq!(asm.matches("jmp sf_").count(), 1, "{asm}");
+    }
+
+    /// Functions and texts that nothing names go, with what only they named and the lines that say they're shared.
+    #[test]
+    fn what_nothing_names() {
+        let asm = "public sf_a\npublic lit0\npublic lit1\n.const\nlit0 db \"one\"\n    db \"more\",0\nlit1 db \"two\",0\nlit2 db \"lit1\",0\n\nmain proc\n    lea rcx, [lit1]\n    call puts\n    ret\nmain endp\n\nsf_a proc\n    lea rcx, [lit2]\n    jmp sf_b\nsf_a endp\n\nsf_b proc\n    lea rcx, [lit0]\n    call sf_a\n    ret\nsf_b endp\n\n";
+        let kept = fold(asm.replace("jmp sf_b", "jmp sf_a"), true);
+        assert!(at(&kept, "sf_b").is_none() && at(&kept, "sf_a").is_none() && !kept.contains("lit0") && !kept.contains("more") && !kept.contains("lit2 ") && kept.contains("public lit1") && kept.contains("lit1 db"), "{kept}");
+    }
+
+    /// The program's own function whose address is kept stays apart from another with its code.
+    #[test]
+    fn an_address_kept() {
+        let asm = folded(&[("main", "lea rcx, [sf_a];lea rdx, [sf_b];call sf_b;ret"), ("sf_a", "inc eax;ret"), ("sf_b", "inc eax;ret")], true);
+        assert_eq!(asm.matches("inc eax").count(), 2, "{asm}");
+    }
+}

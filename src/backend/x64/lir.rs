@@ -3696,7 +3696,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
     let inline = cg.parts(nodes, |cg, part| {
         let unused = |name: &str, i: usize| cg.unused_params.get(callee(cg, name)).is_some_and(|u| u.get(i) == Some(&true));
         let inline = part.iter().filter_map(|node| {
-            let IRNode::Function { name, body, .. } = node else { return None };
+            let IRNode::Function { name, params, body, .. } = node else { return None };
             let callers = callers.get(name)?;
             // (a choice between two, and either of them, is called: it gives the same for the same
             // values, which a loop sees by its name)
@@ -3758,7 +3758,9 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             // (what makes a struct of its fields' values, made in one place: giving it the values takes
             // more than storing them)
             let made_once = callers.len() == 1 && name.strip_prefix("__sf_l").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
-            if cg.opt == Opt::Os && crate::frontend::runtime::is_runtime(name) && !lone && !made_once {
+            // (what's told nothing, or always the same (see `told`), and by one: little of it may be left there)
+            let told = callers.len() == 1 && params.is_empty() && crate::frontend::runtime::is_runtime(callers[0]);
+            if cg.opt == Opt::Os && crate::frontend::runtime::is_runtime(name) && !lone && !made_once && !told {
                 let mut calls = false;
                 each_call(body, &mut |called| calls |= !matches!(called, INDEX | NONNULL | ZERO | COPY) && !few_instructions(called));
                 if calls {
@@ -12908,6 +12910,8 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
             // (one of two values, where which is known; a number taken from 0: made negative)
             let simpler = match &*ins {
                 Ins::Cmov { cc, wide: compared, cmp: Cmp::Regs(a, Op::I(b)), dst, yes, no, .. } => known.get(a).map(|a| if cc.holds(*compared, *a, *b) { *yes } else { *no }).filter(|v| wide[*v] == wide[*dst]).map(|v| Ins::Mov { dst: *dst, src: Op::R(v) }),
+                // (by 1: the number itself, and nothing is left)
+                Ins::DivWide { rem, dst, a, b, .. } if known.get(b) == Some(&1) => Some(Ins::Mov { dst: *dst, src: if *rem { Op::I(0) } else { Op::R(*a) } }),
                 Ins::Bin { op: BinOp::Sub, wide: w, dst, a, b: Op::R(b) } if known.get(a) == Some(&0) && *w == wide[*dst] && *w == wide[*b] => Some(Ins::Un { neg: true, dst: *dst, a: *b }),
                 // (`-1 + n`: `n + -1`)
                 Ins::Bin { op: op @ (BinOp::Add | BinOp::And | BinOp::Or | BinOp::Xor), wide: false, dst, a, b: Op::R(b) } if known.get(a).is_some_and(|c| fits(*c)) && !known.contains_key(b) && !wide[*dst] && !wide[*b] => Some(Ins::Bin { op: *op, wide: false, dst: *dst, a: *b, b: Op::I(known[a]) }),
@@ -12985,6 +12989,16 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                 Ins::DivBy { rem, dst, a, by, .. } => known.get(a).map(|a| {
                     let (a, by) = (*a as i32, *by as i32);
                     (*dst, i64::from(if *rem { a.wrapping_rem(by) } else { a.wrapping_div(by) }))
+                }),
+                // (not what stops the program: a division by 0, or of the least number by -1)
+                Ins::DivWide { rem, signed, dst, a, b } => known.get(a).zip(known.get(b)).and_then(|(a, b)| {
+                    let value = match (*signed, *rem) {
+                        (true, false) => a.checked_div(*b)?,
+                        (true, true) => a.checked_rem(*b)?,
+                        (false, false) => (*a as u64).checked_div(*b as u64)? as i64,
+                        (false, true) => (*a as u64).checked_rem(*b as u64)? as i64,
+                    };
+                    Some((*dst, value))
                 }),
                 _ => None,
             };

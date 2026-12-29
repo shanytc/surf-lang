@@ -24,11 +24,11 @@ __sf_c_buffer db 8208 dup(?)
 __sf_c_lock db 8 dup(?)
 
 ;; words:
-.data
+.const
 __sf_c_null db "(null)",0
 
 ;; words_puts:
-.data
+.const
 __sf_c_line db "%s",10,0
 
 ;; code:

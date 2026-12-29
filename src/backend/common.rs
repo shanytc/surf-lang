@@ -2220,9 +2220,13 @@ pub const NUMBERS: &str = "#";
 /// The data section holding every literal (`lit<i> db ...,0`), the 4-byte `globals` (0 at first)
 /// and the global `variables` that start with values; then the zeroed section with the others,
 /// which take no room in the file. A section is left out if it would be empty (FASM would
-/// otherwise write an empty PE section, which Windows rejects).
-pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], variables: &[Global]) -> String {
+/// otherwise write an empty PE section, which Windows rejects). What nothing writes to is in a section of its
+/// own if the program has no pointers to bytes (a text never changes then, see `Defs::raw_bytes`): `fixed` says whether a
+/// global never changes.
+pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], variables: &[Global], fixed: Option<&dyn Fn(&str) -> bool>) -> String {
     let (valued, zeroed): (Vec<&Global>, Vec<&Global>) = variables.iter().partition(|v| v.data.is_some());
+    let (fixed, never) = fixed.and_then(|never| dialect.fixed_section().map(|section| (section, never))).unzip();
+    let (kept, valued): (Vec<&Global>, Vec<&Global>) = valued.into_iter().partition(|v| never.is_some_and(|never| never_written(v, never)));
     let mut s = String::new();
     if !zeroed.is_empty() {
         // the program's global variables, zeroed (the program sets them where it starts)
@@ -2231,22 +2235,50 @@ pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], v
             s.push_str(&dialect.zeroed(&v.symbol, v.bytes));
         }
     }
+    let put = |s: &mut String, v: &Global| match v.data.as_ref().unwrap() {
+        Data::Bytes(data) => s.push_str(&dialect.bytes(&v.symbol, data, v.bytes)),
+        Data::Addresses(at) => {
+            let at: Vec<(String, i64)> = at.iter().map(|(name, offset)| (if name.is_empty() { String::new() } else { dialect.function_symbol(name) }, *offset)).collect();
+            s.push_str(&dialect.addresses(&v.symbol, &at, v.bytes));
+        }
+    };
+    if let Some(section) = fixed.filter(|_| !kept.is_empty() || !literals.is_empty()) {
+        s.push_str(section);
+        for v in kept {
+            put(&mut s, v);
+        }
+        written_literals(&mut s, dialect, literals);
+    }
+    let literals = if fixed.is_some() { &[] } else { literals };
     if literals.is_empty() && globals.is_empty() && valued.is_empty() {
         return s;
     }
     s.push_str(dialect.data_section());
     for v in valued {
-        match v.data.as_ref().unwrap() {
-            Data::Bytes(data) => s.push_str(&dialect.bytes(&v.symbol, data, v.bytes)),
-            Data::Addresses(at) => {
-                let at: Vec<(String, i64)> = at.iter().map(|(name, offset)| (if name.is_empty() { String::new() } else { dialect.function_symbol(name) }, *offset)).collect();
-                s.push_str(&dialect.addresses(&v.symbol, &at, v.bytes));
-            }
-        }
+        put(&mut s, v);
     }
     for global in globals {
         s.push_str(&format!("{global} dd 0\n"));
     }
+    written_literals(&mut s, dialect, literals);
+    s
+}
+
+/// Whether nothing in a program without pointers to bytes writes to `v`: a text written in the code (but for a
+/// long one with characters of more than one byte, which has a place for the last one looked up: see
+/// `lower::string_literal`), a short one's value, a table made of an array that's only read, or a global `never` says
+/// so of. (Not one with addresses in it, which change with where the program is loaded.)
+fn never_written(v: &Global, never: &dyn Fn(&str) -> bool) -> bool {
+    match &v.data {
+        Some(Data::Bytes(data)) if v.name.starts_with("__sf_text") => matches!(data.get(8..12), Some([0, 0, 0, _])),
+        Some(Data::Bytes(_)) => v.name.starts_with("__sf_short") || v.name.starts_with("__sf_table") || never(&v.name),
+        Some(Data::Addresses(at)) => at.iter().all(|(name, _)| name.is_empty()) && never(&v.name),
+        None => false,
+    }
+}
+
+/// The `literals`, each labelled `lit<i>`.
+fn written_literals(s: &mut String, dialect: Dialect, literals: &[String]) {
     // (the biggest first: each starts where the one before ends)
     for bytes in [16, 8] {
         let mut aligned = false;
@@ -2271,7 +2303,6 @@ pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], v
             s.push_str(&format!("{label} db {line}\n"));
         }
     }
-    s
 }
 
 /// The operands of a `db` (`"text",10,0`) as lines short enough for every assembler (MASM takes

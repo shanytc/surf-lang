@@ -1,0 +1,408 @@
+//! What every caller of a function tells it the same: a parameter that's given one constant everywhere (`step`, of ranges
+//! that all go up by 1) is that constant in the function, whose code for anything else goes, and is given by no one.
+
+use super::by_value::{is_place, is_wide, written};
+use super::ir::Local;
+use super::lower::{COPY, FN_ADDRESS};
+use super::{Expr, IRNode, Literal, Part, PrintArg, Token, Type};
+use crate::fast::{HashMap, HashSet};
+
+type Functions = HashMap<String, (Vec<(String, Type)>, Type)>;
+
+/// The functions of Surf's libraries that the steps after this one call themselves, or know what they're given (a test
+/// sees to it that these are all).
+const KNOWN: &[&str] = &["__sf_bits32", "__sf_fetch", "__sf_list_grow", "__sf_list_ring_grow", "__sf_queue_out_slow", "__sf_queue_none_slow", "strtoll", "strtoull", "atoll", "llabs"];
+
+/// Whether what function `name` takes may change: not the runtime's, whose calls are written down (`runtime.facts`).
+fn may(name: &str) -> bool {
+    use super::runtime;
+    name != "main" && !runtime::is_known(name) && !runtime::ASKED.contains(&name) && !KNOWN.contains(&name)
+}
+
+/// `nodes`, a whole program lowered, with what its functions are all told built into them; and what each function takes
+/// then, if any was.
+pub fn build_in(nodes: &mut [IRNode], functions: &Functions) -> Option<Functions> {
+    let mut now: Option<Functions> = None;
+    // (the variables that hold a 64-bit number told, and that number)
+    let mut kept: HashMap<String, i64> = HashMap::default();
+    // (one told a constant may tell the next)
+    for _ in 0..6 {
+        let told = told(nodes, now.as_ref().unwrap_or(functions), &kept);
+        if told.is_empty() {
+            break;
+        }
+        let functions = now.get_or_insert_with(|| functions.clone());
+        for (name, constants) in &told {
+            for name in [name.clone(), written(name)] {
+                if let Some((params, _)) = functions.get_mut(&name) {
+                    without(params, constants);
+                }
+            }
+        }
+        for node in nodes.iter_mut() {
+            let IRNode::Function { name, params, body, .. } = node else { continue };
+            if let Some(constants) = told.get(name.as_str()) {
+                let mut values: HashMap<String, Expr> = HashMap::default();
+                let mut start = Vec::new();
+                for (i, constant) in constants {
+                    let (param, ty) = &params[*i];
+                    let var = variable(name, param);
+                    let value = match constant {
+                        Constant::Value(e) => e.clone(),
+                        // (a 64-bit number is in memory here: a place of the function's own)
+                        Constant::Wide(n, changes) => {
+                            let own = format!("{var}.told");
+                            let at = Expr::Cast { expr: Part::new(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(own.clone())) }), ty: ty.clone() };
+                            start.push(IRNode::VarDecl(vec![Local { name: own.clone(), ty: Type::Array(Box::new(Type::U8), 8), init: None, data: None }]));
+                            let number = |n: i32| Expr::Literal(Literal::Int(n.into()));
+                            start.push(IRNode::Eval(match i32::try_from(*n) {
+                                Ok(n) => Expr::Call { name: "__sf_wide_from_int".to_string(), args: vec![at.clone(), number(n)] },
+                                Err(_) => Expr::Call { name: "__sf_wide_set".to_string(), args: vec![at.clone(), number(*n as i32), number((*n >> 32) as i32)] },
+                            }));
+                            if !changes {
+                                kept.insert(own, *n);
+                            }
+                            at
+                        }
+                    };
+                    values.insert(var, value);
+                }
+                super::cells::exprs_mut(body, &mut |e| put(e, &values));
+                body.splice(0..0, start);
+                without(params, constants);
+            }
+            each_call_mut(body, &mut |name, args| {
+                if let Some(constants) = told.get(name) {
+                    without(args, constants);
+                }
+            });
+        }
+    }
+    now
+}
+
+/// What a parameter always is.
+#[derive(Clone, Debug)]
+enum Constant {
+    /// this, wherever it's read
+    Value(Expr),
+    /// a 64-bit number, and whether the function changes what it was given
+    Wide(i64, bool),
+}
+
+/// What parameter `param` of `function` is called in it.
+fn variable(function: &str, param: &str) -> String {
+    format!("{function}_{param}_var")
+}
+
+/// `all` without those at the places in `constants`.
+fn without<T>(all: &mut Vec<T>, constants: &[(usize, Constant)]) {
+    let mut i = 0;
+    all.retain(|_| {
+        i += 1;
+        !constants.iter().any(|(k, _)| *k == i - 1)
+    });
+}
+
+/// `e` with each variable of `values` its value.
+fn put(e: &mut Expr, values: &HashMap<String, Expr>) {
+    if let Expr::Variable(v) = e
+        && let Some(value) = values.get(v.as_str())
+    {
+        *e = value.clone();
+        return;
+    }
+    super::optimize::children_mut(e).into_iter().for_each(|c| put(c, values));
+}
+
+/// Constant `e` as a value of type `ty`, if it's one that can be written where the parameter is read.
+fn constant(e: &Expr, ty: &Type) -> Option<Expr> {
+    let whole = |t: &Type| matches!(t, Type::Int | Type::Char | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::U32 | Type::I64 | Type::U64);
+    if !whole(ty) {
+        return None;
+    }
+    let cast = |e: &Expr| Expr::Cast { expr: super::Part::new(e.clone()), ty: ty.clone() };
+    match e {
+        Expr::Literal(Literal::Int(_)) => Some(if *ty == Type::Int { e.clone() } else { cast(e) }),
+        Expr::Literal(Literal::Char(_)) => Some(if *ty == Type::Char { e.clone() } else { cast(e) }),
+        Expr::Unary { op: Token::Minus, expr } if matches!(&**expr, Expr::Literal(Literal::Int(_))) => Some(if *ty == Type::Int { e.clone() } else { cast(e) }),
+        Expr::Cast { expr, ty: to } if whole(to) && matches!(&**expr, Expr::Literal(Literal::Int(_) | Literal::Char(_))) => Some(if to == ty { e.clone() } else { cast(e) }),
+        _ => None,
+    }
+}
+
+/// `e` without what only says how it's seen.
+fn plain(e: &Expr) -> &Expr {
+    if let Expr::Cast { expr, .. } = e { plain(expr) } else { e }
+}
+
+/// The 64-bit number whose place is `e`, if that's known: made of a constant there, a copy of one, or one of `kept`.
+fn wide_constant(e: &Expr, kept: &HashMap<String, i64>) -> Option<i64> {
+    let int = |e: &Expr| match e {
+        Expr::Literal(Literal::Int(n)) => i32::try_from(*n).ok(),
+        Expr::Unary { op: Token::Minus, expr } => match &**expr {
+            Expr::Literal(Literal::Int(n)) => i32::try_from(-n).ok(),
+            _ => None,
+        },
+        _ => None,
+    };
+    match plain(e) {
+        Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
+            Expr::Variable(v) => kept.get(v.as_str()).copied(),
+            _ => None,
+        },
+        Expr::Call { name, args } => match (name.as_str(), &args[..]) {
+            (COPY, [_, from, Expr::Literal(Literal::Int(8))]) => wide_constant(from, kept),
+            ("__sf_wide_from_int", [_, n]) => int(n).map(i64::from),
+            ("__sf_wide_from_u32", [_, n]) => int(n).map(|n| i64::from(n as u32)),
+            ("__sf_wide_set", [_, low, high]) => int(low).zip(int(high)).map(|(low, high)| i64::from(high) << 32 | i64::from(low as u32)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The variables of `body`'s that may be written to through what they hold, an address of a 64-bit number: all but
+/// those only given to what reads it.
+fn written_through(body: &[IRNode]) -> HashSet<String> {
+    fn look(e: &Expr, all: &mut HashSet<String>) {
+        if let Expr::Variable(v) = plain(e) {
+            all.insert(v.clone());
+            return;
+        }
+        let Expr::Call { name, args } = e else {
+            super::optimize::children(e).into_iter().for_each(|c| look(c, all));
+            return;
+        };
+        let read: &[usize] = match name.strip_prefix("__sf_wide_") {
+            Some("add" | "sub" | "mul" | "and" | "or" | "xor" | "cmp" | "cmp_mixed" | "div" | "min" | "max") => &[0, 1],
+            Some("truth" | "neg" | "not" | "shl" | "shr" | "float" | "text" | "plain" | "abs" | "pow") => &[0],
+            _ if name == COPY => &[1],
+            _ => &[],
+        };
+        for (i, arg) in args.iter().enumerate() {
+            if !(read.contains(&i) && matches!(plain(arg), Expr::Variable(_))) {
+                look(arg, all);
+            }
+        }
+    }
+    let mut all = HashSet::default();
+    statements(body, &mut |n| match n {
+        IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => look(value, &mut all),
+        IRNode::Store { dst, value } => {
+            look(dst, &mut all);
+            look(value, &mut all);
+        }
+        IRNode::Call { name, args } => look(&Expr::Call { name: name.clone(), args: args.clone() }, &mut all),
+        IRNode::Print { args, .. } => args.iter().for_each(|a| if let PrintArg::Expr(e) = a { look(e, &mut all) }),
+        IRNode::If { cond, .. } | IRNode::Loop { cond: Some(cond), .. } => look(cond, &mut all),
+        _ => {}
+    });
+    all
+}
+
+/// What each function is told the same by every call of it: which of its parameters, and what. (`kept`: variables that
+/// always hold a 64-bit number.)
+fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<String, i64>) -> HashMap<String, Vec<(usize, Constant)>> {
+    // (what's known of each parameter: nothing said yet, one constant, or more than one thing)
+    enum Said {
+        Nothing,
+        One(Constant, String),
+        More,
+    }
+    let mut said: HashMap<&str, (&[(String, Type)], Vec<Said>)> = HashMap::default();
+    // (which are 64-bit numbers, handed over by their place)
+    let wide = |name: &str, i: usize, (param, ty): &(String, Type)| is_place(ty) && functions.get(&written(name)).and_then(|(all, _)| all.get(i)).is_some_and(|(p, t)| p == param && is_wide(t));
+    for n in nodes {
+        if let IRNode::Function { name, params, body, .. } = n
+            && !params.is_empty()
+            && !body.is_empty()
+            && may(name)
+        {
+            let changed = changed(body);
+            said.insert(name, (params, params.iter().map(|(p, _)| if changed.contains(&variable(name, p)) { Said::More } else { Said::Nothing }).collect()));
+        }
+    }
+    for n in nodes {
+        let IRNode::Function { name: caller, body, .. } = n else { continue };
+        each_call(body, &mut |name, args| {
+            // (one whose address is kept is called from anywhere)
+            if name == FN_ADDRESS {
+                if let Some(Expr::Literal(Literal::String(function))) = args.first() {
+                    said.remove(function.as_str());
+                }
+                return;
+            }
+            let Some((params, said)) = said.get_mut(name) else { return };
+            if args.len() != params.len() {
+                said.iter_mut().for_each(|s| *s = Said::More);
+                return;
+            }
+            for (i, ((arg, (param, ty)), said)) in args.iter().zip(params.iter()).zip(said).enumerate() {
+                // (what it was told itself, handed on to itself)
+                if caller == name && matches!(arg, Expr::Variable(v) if *v == variable(name, param)) {
+                    continue;
+                }
+                let one = if is_place(ty) {
+                    wide_constant(arg, kept).filter(|_| wide(name, i, &params[i])).map(|n| Constant::Wide(n, true))
+                } else {
+                    constant(arg, ty).map(Constant::Value)
+                };
+                let one = one.map(|e| (format!("{e:?}"), e));
+                *said = match (std::mem::replace(said, Said::More), one) {
+                    (Said::Nothing, Some((text, e))) => Said::One(e, text),
+                    (Said::One(e, before), Some((text, _))) if text == before => Said::One(e, before),
+                    _ => Said::More,
+                };
+            }
+        });
+    }
+    let mut all: HashMap<String, Vec<(usize, Constant)>> = said
+        .into_iter()
+        .filter_map(|(name, (_, said))| {
+            let constants: Vec<(usize, Constant)> = said.into_iter().enumerate().filter_map(|(i, s)| if let Said::One(e, _) = s { Some((i, e)) } else { None }).collect();
+            (!constants.is_empty()).then(|| (name.to_string(), constants))
+        })
+        .collect();
+    // (whether each function told a 64-bit number changes it)
+    for n in nodes {
+        if let IRNode::Function { name, params, body, .. } = n
+            && let Some(constants) = all.get_mut(name)
+            && constants.iter().any(|(_, c)| matches!(c, Constant::Wide(..)))
+        {
+            let through = written_through(body);
+            for (i, constant) in constants {
+                if let Constant::Wide(_, changes) = constant {
+                    *changes = through.contains(&variable(name, &params[*i].0));
+                }
+            }
+        }
+    }
+    all
+}
+
+/// The variables `body` sets, takes the address of, or prints as they are.
+fn changed(body: &[IRNode]) -> HashSet<String> {
+    let mut all = HashSet::default();
+    statements(body, &mut |n| match n {
+        IRNode::Assign { name, .. } => {
+            all.insert(name.clone());
+        }
+        IRNode::VarDecl(locals) => all.extend(locals.iter().map(|l| l.name.clone())),
+        IRNode::Print { args, .. } => all.extend(args.iter().filter_map(|a| if let PrintArg::Variable(v) = a { Some(v.clone()) } else { None })),
+        _ => {}
+    });
+    super::operators::each_expr(body, &mut |e| {
+        if let Expr::Unary { op: Token::Ampersand, expr } = e {
+            super::operators::each_expr(&[IRNode::Eval((**expr).clone())], &mut |e| {
+                if let Expr::Variable(v) = e {
+                    all.insert(v.clone());
+                }
+            });
+        }
+    });
+    all
+}
+
+/// `f` of each statement in `nodes`, those in others too.
+fn statements<'a>(nodes: &'a [IRNode], f: &mut dyn FnMut(&'a IRNode)) {
+    for n in nodes {
+        f(n);
+        match n {
+            IRNode::Function { body, .. } => statements(body, f),
+            IRNode::If { then_branch, else_branch, .. } => {
+                statements(then_branch, f);
+                else_branch.iter().for_each(|b| statements(b, f));
+            }
+            IRNode::Loop { body, step, .. } => {
+                statements(body, f);
+                statements(step, f);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `f` of each call in `body`: what it calls, and gives that.
+fn each_call(body: &[IRNode], f: &mut dyn FnMut(&str, &[Expr])) {
+    statements(body, &mut |n| {
+        if let IRNode::Call { name, args } = n {
+            f(name, args);
+        }
+    });
+    super::operators::each_expr(body, &mut |e| {
+        if let Expr::Call { name, args } = e {
+            f(name, args);
+        }
+    });
+}
+
+/// As `each_call`, to change what's given.
+fn each_call_mut(body: &mut [IRNode], f: &mut dyn FnMut(&str, &mut Vec<Expr>)) {
+    fn expr(e: &mut Expr, f: &mut dyn FnMut(&str, &mut Vec<Expr>)) {
+        if let Expr::Call { name, args } = e {
+            f(name, args);
+        }
+        super::optimize::children_mut(e).into_iter().for_each(|c| expr(c, f));
+    }
+    fn calls(nodes: &mut [IRNode], f: &mut dyn FnMut(&str, &mut Vec<Expr>)) {
+        for n in nodes {
+            match n {
+                IRNode::Call { name, args } => f(name, args),
+                IRNode::If { then_branch, else_branch, .. } => {
+                    calls(then_branch, f);
+                    else_branch.iter_mut().for_each(|b| calls(b, f));
+                }
+                IRNode::Loop { body, step, .. } => {
+                    calls(body, f);
+                    calls(step, f);
+                }
+                _ => {}
+            }
+        }
+    }
+    calls(body, f);
+    super::cells::exprs_mut(body, &mut |e| expr(e, f));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every function of Surf's libraries that a step after this one names is one that keeps what it takes.
+    #[test]
+    fn what_later_steps_name_stays() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut texts: Vec<std::path::PathBuf> = ["list_loops", "optimize", "recursion", "by_value", "byte_loops"].iter().map(|f| src.join(format!("frontend/{f}.rs"))).collect();
+        let mut folders = vec![src.join("backend")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() { folders.push(path) } else { texts.push(path) }
+            }
+        }
+        let mut defined: HashSet<String> = HashSet::default();
+        let mut folders = vec![src.join("frontend")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "sf") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    defined.extend(text.lines().filter_map(|l| l.strip_prefix("fn ")).map(|l| l.split(['(', '<']).next().unwrap().to_string()));
+                }
+            }
+        }
+        let mut missing: Vec<String> = Vec::new();
+        for path in texts {
+            let text = std::fs::read_to_string(&path).unwrap();
+            for name in text.split('"').filter(|n| defined.contains(*n)) {
+                if may(name) {
+                    missing.push(format!("{name} ({})", path.display()));
+                }
+            }
+        }
+        assert!(defined.len() > 500 && missing.is_empty(), "they have to be in `KNOWN`: {missing:#?}");
+    }
+}

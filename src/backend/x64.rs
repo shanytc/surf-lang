@@ -872,7 +872,9 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
         asm.push_str(&dialect.exports(&own));
         asm.push_str(&dialect.exports(&data));
     }
-    let mut section = common::data_section(dialect, &cg.literals, &globals, &cg.globals);
+    let never = |name: &str| functions.contains_key(&format!("{}{name}", crate::frontend::lower::FIXED));
+    let fixed = functions.contains_key("main") && !functions.contains_key(crate::frontend::lower::RAW_BYTES);
+    let mut section = common::data_section(dialect, &cg.literals, &globals, &cg.globals, fixed.then_some(&never));
     if let Some(traps) = traps {
         // (the traps' table, in the data: after its values, or in a data section of its own)
         if !section.contains(dialect.data_section()) {

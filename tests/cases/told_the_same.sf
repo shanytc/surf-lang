@@ -1,0 +1,61 @@
+// Functions that every call gives the same value for a parameter (-Os builds it into them, see
+// `told.rs`): whole numbers of every size, passed on to others, in one that calls itself, changed in
+// the function, and some that only look so: another value from one place, an address that's kept.
+fn scaled(x: int, by: int, plus: int) -> int {
+    if by == 0 { return 0 - 1; }
+    if by < 0 { return x div (0 - by); }
+    return x * by + plus;
+}
+fn passed_on(x: int, by: int) -> int { return scaled(x, by, 5) + by; }
+
+// (64-bit ones: in memory as they're lowered)
+fn steps(from: i64, to: i64, step: i64) -> i64 {
+    if step == 0i64 { printf("no step\n"); exit(3); }
+    if step > 0i64 { return from < to ? (to - from - 1i64) div step + 1i64 : 0i64; }
+    return from > to ? (from - to - 1i64) div (0i64 - step) + 1i64 : 0i64;
+}
+fn length(from: i64, to: i64, step: i64) -> int {
+    let n = steps(from, to, step);
+    if n > 2147483647i64 { printf("too long\n"); exit(4); }
+    return n as int;
+}
+fn back(from: i64, step: i64) -> i64 { return steps(from, 0i64, step); }
+
+// what it's told is changed here, and so isn't always that
+fn halved(n: i64, times: int) -> i64 {
+    let made = 0i64;
+    while times > 0 { times -= 1; n = n div 2i64; made += n; }
+    return made;
+}
+fn set_there(p: *i64) { *p = 77i64; }
+fn through(n: i64) -> i64 {
+    let first = n;
+    set_there(&n);
+    return first * 1000i64 + n;
+}
+fn wide(a: i64, b: u64) -> i64 { return a ^ (b >> 3u64) as i64; }
+
+fn depth(n: int, step: int) -> int { return n <= 0 ? step : depth(n - step, step) + 1; }
+fn swapped(a: int, b: int, n: int) -> int { return n == 0 ? a * 10 + b : swapped(b, a, n - 1); }
+fn twice(n: int) -> int { return n + n; }
+fn thrice(n: int) -> int { return n * 3; }
+fn applied(f: fn(int) -> int, n: int) -> int { return f(n); }
+fn letter(c: char, flag: bool, small: u8) -> int { return flag ? (c as int) + small as int : 0; }
+fn half(x: float, by: float) -> float { return x * by; }
+let calls = 0;
+fn counted(seen: int) -> int { calls += seen; return calls; }
+
+fn main() {
+    let t = 0;
+    for i in 0..10 { t += passed_on(i, 3); }
+    print(t, " ", passed_on(100, 3));
+    let all = 0;
+    for i in 0..7 { all += length(i as i64, 30i64, 1i64); }
+    print(all, " ", length(3i64, 40i64, 1i64), " ", back(9i64, -2i64), " ", back(1i64, -2i64), " ", steps(0i64, 100i64, 7i64));
+    print(halved(5000000000i64, 4), " ", halved(5000000000i64, 4), " ", through(12i64), " ", through(12i64));
+    print(wide(-9000000000i64, 18446744073709551615u64), " ", wide(-9000000000i64, 18446744073709551615u64));
+    print(depth(10, 3), " ", swapped(1, 2, 3), " ", swapped(1, 2, 4));
+    print(applied(twice, 4), " ", applied(thrice, 4), " ", twice(4), " ", twice(4));
+    print(letter('a', true, 200u8), " ", letter('a', true, 200u8), " ", half(3.0, 0.5), " ", half(5.0, 0.5));
+    print(counted(2), " ", counted(2), " ", counted(2));
+}

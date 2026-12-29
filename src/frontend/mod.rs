@@ -31,6 +31,7 @@ mod random;
 mod orders;
 pub mod optimize;
 pub mod recursion;
+pub mod told;
 pub mod list_loops;
 pub mod fields;
 pub mod known;
