@@ -198,8 +198,9 @@ __sf_str_block_size;q;s:*u8;int;
 __sf_str_len;q;s:*u8;int;__sf_short __sf_speed __sf_str_len_slow __sf_wide_and __sf_wide_cmp __sf_wide_from_pointer __sf_wide_set __sf_wide_set;__sf_short __sf_speed __sf_str_len_slow __sf_wide_and __sf_wide_cmp __sf_wide_from_int __sf_wide_set __sf_wide_set
 __sf_str_len_slow;q;s:*u8;int;__sf_str_bytes __sf_str_chars __sf_str_size
 __sf_str_empty;q;s:*u8;int;__sf_str_size
-__sf_str_part;q;text:*u8,size:int;*u8;__sf_short_in __sf_short_most __sf_str_from
-__sf_str_from;q;text:*u8,size:int;*u8;__sf_short_most __sf_short_of __sf_str_done __sf_str_new
+__sf_str_part;q;text:*u8,size:int;*u8;__sf_short_in __sf_short_most __sf_str_long_slow
+__sf_str_long_slow;q;text:*u8,size:int;*u8;__sf_str_chars __sf_str_counted __sf_str_new
+__sf_str_from;q;text:*u8,size:int;*u8;__sf_short_most __sf_short_of __sf_str_long_slow
 __sf_str_of_c;q;text:*u8;*u8;__sf_str_from
 __sf_str_text;q;s:*u8;*u8;
 __sf_str_c;q;s:*u8,at:**u8;*u8;__sf_str_ended
@@ -272,6 +273,10 @@ __sf_str_put_wide;q;a:*u8,value:u64,with_sign:int;bool;__sf_copy __sf_copy __sf_
 __sf_str_open;q;s:*u8;*u8;__sf_short
 __sf_str_open_end;q;s:*u8,at:*u8;*u8;
 __sf_str_close;q;s:*u8,at:*u8;;__sf_str_longer
+__sf_str_built_slow;;s:*u8,at:*u8,b:*u8;*u8;__sf_str_append __sf_str_close
+__sf_str_built_char_slow;;s:*u8,at:*u8,c:int;*u8;__sf_str_built_slow __sf_str_of_char __sf_str_release
+__sf_str_built_int_slow;;s:*u8,at:*u8,value:int;*u8;__sf_str_built_slow __sf_str_of_int __sf_str_release
+__sf_str_built_wide_slow;;s:*u8,at:*u8,value:u64,with_sign:int;*u8;__sf_copy __sf_digits __sf_str_built_slow __sf_str_part __sf_str_release __sf_zero
 __sf_str_fits_char;sq;at:*u8,end:*u8,c:int;bool;
 __sf_str_write_int;q;at:*u8,end:*u8,value:int;*u8;__sf_copy __sf_copy __sf_digits __sf_digits_few __sf_wide_from_int __sf_wide_from_int
 __sf_str_write_wide;q;at:*u8,end:*u8,value:u64,with_sign:int;*u8;__sf_copy __sf_copy __sf_digits __sf_digits_few __sf_wide_cmp __sf_wide_set

@@ -650,7 +650,16 @@ fn __sf_str_part(text: *u8, size: int) -> *u8 {
     if size <= __sf_short_most() {
         return __sf_short_in(text, size);
     }
-    return __sf_str_from(text, size);
+    return __sf_str_long_slow(text, size);
+}
+
+// A string of the `size` bytes at `text`, more than a short string holds: one function for all that make such, not put
+// in place of its calls (what makes the block is many times a call's bytes, and its time).
+fn __sf_str_long_slow(text: *u8, size: int) -> *u8 {
+    let s = __sf_str_new(size);
+    memcpy(s, text, size);
+    __sf_str_counted(s, __sf_str_chars(s, size));
+    return s;
 }
 
 // A string of the `size` bytes at `text`.
@@ -658,11 +667,7 @@ fn __sf_str_from(text: *u8, size: int) -> *u8 {
     if size <= __sf_short_most() {
         return __sf_short_of(text, size);
     }
-    let s = __sf_str_new(size);
-    if size > 0 {
-        memcpy(s, text, size);
-    }
-    return __sf_str_done(s, size);
+    return __sf_str_long_slow(text, size);
 }
 
 // A string of C's text at `text` (`str(p)`).
@@ -1536,6 +1541,38 @@ fn __sf_str_close(s: *u8, at: *u8) {
     let more = (at - s) as int - head[-2];
     *at = 0;
     __sf_str_longer(s, more, more);
+}
+
+// A piece that couldn't be written at `at` (0 where that isn't known): `s` made whole, and the piece added as anywhere
+// else. What the variable holds then.
+fn __sf_str_built_slow(s: *u8, at: *u8, b: *u8) -> *u8 {
+    if at != 0 {
+        __sf_str_close(s, at);
+    }
+    return __sf_str_append(s, b);
+}
+
+fn __sf_str_built_char_slow(s: *u8, at: *u8, c: int) -> *u8 {
+    let b = __sf_str_of_char(c);
+    s = __sf_str_built_slow(s, at, b);
+    __sf_str_release(b);
+    return s;
+}
+
+fn __sf_str_built_int_slow(s: *u8, at: *u8, value: int) -> *u8 {
+    let b = __sf_str_of_int(value);
+    s = __sf_str_built_slow(s, at, b);
+    __sf_str_release(b);
+    return s;
+}
+
+fn __sf_str_built_wide_slow(s: *u8, at: *u8, value: u64, with_sign: int) -> *u8 {
+    let digits: [u8; 24];
+    let n = __sf_digits(value, with_sign, &digits[0]);
+    let b = __sf_str_part(&digits[0], n);
+    s = __sf_str_built_slow(s, at, b);
+    __sf_str_release(b);
+    return s;
 }
 
 fn __sf_str_fits_char(at: *u8, end: *u8, c: int) -> bool {

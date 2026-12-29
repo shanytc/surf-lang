@@ -34,6 +34,7 @@ mod choices;
 mod sums;
 mod held;
 mod lanes;
+mod nulls;
 mod own;
 mod rooms;
 mod tested;
@@ -15340,6 +15341,17 @@ fn bit_tests(f: &mut Func) {
             }
             continue;
         }
+        // (`x % 32 == 0` of 64 bits: those of the lower half)
+        if let Term::Br { cc: Cc::E | Cc::Ne, wide: wide @ true, cmp, .. } = &mut block.term
+            && let Cmp::Regs(bit, Op::I(0)) = cmp
+            && let Some(Ins::Bin { op: BinOp::And, wide: true, dst, a, b: Op::I(mask @ 0..=0x7fff_ffff) }) = block.ins.last()
+            && dst == bit
+            && reads[*bit] == 1
+        {
+            (*wide, *cmp) = (false, Cmp::Test(*a, *mask));
+            block.ins.pop();
+            continue;
+        }
         let Term::Br { cc: cc @ (Cc::E | Cc::Ne), wide: false, cmp: Cmp::Regs(bit, Op::I(0)), .. } = block.term else { continue };
         let n = block.ins.len();
         // (through a copy read only here: a function's result, its code put in place of the call)
@@ -16487,6 +16499,29 @@ fn narrowed_twice(f: &mut Func) {
     }
 }
 
+/// A byte (or 16 or 32 bits) stored of a value just made one: of the value as it was, whose lower part that is.
+/// (`text += (97 + n) as char`: no `movzx` before the `mov` of its lowest byte.)
+fn lower_parts_stored(f: &mut Func) {
+    for b in f.order.clone() {
+        let ins = &mut f.blocks[b].ins;
+        for i in 0..ins.len() {
+            while let Ins::Store { src: Op::R(v), size, .. } = ins[i]
+                && let Some(at) = ins[..i].iter().rposition(|x| x.writes(v))
+                && let Some(from) = match ins[at] {
+                    Ins::Narrow { size: kept, src, .. } if kept >= size => Some(src),
+                    Ins::Bin { op: BinOp::And, a, b: Op::I(mask), .. } if size < 4 && mask & ((1 << (8 * size)) - 1) == (1 << (8 * size)) - 1 => Some(a),
+                    _ => None,
+                }
+                && from != v
+                && !ins[at..i].iter().any(|x| x.writes(from))
+                && let Ins::Store { src, .. } = &mut ins[i]
+            {
+                *src = Op::R(from);
+            }
+        }
+    }
+}
+
 /// Two numbers stored side by side, one right after the other (`g->x = 0; g->y = 0`): one store
 /// of both, twice as wide, if the two make a number an instruction takes (sign-extended from 32
 /// bits for 8 bytes). The same bytes are written.
@@ -17107,23 +17142,23 @@ fn low_bytes(f: &mut Func) {
 
 /// Whether the result of `ins` is odd, if that's known from what's known of the registers it reads
 /// (`bits`): `3 * n + 1` of an odd `n` is even.
-fn low_bit(bits: &HashMap<V, bool>, ins: &Ins) -> Option<bool> {
+fn low_bit(bits: &dyn Fn(V) -> Option<bool>, ins: &Ins) -> Option<bool> {
     let of = |o: &Op| match o {
         Op::I(c) => Some(c & 1 == 1),
-        Op::R(v) => bits.get(v).copied(),
+        Op::R(v) => bits(*v),
     };
     match ins {
         Ins::Mov { src, .. } => of(src),
         Ins::Lea { addr, .. } => {
             let Base::Reg(base) = addr.base else { return None };
             let index = match addr.index {
-                Some((i, 1)) => bits.get(&i).copied()?,
+                Some((i, 1)) => bits(i)?,
                 _ => false,
             };
-            Some(bits.get(&base).copied()? ^ index ^ (addr.disp & 1 == 1))
+            Some(bits(base)? ^ index ^ (addr.disp & 1 == 1))
         }
         Ins::Bin { op, a, b, .. } => {
-            let (x, y) = (bits.get(a).copied(), of(b));
+            let (x, y) = (bits(*a), of(b));
             match op {
                 BinOp::Add | BinOp::Sub | BinOp::Xor => Some(x? ^ y?),
                 BinOp::And | BinOp::Mul => match (x, y) {
@@ -17138,7 +17173,7 @@ fn low_bit(bits: &HashMap<V, bool>, ins: &Ins) -> Option<bool> {
                 },
             }
         }
-        Ins::Un { neg, a, .. } => bits.get(a).map(|odd| odd ^ !neg),
+        Ins::Un { neg, a, .. } => bits(*a).map(|odd| odd ^ !neg),
         Ins::Shift { left: true, count: Op::I(c), .. } if *c >= 1 => Some(false),
         _ => None,
     }
@@ -17203,7 +17238,7 @@ fn parity(f: &mut Func) -> bool {
                 *ins = Ins::Shift { left: false, wide: false, dst, a, count: Op::I(1) };
                 changed = true;
             }
-            let bit = low_bit(&bits, ins);
+            let bit = low_bit(&|v| bits.get(&v).copied(), ins);
             for d in ins.defs() {
                 match bit {
                     Some(odd) => bits.insert(d, odd),
@@ -17221,7 +17256,7 @@ fn parity(f: &mut Func) -> bool {
                 break;
             }
             for ins in &f.blocks[at].ins {
-                let bit = low_bit(&bits, ins);
+                let bit = low_bit(&|v| bits.get(&v).copied(), ins);
                 for d in ins.defs() {
                     match bit {
                         Some(odd) => bits.insert(d, odd),
@@ -23469,8 +23504,13 @@ fn finish(f: &mut Func) {
     fuse(f);
     bit_tests(f);
     forward_stores(f);
+    lower_parts_stored(f);
     // (and again: addresses worked out that nothing reads now that places are named directly)
     tidy(f);
+    if nulls::known(f) {
+        f.clean();
+        tidy(f);
+    }
     // (a value read back where the round before wrote it: read once, see `carried_loads`)
     if !f.small {
         carried_loads(f);
@@ -23678,6 +23718,11 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     // (with each value read once, tests of the same register are seen to be the same)
     differences(&mut f);
     known_tests(&mut f);
+    if nulls::known(&mut f) {
+        f.clean();
+        known_tests(&mut f);
+        tidy(&mut f);
+    }
     worked_out_there(&mut f);
     byte_tests(&mut f);
     if cg.opt >= Opt::O2 {

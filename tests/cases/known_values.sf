@@ -1,0 +1,124 @@
+// Tests whose outcome the compiler can see beforehand, and ones close by whose outcome it can't.
+struct Cell {
+    value: int,
+    next: *Cell,
+}
+
+// (used, then asked whether it's null)
+fn first_then_asked(p: *Cell) -> int {
+    let v = p.value;
+    if p == null {
+        return -1;
+    }
+    return v + 1;
+}
+
+fn asked_then_used(p: *Cell) -> int {
+    if p == null {
+        return -1;
+    }
+    let v = p.value;
+    if p != null {
+        v += 10;
+    }
+    return v;
+}
+
+// (the last one's `next` is null, though every one before was used)
+fn total(p: *Cell) -> int {
+    let sum = 0;
+    while p != null {
+        sum += p.value;
+        p = p.next;
+        if p == null {
+            sum += 1000;
+        }
+    }
+    return sum;
+}
+
+fn odd_or_even(x: int) -> int {
+    let said = 0;
+    if (x & 1) != 0 {
+        said += 1;
+        if x % 2 == 0 { said += 100; }
+        let y = x * 3 + 1;
+        if (y & 1) != 0 { said += 1000; }
+        x += 1;
+    } else if (x & 1) != 0 {
+        said += 10000;
+    }
+    if (x & 1) != 0 { said += 100000; } else { said += 2; }
+    x = x div 2;
+    if (x & 1) != 0 { said += 4; }
+    return said;
+}
+
+fn joined(a: string, b: string) -> string {
+    let s = a;
+    s += b;
+    s += a;
+    return s;
+}
+
+fn main() {
+    // characters that are ASCII whatever the number, that nearly are, and that aren't
+    let x: u64 = 88172645463325252;
+    let letters = "";
+    let edge = "";
+    let over = "";
+    let mixed = "";
+    let masked = "";
+    for i in 0..3000 {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        letters += x % 32 == 0 ? '\n' : (97 + (x % 26) as int) as char;
+        edge += (100 + (x % 28) as int) as char;
+        over += (100 + (x % 29) as int) as char;
+        mixed += x % 7 == 0 ? 'é' : (65 + (x % 26) as int) as char;
+        masked += (32 + ((x as int) & 63)) as char;
+    }
+    print(len(letters), " ", len(edge), " ", len(over), " ", len(mixed), " ", len(masked));
+    let sum = 0;
+    for b in letters.bytes() { sum = sum * 31 + b as int; }
+    for b in edge.bytes() { sum = sum * 31 + b as int; }
+    for b in over.bytes() { sum = sum * 31 + b as int; }
+    for b in mixed.bytes() { sum = sum * 31 + b as int; }
+    for b in masked.bytes() { sum = sum * 31 + b as int; }
+    print(sum);
+    // (a remainder below 0)
+    let below = "";
+    for i in -40..40 {
+        below += (60 + i % 25) as char;
+    }
+    print(below);
+
+    // a number that isn't 0, and is 5 further on
+    let u: u64 = 18446744073709551609;
+    let zero = 0;
+    let some = 0;
+    for k in 0..12 {
+        if u != 0 {
+            let v = u + 5;
+            if v == 0 { zero += 1; } else { some += 1; }
+        }
+        u += 1;
+    }
+    print(zero, " ", some);
+
+    let c = Cell { value: 3, next: null };
+    let b = Cell { value: 2, next: &c };
+    let a = Cell { value: 1, next: &b };
+    print(first_then_asked(&a), " ", asked_then_used(&b), " ", asked_then_used(null), " ", total(&a), " ", total(null));
+    let all = 0;
+    for i in -9..10 { all = all * 7 + odd_or_even(i); }
+    print(all);
+
+    // texts of no, a few and many bytes, each kept in another way
+    let texts = ["", "a", "seven77", "eight888", "né", "a text of many more bytes than that"];
+    for t in texts {
+        for w in texts {
+            let j = joined(t, w);
+            print(len(j), " ", j == joined(t, w), " ", j == t, " ", j);
+        }
+    }
+}

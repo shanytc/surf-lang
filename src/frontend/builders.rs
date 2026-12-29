@@ -193,6 +193,49 @@ fn added(stmts: Vec<IRNode>, places: &HashMap<String, (String, String)>, functio
     out
 }
 
+/// The least and the greatest that whole number `e` can be, if that's seen from how it's made, whatever its variables hold
+/// and of whatever type: `97 + x % 26` is 72 to 122 (and, `x` never below 0, 97 at least). Of a number that wraps
+/// round on the way, what's left of it in 32 bits.
+fn range(e: &Expr) -> Option<(i64, i64)> {
+    const FAR: i64 = 1 << 20;
+    let near = |(least, most): (i64, i64)| (least >= -FAR && most <= FAR).then_some((least, most));
+    match e {
+        Expr::Literal(Literal::Int(n)) => near((*n, *n)),
+        Expr::Literal(Literal::Char(n)) => near((i64::from(*n), i64::from(*n))),
+        Expr::At { expr, .. } => range(expr),
+        Expr::Cast { expr, ty } => match ty {
+            Type::Int | Type::U32 | Type::Char | Type::I64 | Type::U64 => range(expr),
+            // (what's the same in a byte, signed or not)
+            Type::U8 | Type::I8 | Type::U16 | Type::I16 => range(expr).filter(|(least, most)| *least >= 0 && *most < 128),
+            _ => None,
+        },
+        Expr::Binary { left, op, right } => match (op, &**right) {
+            // (of either sign, as what's divided)
+            (Token::Percent, Expr::Literal(Literal::Int(n @ 1..=FAR))) => Some((1 - n, n - 1)),
+            (Token::Ampersand, Expr::Literal(Literal::Int(n @ 0..=FAR))) => Some((0, *n)),
+            (Token::Plus, _) => range(left).zip(range(right)).and_then(|(a, b)| near((a.0 + b.0, a.1 + b.1))),
+            (Token::Minus, _) => range(left).zip(range(right)).and_then(|(a, b)| near((a.0 - b.1, a.1 - b.0))),
+            _ => None,
+        },
+        // (what's left over of a 64-bit number divided by one written: its lower half, read as an int)
+        Expr::Unary { op: Token::Star, expr } => match &**expr {
+            Expr::Cast { expr, ty: Type::Pointer(to) } if matches!(**to, Type::Int | Type::U32) => match &**expr {
+                Expr::Call { name, args } if name == "__sf_wide_div" => match &args[..] {
+                    [_, Expr::Call { name: number, args: by }, _, _, Expr::Literal(Literal::Int(1)), ..] if number == "__sf_wide_set" => match by[..] {
+                        [_, Expr::Literal(Literal::Int(n @ 1..=FAR)), Expr::Literal(Literal::Int(0))] => Some((1 - n, n - 1)),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        },
+        Expr::Ternary { then, otherwise, .. } => range(then).zip(range(otherwise)).map(|(a, b)| (a.0.min(b.0), a.1.max(b.1))),
+        _ => None,
+    }
+}
+
 /// Statement `stmt`, which adds a piece to a string, writing it at `at` if it fits before `end`.
 fn piece(stmt: IRNode, at: &str, end: &str, function: &str, made: &mut usize, out: &mut Vec<IRNode>) {
     let IRNode::Assign { name: s, value: Expr::Call { name: way, mut args } } = stmt else { unreachable!("see `adds`") };
@@ -204,6 +247,8 @@ fn piece(stmt: IRNode, at: &str, end: &str, function: &str, made: &mut usize, ou
         "__sf_str_append_wide" => Type::U64,
         _ => Type::Int,
     };
+    // (a character seen to be ASCII: nothing to ask of it)
+    let ascii = way == "__sf_str_append_char" && range(&args[1]).is_some_and(|(least, most)| least >= 0 && most < 128);
     let simple = matches!(args[1], Expr::Literal(_)) || way == "__sf_str_append_wide";
     if !simple {
         out.push(IRNode::VarDecl(vec![Local { name: what.clone(), ty, init: None, data: None }]));
@@ -218,15 +263,16 @@ fn piece(stmt: IRNode, at: &str, end: &str, function: &str, made: &mut usize, ou
         "__sf_str_append_wide" => call("__sf_str_write_wide", vec![var(at), var(end), given.clone(), args[2].clone()]),
         _ => call("__sf_str_write", vec![var(at), var(end), given.clone()]),
     };
+    // (one function for each kind of piece, not put in place of its calls: a loop comes to it when the room is full)
+    args.insert(1, var(at));
     let otherwise = vec![
-        close(&s, at),
-        IRNode::Assign { name: s.clone(), value: Expr::Call { name: way, args } },
+        IRNode::Assign { name: s.clone(), value: Expr::Call { name: format!("{}_slow", way.replace("__sf_str_append", "__sf_str_built")), args } },
         assign(at, call("__sf_str_open", vec![var(&s)])),
         assign(end, call("__sf_str_open_end", vec![var(&s), var(at)])),
     ];
     // (a character: one byte, or it isn't written)
     if character {
-        let fits = call("__sf_str_fits_char", vec![var(at), var(end), given.clone()]);
+        let fits = if ascii { bin(var(at), Token::Less, var(end)) } else { call("__sf_str_fits_char", vec![var(at), var(end), given.clone()]) };
         let write = vec![IRNode::Store { dst: var(at), value: cast(given, Type::U8) }, assign(at, bin(var(at), Token::Plus, int(1)))];
         out.push(when(fits, write, Some(otherwise)));
         return;

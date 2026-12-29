@@ -259,6 +259,10 @@ def compare(surf, programs, level, cpu, times_run, rivals=None):
                         continue
                     out = str(Path(tmp) / f"{p}{v}-{name.replace(' ', '-').replace('/', '')}{EXE}")
                     line, env, *folder = command(p, v, out)
+                    if not shutil.which(line[0]):
+                        results[name] = "--"
+                        print(f"{p} ({name}): there's no {line[0]} here", file=sys.stderr)
+                        continue
                     # (built three times, the quickest counted: the first reads the compiler from the disk;
                     # Blood and Zig, which keep what they made, once)
                     for _ in range(1 if folder else 3):
