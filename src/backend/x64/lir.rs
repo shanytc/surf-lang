@@ -15249,8 +15249,9 @@ fn still_read(f: &Func, places: &[(usize, i64, i64)]) -> Vec<Vec<bool>> {
 /// the loop. A place in the frame is read before the loop only if the loop may read it before it
 /// writes it, and written back only where it may be read after (see `still_read`): a variable of
 /// the loop's body is neither. Loops inside others first, so the reads and writes before and after them can go on
-/// out. With `only`, only those places in the frame (and no global). The registers it makes.
-fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, HashSet<String>>, HashSet<String>), only: Option<&HashSet<usize>>) -> Vec<V> {
+/// out. With `only`, only those places in the frame (and no global), each with the value kept there, whose kind its register
+/// is of (an `f32` as it is: see `singles`). The registers it makes.
+fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, HashSet<String>>, HashSet<String>), only: Option<&HashMap<usize, V>>) -> Vec<V> {
     let escaping = escaping_places(f);
     let mut made = Vec::new();
     // (the ways into each block, looked for again only once a loop was changed)
@@ -15288,7 +15289,7 @@ fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, H
         }
         let key = |addr: &Addr| match addr {
             Addr { base: Base::Symbol(s), index: None, disp: 0 } if private.contains(s) && only.is_none() => Some(Kept::Global(s.clone())),
-            Addr { base: Base::Slot(slot), index: None, disp } if !escaping.contains(slot) && only.is_none_or(|only| only.contains(slot)) => Some(Kept::Frame(*slot, *disp)),
+            Addr { base: Base::Slot(slot), index: None, disp } if !escaping.contains(slot) && only.is_none_or(|only| only.contains_key(slot)) => Some(Kept::Frame(*slot, *disp)),
             _ => None,
         };
         // what it may keep: each with its bytes and whether it's a float, or None if it can't
@@ -15389,7 +15390,18 @@ fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, H
         }
         kept.sort();
         let weight = (f.blocks[head].weight / 8).max(1);
-        let regs: Vec<(Kept, u8, bool, V)> = kept.into_iter().map(|(k, size, float)| (k, size, float, if float { f.fresh_float(false) } else { f.fresh(size == 8, false) })).collect();
+        let regs: Vec<(Kept, u8, bool, V)> = kept
+            .into_iter()
+            .map(|(k, size, float)| {
+                let known = if let Kept::Frame(slot, _) = &k { only.and_then(|only| only.get(slot)) } else { None };
+                let r = match known {
+                    Some(v) => f.fresh_as(*v, false),
+                    None if float => f.fresh_float(false),
+                    None => f.fresh(size == 8, false),
+                };
+                (k, size, float, r)
+            })
+            .collect();
         made.extend(regs.iter().map(|(.., r)| *r));
         let at = |k: &Kept| match k {
             Kept::Global(s) => Addr::at(Base::Symbol(s.clone()), 0),
@@ -16186,7 +16198,7 @@ fn copies_seen_through(f: &mut Func) {
         while i < f.blocks[b].ins.len() {
             let (to, from) = match f.blocks[b].ins[i] {
                 Ins::Mov { dst, src: Op::R(src) } if f.wide[dst] == f.wide[src] && !f.float[dst] && !f.float[src] => (dst, src),
-                Ins::FMov { dst, src } => (dst, src),
+                Ins::FMov { dst, src } if f.single[dst] == f.single[src] => (dst, src),
                 _ => {
                     i += 1;
                     continue;
@@ -16253,7 +16265,7 @@ fn merge_copies(f: &mut Func) {
             let ins = &f.blocks[b].ins;
             let copy = match &ins[i] {
                 Ins::Mov { dst, src: Op::R(src) } if f.wide[*dst] == f.wide[*src] && !f.float[*dst] && !f.float[*src] => Some((*dst, *src)),
-                Ins::FMov { dst, src } => Some((*dst, *src)),
+                Ins::FMov { dst, src } if f.single[*dst] == f.single[*src] => Some((*dst, *src)),
                 _ => None,
             };
             let Some((to, from)) = copy else {
@@ -19959,7 +19971,7 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, HashSet<B>> {
                 // (a value kept in the frame for want of registers somewhere in the function is
                 // still kept in a register in each loop that uses it, read before the loop and
                 // written back after: it's in the frame only where registers run short)
-                let fresh: HashSet<usize> = kept_at.into_iter().filter(|(_, v)| !made.contains(v)).map(|(slot, _)| slot).collect();
+                let fresh: HashMap<usize, V> = kept_at.into_iter().filter(|(_, v)| !made.contains(v)).collect();
                 if !fresh.is_empty() {
                     made.extend(promote(f, &HashSet::default(), &(HashMap::default(), HashSet::default()), Some(&fresh)));
                     merge_copies(f);
@@ -22031,6 +22043,7 @@ impl Emit<'_, '_, '_> {
                 }
             }
             Ins::FMov { dst, src } => {
+                assert_eq!(self.f.single[*dst], self.f.single[*src], "internal error: an `f32` copied as a double, or a double as an `f32`");
                 if self.reg[*dst] != self.reg[*src] {
                     self.emit(&format!("movapd {}, {}", self.r(*dst, 8), self.r(*src, 8)));
                 }
