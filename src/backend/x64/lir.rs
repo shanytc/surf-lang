@@ -1800,6 +1800,11 @@ struct Kernel {
     pass: Option<Cc>,
     /// for the shorter code: two rounds at a time and none of one (the loop after does what's left)
     twice: bool,
+    /// one array only read, folded from two places at once, its two halves: how many elements each
+    /// has, and where each ends. The processor fetches both ahead: a tenth faster than from one
+    /// place where the numbers are in the third cache or further, and no slower where they're near
+    /// (a prefetch in each round is, by a seventh). Written before the last of what's read is.
+    halves: Option<[V; 3]>,
 }
 
 impl Kernel {
@@ -1840,11 +1845,37 @@ impl Kernel {
     }
 
     fn defs(&self) -> Few {
-        std::iter::once(self.counter_out).chain(self.folds.iter().map(|f| f.to)).collect()
+        std::iter::once(self.counter_out).chain(self.folds.iter().map(|f| f.to)).chain(self.halves.into_iter().flatten()).collect()
     }
 
     fn defs_mut(&mut self) -> Vec<&mut V> {
-        std::iter::once(&mut self.counter_out).chain(self.folds.iter_mut().map(|f| &mut f.to)).collect()
+        std::iter::once(&mut self.counter_out).chain(self.folds.iter_mut().map(|f| &mut f.to)).chain(self.halves.iter_mut().flatten()).collect()
+    }
+
+    /// How many rounds are done in one turn of a loop that only folds, each with registers of its
+    /// own to fold into, the first at `first_fold`.
+    fn turns(&self, first_fold: usize, small: bool) -> usize {
+        let turns = if self.twice {
+            4
+        } else if !small && self.stores.is_empty() && !self.folds.is_empty() && !self.values.contains(&Lanes::Counter) {
+            ((KERNEL_REGISTERS - first_fold) / self.folds.len()).min(4)
+        } else {
+            1
+        };
+        if self.halves.is_some() { turns & !1 } else { turns }
+    }
+
+    /// The registers of the values and the first of the folds' (see `lanes::registers`).
+    fn registers(&self) -> (Vec<usize>, usize) {
+        let ends: Vec<usize> = self.stores.iter().map(|(_, v)| *v).chain(self.folds.iter().map(|f| f.value)).collect();
+        lanes::registers(&self.values, &lane_rounds(&self.values), &ends)
+    }
+
+    /// The one array it reads, if it's one.
+    fn only_read(&self) -> Option<usize> {
+        let mut read = self.values.iter().filter_map(|v| if let Lanes::Load(n) = v { Some(*n) } else { None });
+        let first = read.next()?;
+        read.all(|n| n == first).then_some(first)
     }
 }
 
@@ -10258,7 +10289,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let swaps = self.v(false);
         self.emit(Ins::Mov { dst: swaps, src: Op::I(0) });
         let folds = vec![Folded { how: Fold::Sum, value: 0, from: swaps, to: swaps }];
-        self.emit(Ins::Vector(Box::new(Kernel { size: 4, lanes: 1, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![limit], arrays: vec![Addr::at(base, disp)], values: vec![Lanes::Load(0)], stores: vec![(0, 0)], folds, pass: Some(pass.cc), twice: false })));
+        self.emit(Ins::Vector(Box::new(Kernel { size: 4, lanes: 1, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![limit], arrays: vec![Addr::at(base, disp)], values: vec![Lanes::Load(0)], stores: vec![(0, 0)], folds, pass: Some(pass.cc), twice: false, halves: None })));
         for (name, k) in &pass.adds {
             let old = self.read(name);
             let old = self.reg(old, false);
@@ -10533,7 +10564,19 @@ impl<'c, 'a> Lower<'c, 'a> {
             _ => None,
         };
         let twice = self.f.small && ends_at.is_none() && self.summed(&plan);
-        self.emit(Ins::Vector(Box::new(Kernel { size: plan.size, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds, pass: None, twice })));
+        let mut kernel = Kernel { size: plan.size, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds, pass: None, twice, halves: None };
+        if kernel.stores.is_empty() && !kernel.folds.is_empty() && kernel.only_read().is_some() && kernel.turns(kernel.registers().1, self.f.small) >= 2 {
+            // (the least of its bounds is the one)
+            let least = kernel.lasts.iter().copied().reduce(|a, b| {
+                let (Op::R(first), second) = (if let Op::I(_) = a { b } else { a }, if let Op::I(_) = a { a } else { b }) else { return a };
+                let (dst, no) = (self.v(true), self.reg(second, true));
+                self.emit(Ins::Cmov { cc: Cc::L, wide: true, cmp: Cmp::Regs(first, second), dst, yes: first, no, long: false });
+                Op::R(dst)
+            });
+            kernel.lasts = least.into_iter().collect();
+            kernel.halves = Some([self.v(true), self.v(true), self.v(true)]);
+        }
+        self.emit(Ins::Vector(Box::new(kernel)));
         for (v, set, number) in any {
             let given = self.v(false);
             self.emit(Ins::Mov { dst: given, src: Op::I(number) });
@@ -10550,7 +10593,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.compare_branch(Cc::Ge, false, Op::R(counter), Op::I(last + lanes), done, tail);
             self.start(tail);
             self.emit(Ins::Mov { dst: counter, src: Op::I(last) });
-            self.emit(Ins::Vector(Box::new(Kernel { size: plan.size, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(last)], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false })));
+            self.emit(Ins::Vector(Box::new(Kernel { size: plan.size, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(last)], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, halves: None })));
             self.jump(done);
             self.start(done);
         }
@@ -10708,7 +10751,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let rounds = self.block();
         self.jump(rounds);
         self.start(rounds);
-        self.emit(Ins::Vector(Box::new(Kernel { size: 8, lanes, float: true, stride: step, store_at: plan.store_at.clone(), counter, counter_out: counter, lasts: vec![last], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false })));
+        self.emit(Ins::Vector(Box::new(Kernel { size: 8, lanes, float: true, stride: step, store_at: plan.store_at.clone(), counter, counter_out: counter, lasts: vec![last], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, halves: None })));
         self.depth -= 1;
         self.jump(skip);
         self.start(skip);
@@ -18817,7 +18860,16 @@ impl Graph {
                         }
                     }
                     // (a loop done in vector registers uses them all; a 16-byte move goes through xmm0)
-                    Ins::Vector(_) => changed = ALL_XMM,
+                    Ins::Vector(k) => {
+                        changed = ALL_XMM;
+                        // (and the halves' registers are written while the rest are still read)
+                        for d in k.halves.iter().flatten() {
+                            for u in uses.iter().filter(|u| !f.float[**u]) {
+                                put(&mut g.with[*d], *u);
+                                put(&mut g.with[*u], *d);
+                            }
+                        }
+                    }
                     Ins::Move16 { .. } => changed = bit(XMM),
                     Ins::Alike { .. } => changed = 0b11 << XMM,
                     Ins::Fill { to, from, .. } => {
@@ -20449,6 +20501,8 @@ impl Emit<'_, '_, '_> {
         };
         // (how many bytes from the counter's elements those read are: see `turns`)
         let moved = std::cell::Cell::new(0);
+        // (and the half they're from, by its end, if halves are read)
+        let half: std::cell::Cell<Option<V>> = std::cell::Cell::new(None);
         // the lanes a fold adds up in, and what goes to the variable (`movd`, `movq`)
         let lane = if size == 8 { 8 } else { 4 };
         let move_word = match (cpu, lane) {
@@ -20458,6 +20512,9 @@ impl Emit<'_, '_, '_> {
             _ => "vmovd",
         };
         let element = |emit: &Self, n: usize| {
+            if let (Some(end), Some([left, ..])) = (half.get(), k.halves) {
+                return sized(CodeGen::memory(emit.r(end, 8), Some((emit.r(left, 8), i64::from(size))), moved.get()));
+            }
             let addr = &k.arrays[n];
             let (base, disp) = match &addr.base {
                 Base::Reg(v) => (emit.r(*v, 8).to_string(), addr.disp),
@@ -20471,8 +20528,7 @@ impl Emit<'_, '_, '_> {
         // which values change from round to round
         let rounds = lane_rounds(&k.values);
         // (each value's register, and those after them, the folds')
-        let ends: Vec<usize> = k.stores.iter().map(|(_, v)| *v).chain(k.folds.iter().map(|f| f.value)).collect();
-        let (place, first_fold) = lanes::registers(&k.values, &rounds, &ends);
+        let (place, first_fold) = k.registers();
         let value = |emit: &Self, code: &mut VectorCode, v: usize| { let i = place[v]; match &k.values[v] {
             Lanes::Load(array) => code.line(format!("{moving} {}, {}", reg(i), element(emit, *array))),
             Lanes::Splat(Op::I(0)) => code.zero(i),
@@ -20591,15 +20647,9 @@ impl Emit<'_, '_, '_> {
         // of one round: a vector may come from memory each half cycle, but one sum takes them one
         // after another)
         let alone = k.twice;
-        let turns = if alone {
-            4
-        } else if !self.f.small && k.stores.is_empty() && !k.folds.is_empty() && !k.values.contains(&Lanes::Counter) {
-            ((KERNEL_REGISTERS - first_fold) / k.folds.len()).min(4)
-        } else {
-            1
-        };
+        let turns = k.turns(first_fold, self.f.small);
         if turns > 1 {
-            let ahead = (turns as i64 - 1) * k.lanes;
+            let ahead = if k.halves.is_some() { 0 } else { (turns as i64 - 1) * k.lanes };
             for turn in 1..turns {
                 for (n, fold) in k.folds.iter().enumerate() {
                     let acc = first_fold + turn * k.folds.len() + n;
@@ -20611,13 +20661,15 @@ impl Emit<'_, '_, '_> {
                     }
                 }
             }
-            code.line(format!("add r11, {ahead}"));
+            if ahead != 0 {
+                code.line(format!("add r11, {ahead}"));
+            }
             let (big, small) = (self.cg.new_label(), self.cg.new_label());
             let ends: Vec<String> = k.lasts.iter().map(|last| match last {
                 Op::R(v) => self.r(*v, 8).to_string(),
                 Op::I(c) => c.to_string(),
             }).collect();
-            for last in &ends {
+            for last in ends.iter().filter(|_| k.halves.is_none()) {
                 code.line(format!("cmp r11, {last}"));
                 code.line(format!("jg {small}"));
             }
@@ -20625,6 +20677,30 @@ impl Emit<'_, '_, '_> {
                 self.emit(&line);
             }
             self.to_a_boundary(k, size, ahead, &ends, first_fold, alone);
+            // (each half's elements, whole turns of them; its end; and they're counted up to nought.
+            // r11 is then where both are done)
+            let of_half = turns as i64 / 2 * k.lanes;
+            if let (Some([left, first, second]), Some(n)) = (k.halves, k.only_read()) {
+                let left = self.r(left, 8).to_string();
+                self.emit(&format!("mov {left}, {}", ends[0]));
+                self.emit(&format!("sub {left}, r11"));
+                self.emit(&format!("add {left}, {}", k.lanes));
+                self.emit(&format!("sar {left}, 1"));
+                self.emit(&format!("and {left}, {}", -of_half));
+                self.emit(&format!("jle {small}"));
+                for end in [first, second] {
+                    self.emit(&format!("add r11, {left}"));
+                    let addr = &k.arrays[n];
+                    let (base, disp) = match &addr.base {
+                        Base::Reg(v) => (self.r(*v, 8).to_string(), addr.disp),
+                        Base::Slot(slot) => ("rsp".to_string(), addr.disp + self.place_of(*slot)),
+                        Base::Incoming(_) | Base::Symbol(_) => unreachable!("a kernel's array starts from a register or the frame"),
+                    };
+                    let at = CodeGen::memory(&base, Some(("r11", i64::from(size))), disp);
+                    self.emit(&format!("lea {}, {at}", self.r(end, 8)));
+                }
+                self.emit(&format!("neg {left}"));
+            }
             self.emit(if alone { "align 32" } else { "align 64" });
             self.cg.place_label(&big);
             // (the lines this turn's will be 512 bytes on: the processor fetches ahead on its own, but
@@ -20634,7 +20710,7 @@ impl Emit<'_, '_, '_> {
             let mut read: Vec<usize> = k.values.iter().filter_map(|v| if let Lanes::Load(n) = v { Some(*n) } else { None }).collect();
             read.dedup();
             // (for the shorter code with SSE2 only: 319 ms for 365 there, but 317 for 291 with AVX2)
-            if bytes % 64 == 0 && read.len() == 1 && (!alone || cpu == Cpu::Sse2) {
+            if k.halves.is_none() && bytes % 64 == 0 && read.len() == 1 && (!alone || cpu == Cpu::Sse2) {
                 for line in 0..bytes / 64 {
                     let addr = &k.arrays[read[0]];
                     let (base, disp) = match &addr.base {
@@ -20647,14 +20723,26 @@ impl Emit<'_, '_, '_> {
                 }
             }
             for turn in 0..turns {
-                moved.set((turn as i64 * k.lanes - ahead) * i64::from(size));
+                match k.halves {
+                    Some([_, first, second]) => {
+                        half.set(Some(if turn < turns / 2 { first } else { second }));
+                        moved.set((turn % (turns / 2)) as i64 * k.lanes * i64::from(size));
+                    }
+                    None => moved.set((turn as i64 * k.lanes - ahead) * i64::from(size)),
+                }
                 folding(self, &mut code, turn);
             }
             moved.set(0);
-            code.line(format!("add r11, {}", turns as i64 * k.lanes));
-            for (n, last) in ends.iter().enumerate() {
-                code.line(format!("cmp r11, {last}"));
-                code.line(if n + 1 == ends.len() { format!("jle {big}") } else { format!("jg {small}") });
+            half.set(None);
+            if let Some([left, ..]) = k.halves {
+                code.line(format!("add {}, {of_half}", self.r(left, 8)));
+                code.line(format!("jne {big}"));
+            } else {
+                code.line(format!("add r11, {}", turns as i64 * k.lanes));
+                for (n, last) in ends.iter().enumerate() {
+                    code.line(format!("cmp r11, {last}"));
+                    code.line(if n + 1 == ends.len() { format!("jle {big}") } else { format!("jg {small}") });
+                }
             }
             for line in std::mem::take(&mut code.lines) {
                 self.emit(&line);
@@ -20665,7 +20753,9 @@ impl Emit<'_, '_, '_> {
                     code.bin(fold_op(fold.how), lane, width, first_fold + n, first_fold + n, first_fold + turn * k.folds.len() + n);
                 }
             }
-            code.line(format!("sub r11, {ahead}"));
+            if ahead != 0 {
+                code.line(format!("sub r11, {ahead}"));
+            }
             for last in ends.iter().filter(|_| !alone) {
                 code.line(format!("cmp r11, {last}"));
                 code.line(format!("jg {done}"));

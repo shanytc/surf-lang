@@ -1,0 +1,66 @@
+// Loops that only fold what they read from one array read it from two places at once, its two halves
+// (`Kernel::halves`): every length around a turn's, from any first element, of every size, for every fold.
+fn sum8(a: *u8, from: int, to: int) -> int { let s = 7; for i in from..to { s += a[i]; } return s; }
+fn sum32(a: *u32, from: int, to: int) -> u32 { let s: u32 = 7; for i in from..to { s += a[i]; } return s; }
+fn sum64(a: *u64, from: int, to: int) -> u64 { let s: u64 = 7; for i in from..to { s += a[i]; } return s; }
+fn largest(a: *int, from: int, to: int) -> int { let s = -5; for i in from..to { if a[i] > s { s = a[i]; } } return s; }
+fn least(a: *int, from: int, to: int) -> int { let s = 5; for i in from..to { if a[i] < s { s = a[i]; } } return s; }
+fn above(a: *int, from: int, to: int, k: int) -> int { let s = 0; for i in from..to { if a[i] > k { s++; } } return s; }
+fn there(a: *int, from: int, to: int, k: int) -> int { let s = 0; for i in from..to { if a[i] == k { s = 1; } } return s; }
+fn both(a: *int, from: int, to: int) -> int { let s = 0; let m = -9; for i in from..to { s += a[i] * 3; if a[i] > m { m = a[i]; } } return s ^ m; }
+fn mixed(a: *u32, from: int, to: int, k: u32) -> u32 { let s: u32 = 0; for i in from..to { s ^= (a[i] + k) & 0xFFFF; } return s; }
+fn upto(a: *int, n: int) -> int { let s = 0; for i in 0..=n { s += a[i]; } return s; }
+fn listed(a: list[int], n: int) -> int { let s = 0; for i in 0..n { s += a[i]; } return s; }
+fn listed64(a: list[u64]) -> u64 { let s: u64 = 0; for x in a { s += x; } return s; }
+fn listed8(a: list[u8]) -> int { let s = 0; for x in a { s += x; } return s; }
+
+fn main() {
+    let words: list[int] = [];
+    let wide: list[u64] = [];
+    let small: list[u8] = [];
+    let x: u32 = 2463534242;
+    for i in 0..2100 {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        words.push((x as int) div 4096);
+        wide.push((x as u64) * 1000003 + i as u64);
+        small.push((x >> 11) as u8);
+    }
+    let a: *int = &words[0];
+    let w: *u64 = &wide[0];
+    let b: *u8 = &small[0];
+    let all: u64 = 0;
+    for from in 0..4 {
+        let row: u64 = 0;
+        for n in 0..150 {
+            let to = from + n;
+            row = row * 31 + sum8(b, from, to) as u64;
+            row = row * 31 + sum32(a as *u32, from, to) as u64;
+            row = row * 31 + sum64(w, from, to);
+            row = row * 31 + largest(a, from, to) as u32 as u64;
+            row = row * 31 + least(a, from, to) as u32 as u64;
+            row = row * 31 + above(a, from, to, 1000) as u64;
+            row = row * 31 + there(a, from, to, words[(n * 7) % 150]) as u64;
+            row = row * 31 + both(a, from, to) as u32 as u64;
+            row = row * 31 + mixed(a as *u32, from, to, 77) as u64;
+            row = row * 31 + upto(a + from, n) as u32 as u64;
+            row = row * 31 + listed(words, to) as u32 as u64;
+        }
+        print(from, " ", row);
+        all = all * 1000003 + row;
+    }
+    for n in [1000, 1023, 1024, 1025, 1040, 1055, 1056, 1057, 2047, 2048, 2090] {
+        all = all * 31 + sum8(b, 1, n) as u64;
+        all = all * 31 + sum32(a as *u32, 1, n) as u64;
+        all = all * 31 + sum64(w, 3, n);
+        all = all * 31 + largest(a, 5, n) as u32 as u64;
+        all = all * 31 + above(a, 2, n, -1000) as u64;
+    }
+    print(all);
+    let t: u64 = 0;
+    while wide.len() > 0 {
+        t = t * 31 + listed64(wide) + listed8(small) as u64;
+        let cut = if wide.len() > 140 { 97 } else { 1 };
+        for i in 0..cut { wide.pop(); small.pop(); }
+    }
+    print(t);
+}
