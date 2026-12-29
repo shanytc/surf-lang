@@ -23591,9 +23591,13 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         // (addresses kept in the frame for nobody, and an index's upper half cleared: in every read of a list or a queue)
         write_only(&mut f);
         zeros_by_itself(&mut f);
+        // (and the text of a wrong index's error, which every read of a list had ready)
+        worked_out_there(&mut f);
+        leas(&mut f);
+        folded_addresses(&mut f);
+        scaled_indexes(&mut f);
         fuse(&mut f);
         bit_tests(&mut f);
-        leas(&mut f);
         tidy(&mut f);
         let reg = allocate(&mut f, os).unwrap_or_else(|_| panic!("internal error: a function made without pairs of doubles has some"));
         return emitted(cg, f, reg, name, windows);
@@ -23904,6 +23908,8 @@ mod tests {
         };
         let sum = read("fn sum(xs: list[int]) -> int { let t = 0; for i in 0..len(xs) { t += xs[i]; } return t; }\nfn main() { print(sum([1, 2, 3])); }", "sum");
         assert!(!sum.iter().any(|l| l.starts_with("call ")), "{sum:#?}");
+        // (each by one instruction, with nothing ready for a wrong index)
+        assert!(sum.iter().any(|l| l.contains("*4]")) && !sum.iter().any(|l| l.starts_with("lea ") && l.contains("lit")), "{sum:#?}");
         let part = read("fn main() { let xs: list[u64] = []; for i in 0..100 { xs.push((100 - i) as u64); } xs.sort(); print(xs[0]); }", "list_sort_part_of_u64_");
         let halves = |of: &[String]| matches!(of, [a, b] if a.starts_with("mov dword") && b.starts_with("mov ") && b.contains("dword [") && b.contains("+4]"));
         assert!(part.iter().any(|l| l.contains("qword [")) && !part.windows(2).any(halves), "{part:#?}");
