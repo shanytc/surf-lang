@@ -196,6 +196,12 @@ fn __sf_sort_small<T>(a: *T, n: int) {
 // The same as `array_radix` where the program is made small, with a third of its code.
 fn __sf_sort_digits<T>(a: *T, n: int, flip: T) {
     let spare: *T = malloc(n * sizeof(T));
+    __sf_sort_digits_in<T>(a, spare, n, flip);
+    free(spare);
+}
+
+// (with room for as many at `spare`)
+fn __sf_sort_digits_in<T>(a: *T, spare: *T, n: int, flip: T) {
     if n < 400 || !__sf_sort_nearly<T>(a, spare, n, flip) {
         let varied = flip ^ flip;
         for i in 1..n {
@@ -207,7 +213,6 @@ fn __sf_sort_digits<T>(a: *T, n: int, flip: T) {
         }
         __sf_sort_part<T>(a, spare, n, flip, high);
     }
-    free(spare);
 }
 
 // Numbers that differ in their `high` lowest bits only. More than the processor's cache holds are split
@@ -379,10 +384,11 @@ fn __sf_sort_nearly<T>(a: *T, spare: *T, n: int, flip: T) -> bool {
         }
         return false;
     }
+    // (with the places they were taken from, those after the ones kept, as the room that takes)
     if __sf_speed() != 0 {
-        array_radix<T>(spare, spare + out, out as int, flip);
+        array_radix<T>(spare, a + kept, out as int, flip);
     } else {
-        __sf_sort_digits<T>(spare, out as int, flip);
+        __sf_sort_digits_in<T>(spare, a + kept, out as int, flip);
     }
     // (from the greatest down: each goes behind those not yet moved)
     let to = n as u32;
