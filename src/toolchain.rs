@@ -520,6 +520,25 @@ pub fn objects_of(texts: &[String], runtime: Option<&str>) -> Option<Vec<Vec<u8>
     crate::fast::abreast(all.len(), |i| crate::assembler::assemble(all[i]).map_err(|what| crate::fast::done(&what)).ok()).into_iter().collect()
 }
 
+/// `objects_of` for a program made small, linked into `exe`: a file is whole pieces of 512 bytes, and what the last one
+/// of its code has left is for loops to start where they're the fastest (see `assembler::assemble_in_room`). None if it
+/// has to be made another way.
+pub fn small_program(texts: &[String], runtime: Option<&str>, libs: &[String], exe: &Path) -> Option<()> {
+    let objects = objects_of(texts, runtime)?;
+    let (ready, own_c) = (crate::ready::linked(), small_c(libs));
+    let program = linked(&objects, ready.as_ref(), None, own_c, exe).ok()?;
+    let texts: Vec<&str> = texts.iter().map(String::as_str).chain(runtime).collect();
+    let mut room = crate::linker::room_after_code(&program);
+    let mut better = None;
+    // (what's put after the code starts at 16s, which may take some of it)
+    while room > 0 && better.is_none() {
+        let Some(objects) = crate::assembler::assemble_in_room(&texts, room) else { break };
+        better = linked(&objects, ready.as_ref(), None, own_c, exe).ok().filter(|p| p.len() <= program.len());
+        room = room.saturating_sub(16);
+    }
+    std::fs::write(exe, better.unwrap_or(program)).ok()
+}
+
 /// Link `objects` into the program `exe` with the linker built into the compiler.
 pub fn link_objects<O: AsRef<[u8]> + Sync>(objects: &[O], libs: &[String], exe: &Path) -> Result<(), String> {
     link_here(objects, crate::ready::linked().as_ref(), None, small_c(libs), exe)
@@ -535,9 +554,14 @@ fn small_c(libs: &[String]) -> Option<crate::small_c::Forms> {
 }
 
 fn link_here<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::Linked>, exports: Option<&[String]>, small_c: Option<crate::small_c::Forms>, exe: &Path) -> Result<(), String> {
-    let name = file_name(exe).to_string();
-    let program = crate::linker::link(objects, ready, &|f| library_for(f).trim_end_matches(".lib").to_string() + ".dll", exports.map(|e| (name.as_str(), e)), small_c).map_err(|what| format!("the built-in linker doesn't know {what}"))?;
+    let program = linked(objects, ready, exports, small_c, exe)?;
     std::fs::write(exe, program).map_err(|e| format!("cannot write {}: {e}", exe.display()))
+}
+
+/// The bytes of the program `exe` made of `objects`.
+fn linked<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::Linked>, exports: Option<&[String]>, small_c: Option<crate::small_c::Forms>, exe: &Path) -> Result<Vec<u8>, String> {
+    let name = file_name(exe).to_string();
+    crate::linker::link(objects, ready, &|f| library_for(f).trim_end_matches(".lib").to_string() + ".dll", exports.map(|e| (name.as_str(), e)), small_c).map_err(|what| format!("the built-in linker doesn't know {what}"))
 }
 
 /// Link object files (in one folder) into an executable, as `link` does one.

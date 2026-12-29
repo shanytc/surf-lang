@@ -6,6 +6,9 @@
 use crate::fast::HashMap;
 use std::sync::OnceLock;
 
+mod room;
+pub use room::assemble_in_room;
+
 /// The object for assembly `text`, or what in it isn't known here.
 pub fn assemble(text: &str) -> Result<Vec<u8>, String> {
     assemble_like(text, None)
@@ -15,13 +18,7 @@ pub fn assemble(text: &str) -> Result<Vec<u8>, String> {
 /// two: `ml64` makes a few long that needn't be.
 #[doc(hidden)]
 pub fn assemble_like<'t>(text: &'t str, like: Option<&'t [u8]>) -> Result<Vec<u8>, String> {
-    let mut a = Assembler { like, ..Assembler::default() };
-    a.code.reserve(text.len() / 5);
-    a.points.reserve(text.len() / 200);
-    for line in text.lines() {
-        a.line(line).map_err(|what| format!("{what}: {}", line.trim()))?;
-    }
-    a.object()
+    Assembler { like, ..Assembler::default() }.read(text)?.object()
 }
 
 // ---- operands ----
@@ -471,6 +468,8 @@ struct Point {
 #[derive(Clone, Copy)]
 enum What {
     Label,
+    /// one with room before it for the code from so many points on to so many to be in few lines (see `room`)
+    Room(u32, u32),
     Align(u32),
     /// a jump: its condition (none for `jmp`), where to, whether it takes its long form
     Jump(Option<u8>, u32, bool),
@@ -505,6 +504,12 @@ struct Assembler<'t> {
     lines: bool,
     /// whether it isn't at all
     close: bool,
+    /// where the code is in the program's, if that's known, and how many bytes are before its first function
+    from: u32,
+    start: u32,
+    /// the points the code before doesn't go on to: after a `ret` or a `jmp`; whether that's so here
+    unreached: Vec<u32>,
+    ended: bool,
 }
 
 const UNKNOWN: &str = "the built-in assembler doesn't know this";
@@ -537,6 +542,9 @@ impl<'t> Assembler<'t> {
     }
 
     fn point(&mut self, what: What) -> u32 {
+        if self.ended && matches!(what, What::Label) {
+            self.unreached.push(self.points.len() as u32);
+        }
         self.points.push(Point { at: self.code.len() as u32, what });
         self.points.len() as u32 - 1
     }
@@ -599,7 +607,12 @@ impl<'t> Assembler<'t> {
                         Ok(())
                     }
                     "endp" => Ok(()),
-                    _ => self.instruction(word, rest),
+                    _ => {
+                        self.ended = false;
+                        self.instruction(word, rest)?;
+                        self.ended = matches!(word, "ret" | "jmp" | "ud2");
+                        Ok(())
+                    }
                 };
             }
             _ => {
@@ -1149,6 +1162,20 @@ impl<'t> Assembler<'t> {
         Ok(())
     }
 
+    fn read(mut self, text: &'t str) -> Done<Self> {
+        self.code.reserve(text.len() / 5);
+        self.points.reserve(text.len() / 200);
+        for line in text.lines() {
+            self.line(line).map_err(|what| format!("{what}: {}", line.trim()))?;
+        }
+        Ok(self)
+    }
+
+    /// What the code's section starts at a multiple of.
+    fn section_align(&self) -> u32 {
+        if self.lines { 64 } else if self.close { 1 } else { 16 }
+    }
+
     // ---- the object's file ----
 
     /// Where each point of the code ends up (its first byte), each jump as short as where it goes allows, and
@@ -1170,7 +1197,7 @@ impl<'t> Assembler<'t> {
             for point in &mut self.points {
                 let now = point.at + more;
                 more += match &mut point.what {
-                    What::Label => 0,
+                    What::Label | What::Room(..) => 0,
                     What::Align(n) => now.next_multiple_of(*n) - now,
                     What::Jump(cond, _, long) => {
                         *long = matches!(like.get(now as usize), Some(0x0f | 0xe9));
@@ -1180,7 +1207,8 @@ impl<'t> Assembler<'t> {
             }
         }
         // (a jump that has become long stays so: each time round makes some so, or none and it's done)
-        let mut length = lay(&self.points, &mut places);
+        let ahead = (self.from, self.start);
+        let mut length = lay(&self.points, &mut places, ahead);
         loop {
             let mut grown = false;
             for i in 0..self.points.len() {
@@ -1193,7 +1221,7 @@ impl<'t> Assembler<'t> {
             if !grown {
                 break;
             }
-            length = lay(&self.points, &mut places);
+            length = lay(&self.points, &mut places, ahead);
         }
         if self.like.is_some() {
             return Ok((places, length + self.code.len() as u32));
@@ -1214,12 +1242,12 @@ impl<'t> Assembler<'t> {
             }
             tries -= 1;
             self.points[i].what = What::Jump(cond, symbol, false);
-            let shorter = lay(&self.points, &mut places);
+            let shorter = lay(&self.points, &mut places, ahead);
             if (0..self.points.len()).all(|k| reaches(&self.points, &places, &to, k)) {
                 length = shorter;
             } else {
                 self.points[i].what = What::Jump(cond, symbol, true);
-                lay(&self.points, &mut places);
+                lay(&self.points, &mut places, ahead);
             }
         }
         Ok((places, length + self.code.len() as u32))
@@ -1236,6 +1264,8 @@ impl<'t> Assembler<'t> {
         let mut relocations: Vec<(u32, u32, u16)> = Vec::with_capacity(self.code_fixups.len());
         let mut used = vec![false; self.symbols.len()];
         let mut fixups = self.code_fixups.iter().peekable();
+        // (what stops the program, between functions)
+        code.resize(self.start as usize, 0xcc);
         let mut from = 0;
         for (i, point) in self.points.iter().enumerate().map(|(i, p)| (i, Some(p))).chain([(self.points.len(), None)]) {
             let to = point.map_or(self.code.len(), |p| p.at as usize);
@@ -1254,11 +1284,14 @@ impl<'t> Assembler<'t> {
                 }
             }
             let Some(point) = point else { break };
-            debug_assert_eq!(code.len() as u32, places[i]);
+            debug_assert!(code.len() as u32 == places[i] || matches!(point.what, What::Room(..)));
             match point.what {
                 What::Label => {}
-                What::Align(n) => {
-                    let room = code.len().next_multiple_of(n as usize) - code.len();
+                What::Room(..) | What::Align(_) => {
+                    let room = match point.what {
+                        What::Align(n) => code.len().next_multiple_of(n as usize) - code.len(),
+                        _ => places[i] as usize - code.len(),
+                    };
                     for _ in 0..room / 15 {
                         code.extend(PADDING[15]);
                     }
@@ -1375,12 +1408,20 @@ impl<'t> Assembler<'t> {
 }
 
 /// Where each of `points` is; how many bytes its jumps and what aligns it add to the code.
-fn lay(points: &[Point], places: &mut [u32]) -> u32 {
-    let mut more = 0;
-    for (point, place) in points.iter().zip(places) {
+/// (`from`: where the code is; `start`: how many bytes come first.)
+fn lay(points: &[Point], places: &mut [u32], (from, start): (u32, u32)) -> u32 {
+    let mut more = start;
+    for (i, (point, place)) in points.iter().zip(places).enumerate() {
         *place = point.at + more;
         more += match point.what {
             What::Label => 0,
+            What::Room(first, last) => {
+                let size = |points: &[Point]| points[points.len() - 1].at - points[0].at + points[..points.len() - 1].iter().map(|p| if let What::Jump(cond, _, long) = p.what { jump_size(cond, long) } else { 0 }).sum::<u32>();
+                let (first, last) = (i + first as usize, i + last as usize);
+                let by = room::moved(from + *place + size(&points[i..=first]), size(&points[first..=last]));
+                *place += by;
+                by
+            }
             What::Align(n) => place.next_multiple_of(n) - *place,
             What::Jump(cond, _, long) => jump_size(cond, long),
         };

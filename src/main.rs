@@ -574,9 +574,14 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     }
     // (a small one's: its objects needn't be files either)
     if recorded && parts.len() == 1 {
-        let objects = toolchain::objects_of(&parts, runtime);
-        surf_lang::fast::done("assembled");
-        if objects.is_some_and(|objects| toolchain::link_objects(&objects, &libs, &output).is_ok()) {
+        let done = if o.opt == Opt::Os {
+            toolchain::small_program(&parts, runtime, &libs, &output).is_some()
+        } else {
+            let objects = toolchain::objects_of(&parts, runtime);
+            surf_lang::fast::done("assembled");
+            objects.is_some_and(|objects| toolchain::link_objects(&objects, &libs, &output).is_ok())
+        };
+        if done {
             surf_lang::fast::done("linked");
             eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
             return Ok(Some(output));

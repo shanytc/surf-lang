@@ -39,6 +39,13 @@ struct Object<'o> {
 
 type Done<T> = Result<T, String>;
 
+/// How many bytes the last piece of `program`'s code (what `link` gives) has left.
+pub fn room_after_code(program: &[u8]) -> u32 {
+    // (its first section's size: after the header and the table of what's where)
+    let size = u32_at(program, 60).and_then(|header| u32_at(program, header as usize + 24 + 240 + 8)).unwrap_or(0);
+    size.next_multiple_of(PIECE as u32) - size
+}
+
 fn u16_at(data: &[u8], at: usize) -> Done<u16> {
     data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]])).ok_or_else(|| "an object cut short".to_string())
 }
