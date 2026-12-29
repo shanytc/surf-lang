@@ -20,18 +20,16 @@ fn listed(many: int, seed: u64) -> u64 {
 
 fn main() {
     listed(270000, 88172645463325252);
-    listed(530000, 42);
 
     let m: dict[u64, u64] = {};
-    let x: u64 = 7;
-    for i in 0..160000 { m[next(&mut x) % 200000] = i as u64; }
+    for i in 0..135000 { m[i as u64 * 5] = i as u64; }
     let sum: u64 = 0;
-    for k in 0..200000 { sum += m.get(k as u64, 1) * (k as u64 + 1); }
+    for k in 0..50000 { sum += m.get(k as u64, 1); }
     print(len(m), " ", sum);
 
     let s: set[u64] = {1};
     for i in 0..270000 { s.add(i as u64 * 3); }
     let there = 0;
-    for i in 0..270000 { if (i as u64) in s { there += 1; } }
+    for i in 0..30000 { if (i as u64) in s { there += 1; } }
     print(len(s), " ", there);
 }

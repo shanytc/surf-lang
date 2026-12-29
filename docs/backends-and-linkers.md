@@ -124,7 +124,8 @@ It has `printf`, `sprintf`, `puts`, `malloc` and what goes with it, `memcpy` and
 `atexit`, `write`, `read`, `signal`, `time`, `usleep` and a few more. A program that uses more (threads, files,
 floats in C's own `printf`, keys read as they're pressed) is made by NASM and the system's `cc`, with libc, and
 needs both installed; `-v` says which function it was. So is one built with `-b`, `-l`, `--assembler` or
-`--linker-path`. What it prints is the same either way: the tests build every program both ways.
+`--linker-path`, and one with loops for `--cpu avx512`, whose instructions the built-in assembler doesn't know
+yet. What it prints is the same either way: the tests build every program both ways.
 
 ### Defaults: each backend's own toolchain
 

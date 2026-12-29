@@ -130,12 +130,13 @@ pub fn every_level() -> &'static [Config] {
 }
 
 /// Every configuration of `every_level`, and on 64-bit Linux Surf's own way of making a program, all in the compiler, at
-/// the same levels (see `Config::made_here`): what `surf prog.sf` does there.
+/// the same levels (see `Config::made_here`): what `surf prog.sf` does there. (Not for AVX-512, whose instructions its
+/// assembler doesn't know: `surf` makes such a program with NASM and `cc`, which is another of these.)
 pub fn every_way() -> &'static [Config] {
     static ALL: OnceLock<Vec<Config>> = OnceLock::new();
     ALL.get_or_init(|| {
         let mut all = every_level().to_vec();
-        let others: Vec<Config> = all.iter().filter(|c| c.target == Target::LINUX_X64 && c.backend == Backend::NASM).copied().collect();
+        let others: Vec<Config> = all.iter().filter(|c| c.target == Target::LINUX_X64 && c.backend == Backend::NASM && c.cpu != Cpu::Avx512).copied().collect();
         all.extend(others.into_iter().map(|c| Config { backend: Backend::MASM32, linker: Linker::Surf, ..c }));
         all
     })
