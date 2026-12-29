@@ -166,7 +166,8 @@ fn laid_out(objects: &mut [Object]) -> [usize; 4] {
     let mut sizes = [0usize; 4];
     for section in objects.iter_mut().flat_map(|o| &mut o.sections).flatten() {
         let size = &mut sizes[section.part as usize];
-        section.at = size.next_multiple_of(section.align);
+        // (one with nothing in it takes no room, for where it would start either)
+        section.at = if section.size == 0 { *size } else { size.next_multiple_of(section.align) };
         *size = section.at + section.size;
     }
     sizes
@@ -326,6 +327,8 @@ pub fn link_linux<O: AsRef<[u8]> + Sync>(objects: &[O], forms: Option<crate::sma
         out.resize(data_file, 0);
         put(&mut out, &read, &filled, Part::Data, data_file, 0);
     }
+    // (the header's word for how much of it goes to memory)
+    debug_assert_eq!(out.len(), if sizes[1] > 0 { data_file + sizes[1] } else { first });
     Ok(out)
 }
 
