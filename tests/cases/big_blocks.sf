@@ -1,0 +1,37 @@
+// Lists, maps and sets that grow past 4 MB, where Linux is asked for pages of 2 MB (see `__sf_pages_slow` in strings.sf):
+// every value is still there after each growth, a sort's spare block too, and blocks given back are had again.
+fn next(x: &mut u64) -> u64 {
+    *x ^= *x << 13; *x ^= *x >> 7; *x ^= *x << 17;
+    return *x;
+}
+
+fn listed(many: int, seed: u64) -> u64 {
+    let x = seed;
+    let xs: list[u64] = [];
+    for i in 0..many { xs.append(next(&mut x) >> 20); }
+    let sum: u64 = 0;
+    for v in xs { sum = sum * 31 + v; }
+    xs.sort();
+    let wrong = 0;
+    for i in 1..many { if xs[i] < xs[i - 1] { wrong += 1; } }
+    print(many, " ", sum, " ", xs[0], " ", xs[many - 1], " ", wrong);
+    return sum;
+}
+
+fn main() {
+    listed(270000, 88172645463325252);
+    listed(530000, 42);
+
+    let m: dict[u64, u64] = {};
+    let x: u64 = 7;
+    for i in 0..160000 { m[next(&mut x) % 200000] = i as u64; }
+    let sum: u64 = 0;
+    for k in 0..200000 { sum += m.get(k as u64, 1) * (k as u64 + 1); }
+    print(len(m), " ", sum);
+
+    let s: set[u64] = {1};
+    for i in 0..270000 { s.add(i as u64 * 3); }
+    let there = 0;
+    for i in 0..270000 { if (i as u64) in s { there += 1; } }
+    print(len(s), " ", there);
+}

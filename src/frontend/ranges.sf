@@ -106,6 +106,9 @@ fn __sf_sort_less<T>(from: *T, to: *T, less: fn(T, T) -> bool) {
         }
     }
     let spare: *T = malloc(n * sizeof(T));
+    if __sf_linux() != 0 && n > 4194304 div (sizeof(T) | 1) {
+        __sf_pages_slow(spare as *u8, (n * sizeof(T)) as *u8);
+    }
     if __sf_held(&from[0]) == 0 {
         __sf_sort_runs<T>(from, spare, n, false, less);
     } else {

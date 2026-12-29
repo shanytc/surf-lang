@@ -184,6 +184,9 @@ impl<K, V> Map<K, V> {
         } else {
             entries = realloc(self.entries, room * sizeof(MapEntry<K, V>));
         }
+        if __sf_linux() != 0 && self.room > 2097152 div sizeof(MapEntry<K, V>) {
+            __sf_pages_joined_slow(entries as *u8, (self.room * sizeof(MapEntry<K, V>)) as *u8);
+        }
         // (cleared if a key or a value put there lets go of what was there: see `__sf_held`;
         // a value of zeros is given each key as it's added, see `place`)
         if __sf_held(&entries[0]) != 0 {

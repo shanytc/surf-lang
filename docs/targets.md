@@ -103,6 +103,14 @@ On 32-bit targets ints and pointers are both 4 bytes. On 64-bit targets:
 The same test suite runs on every target and checks each against C, so a program prints the same
 thing whichever target builds it.
 
+## Big blocks of memory on Linux
+
+Linux gives a program its memory in pages of 4 KB, and pages of 2 MB only where it asks. A Surf program for
+Linux asks for each block of 4 MB or more that a list, a map, a set or a sort takes: there are far fewer
+pages for the system to hand out and for the CPU to look up, so a program that sorts or looks things up
+in tens of megabytes is often a fifth to a half quicker. (Up to 2 MB of a list's room that isn't used yet may be held for it.)
+A system that has no such pages, or has them switched off, gives the usual ones.
+
 ## Text on a Windows console
 
 Strings and characters are UTF-8, but a Windows console reads a program's output in its code page,

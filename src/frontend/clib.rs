@@ -84,7 +84,7 @@ pub fn may_change(name: &str) -> bool {
 const SYSTEM: &[&str] = &[
     // POSIX
     "read", "write", "open", "close", "lseek", "usleep", "sleep", "nanosleep", "getpid", "sysconf", "isatty", "fileno", "tcgetattr", "tcsetattr",
-    "fcntl", "select", "poll", "ioctl", "gettimeofday", "clock_gettime", "sigaction", "sigemptyset", "sched_yield", "pthread_create",
+    "fcntl", "select", "poll", "ioctl", "gettimeofday", "clock_gettime", "sigaction", "sigemptyset", "sched_yield", "madvise", "pthread_create",
     "pthread_join", "pthread_detach", "pthread_exit", "pthread_self", "pthread_equal", "pthread_mutex_init", "pthread_mutex_lock",
     "pthread_mutex_trylock", "pthread_mutex_unlock", "pthread_mutex_destroy", "pthread_cond_init", "pthread_cond_wait", "pthread_cond_timedwait",
     "pthread_cond_signal", "pthread_cond_broadcast", "pthread_cond_destroy", "pthread_once", "pthread_key_create", "pthread_getspecific",
@@ -114,7 +114,7 @@ const CALLED: &[&str] = &[
     "GetStdHandle", "QueryPerformanceCounter", "ReleaseSRWLockExclusive", "Sleep", "SleepConditionVariableSRW", "TryAcquireSRWLockExclusive",
     "WaitForSingleObject", "WakeAllConditionVariable", "WakeConditionVariable", "WideCharToMultiByte", "WriteFile", "_vscprintf", "_vsnprintf", "abs",
     "acos", "atan2", "atexit", "calloc", "ceil", "clock_gettime", "cos", "exit", "exp", "fabs", "fflush", "floor", "fmod", "free", "getchar", "hypot",
-    "log", "malloc", "memcmp", "memcpy", "memmove", "memset", "modf", "pow", "printf", "pthread_cond_broadcast", "pthread_cond_destroy",
+    "log", "madvise", "malloc", "memcmp", "memcpy", "memmove", "memset", "modf", "pow", "printf", "pthread_cond_broadcast", "pthread_cond_destroy",
     "pthread_cond_init", "pthread_cond_signal", "pthread_cond_wait", "pthread_create", "pthread_detach", "pthread_join", "pthread_mutex_destroy",
     "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock", "pthread_self", "realloc", "sched_yield", "sin",
     "sprintf", "sqrt", "strlen", "strtod", "sysconf", "time", "write",
@@ -147,7 +147,7 @@ pub fn missing_on_windows(name: &str) -> bool {
     ];
     const POSIX: &[&str] = &[
         "usleep", "sleep", "nanosleep", "sysconf", "tcgetattr", "tcsetattr", "fcntl", "select", "poll", "ioctl", "gettimeofday", "clock_gettime",
-        "sigaction", "sigemptyset", "sched_yield",
+        "sigaction", "sigemptyset", "sched_yield", "madvise",
     ];
     C.contains(&name) || POSIX.contains(&name) || ["thrd_", "mtx_", "cnd_", "tss_", "pthread_"].iter().any(|p| name.starts_with(p))
 }

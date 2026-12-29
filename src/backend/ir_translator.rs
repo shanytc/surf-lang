@@ -255,6 +255,9 @@ impl IRTranslator {
         opt: Opt,
         cpu: Cpu) -> Option<(String, Vec<String>)> {
         let mut nodes = nodes;
+        if target.os != Os::Linux {
+            crate::frontend::optimize::without_linux(&mut nodes);
+        }
         // (the runtime's functions made ahead: all of them, see `ready`)
         let making = crate::ready::making();
         let mut varying: crate::fast::HashSet<String> = Default::default();
@@ -283,7 +286,8 @@ impl IRTranslator {
             }
             None => (nodes, functions),
         };
-        crate::frontend::optimize::speed(&mut chosen, opt != Opt::Os, target.is_64_bit() && cpu >= Cpu::Avx2, shared.is_some(), if target.is_64_bit() { 8 } else { 4 });
+        let pointer = if target.is_64_bit() { 8 } else { 4 };
+        crate::frontend::optimize::speed(&mut chosen, opt != Opt::Os, target.is_64_bit() && cpu >= Cpu::Avx2, shared.is_some(), target.os == Os::Linux, pointer);
         // (its loops through lists made quick: see `list_loops`)
         let mut chosen = if opt >= Opt::O1 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
         // (what every caller of a function tells it the same built into it: see `told`)

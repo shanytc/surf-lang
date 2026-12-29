@@ -391,6 +391,9 @@ fn list_sort<T>(xs: List<T>) {
         return;
     }
     let spare: *T = malloc((xs.count + 1) * sizeof(T));
+    if __sf_linux() != 0 && xs.count > 4194304 div (sizeof(T) | 1) {
+        __sf_pages_slow(spare as *u8, (xs.count * sizeof(T)) as *u8);
+    }
     if !array_sort_whole<T>(xs.items, xs.count, spare) {
         list_sort_part<T>(xs, 0, xs.count, spare);
     }

@@ -148,17 +148,20 @@ __sf_big_min;q;a:*int,b:*int,out:*int,with_sign:int,n:int;*int;__sf_big_cmp __sf
 __sf_big_max;q;a:*int,b:*int,out:*int,with_sign:int,n:int;*int;__sf_big_cmp __sf_big_copy __sf_big_copy
 __sf_snprintf;q;to:*u8,room:int,format:*u8,list:*u8;int;
 __sf_block;q;size:*u8;*u8;__sf_run_more_slow
-__sf_grown;;old:*u8,size:*u8,used:*u8,room:*u8,clear:bool;*u8;__sf_big __sf_big_kept __sf_big_more_slow __sf_speed __sf_wide_add __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_sub;__sf_big __sf_big_kept __sf_big_more_slow __sf_speed __sf_wide_from_int __sf_wide_from_int __sf_wide_from_int __sf_wide_sub
+__sf_grown;;old:*u8,size:*u8,used:*u8,room:*u8,clear:bool;*u8;__sf_big __sf_big_kept __sf_big_more_slow __sf_linux __sf_linux __sf_pages_slow __sf_pages_slow __sf_speed __sf_wide_add __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_sub;__sf_big __sf_big_kept __sf_big_more_slow __sf_linux __sf_linux __sf_pages_slow __sf_pages_slow __sf_speed __sf_wide_from_int __sf_wide_from_int __sf_wide_from_int __sf_wide_sub
 __sf_big_more_slow;q;bytes:i64;;__sf_bigs_free_slow __sf_copy __sf_copy __sf_wide_add __sf_wide_add __sf_wide_add __sf_wide_cmp __sf_wide_cmp __sf_wide_set __sf_wide_shl __sf_wide_shr __sf_wide_sub
 __sf_bigs_free_slow;q;;;__sf_copy __sf_index __sf_index __sf_index __sf_wide_set
 __sf_speed;sq;;int;
+__sf_linux;sq;;int;
+__sf_pages_slow;q;block:*u8,size:*u8;;__sf_copy __sf_wide_add __sf_wide_add __sf_wide_and __sf_wide_and __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_neg __sf_wide_set __sf_wide_set __sf_wide_set __sf_wide_sub __sf_zero;__sf_copy __sf_wide_add __sf_wide_add __sf_wide_and __sf_wide_and __sf_wide_from_int __sf_wide_from_int __sf_wide_from_int __sf_wide_neg __sf_wide_set __sf_wide_set __sf_wide_set __sf_wide_sub __sf_zero
+__sf_pages_joined_slow;q;block:*u8,used:*u8;;__sf_copy __sf_copy __sf_wide_add __sf_wide_add __sf_wide_and __sf_wide_and __sf_wide_cmp __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_neg __sf_wide_neg __sf_wide_set __sf_wide_set __sf_wide_set __sf_wide_sub __sf_zero __sf_zero;__sf_copy __sf_copy __sf_wide_add __sf_wide_add __sf_wide_and __sf_wide_and __sf_wide_cmp __sf_wide_from_int __sf_wide_from_int __sf_wide_from_int __sf_wide_neg __sf_wide_neg __sf_wide_set __sf_wide_set __sf_wide_set __sf_wide_sub __sf_zero __sf_zero
 __sf_fma;sq;;int;
 __sf_checks;sq;;int;
 __sf_collections;sq;;int;
 __sf_floats;sq;;int;
 __sf_big_kept;q;room:*u8;*u8;__sf_copy __sf_copy __sf_index __sf_index __sf_index __sf_index __sf_wide_add __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_sub;__sf_copy __sf_copy __sf_index __sf_index __sf_index __sf_index __sf_wide_add __sf_wide_from_int __sf_wide_from_int __sf_wide_sub
 __sf_big_times;q;room:*u8;int;__sf_copy __sf_index __sf_wide_cmp __sf_wide_cmp __sf_wide_cmp __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_mul __sf_wide_mul __sf_wide_set __sf_wide_set __sf_zero;__sf_copy __sf_index __sf_wide_cmp __sf_wide_cmp __sf_wide_cmp __sf_wide_from_int __sf_wide_from_int __sf_wide_from_int __sf_wide_from_int __sf_wide_mul __sf_wide_mul __sf_wide_set __sf_wide_set __sf_zero
-__sf_big;;old:*u8,size:*u8,room:*u8,copy:bool;*u8;__sf_big_kept __sf_big_more_slow __sf_copy __sf_copy __sf_copy __sf_grown __sf_index __sf_index __sf_index __sf_wide_add __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_sub;__sf_big_kept __sf_big_more_slow __sf_copy __sf_copy __sf_copy __sf_grown __sf_index __sf_index __sf_index __sf_wide_add __sf_wide_from_int __sf_wide_from_int __sf_wide_from_int __sf_wide_sub
+__sf_big;;old:*u8,size:*u8,room:*u8,copy:bool;*u8;__sf_big_kept __sf_big_more_slow __sf_copy __sf_copy __sf_copy __sf_grown __sf_index __sf_index __sf_index __sf_linux __sf_pages_slow __sf_wide_add __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_sub;__sf_big_kept __sf_big_more_slow __sf_copy __sf_copy __sf_copy __sf_grown __sf_index __sf_index __sf_index __sf_linux __sf_pages_slow __sf_wide_add __sf_wide_from_int __sf_wide_from_int __sf_wide_from_int __sf_wide_sub
 __sf_list_block;;size:*u8;*u8;__sf_big __sf_block
 __sf_list_block_free;;block:*u8,size:*u8;;__sf_big __sf_block_free
 __sf_run_more_slow;q;held:int;*u8;

@@ -83,9 +83,17 @@ fn __sf_grown(old: *u8, size: *u8, used: *u8, room: *u8, clear: bool) -> *u8 {
         __sf_big_more_slow((room as i64) - (size as i64));
     }
     if !clear {
+        if __sf_linux() != 0 && room >= 4194304 as *u8 {
+            let moved: *u8 = realloc(old, room);
+            __sf_pages_slow(moved, room);
+            return moved;
+        }
         return realloc(old, room);
     }
     let made: *u8 = calloc(1, room);
+    if __sf_linux() != 0 && room >= 4194304 as *u8 {
+        __sf_pages_slow(made, room);
+    }
     memcpy(made, old, used);
     free(old);
     return made;
@@ -123,6 +131,32 @@ fn __sf_bigs_free_slow() {
 // made; this is for a backend that doesn't (it's the fast way).
 fn __sf_speed() -> int {
     return 1;
+}
+
+// 1 in a program for Linux, else 0: put in place of each call as `__sf_speed`'s is. (Asked first thing in an `if`, with no
+// `else`: a program for another system has none of what's in it, see `optimize::without_linux`.)
+fn __sf_linux() -> int {
+    return 0;
+}
+
+// Block `block` of `size` bytes, 4 MB or more, not written yet: its memory asked of Linux in pages of 2 MB rather than of 4 KB
+// (14: `MADV_HUGEPAGE`), 512 times fewer to be given and for the CPU to look up. It gives a program them only if it
+// asks. (All the block's own pages are asked for: a part would make two of what the system keeps as one, and
+// `realloc` couldn't move it without a copy then.)
+fn __sf_pages_slow(block: *u8, size: *u8) {
+    let past = (block as i64) & 4095i64;
+    madvise(((block as i64) - past) as *u8, ((size as i64) + past + 4095i64 & -4096i64) as *u8, 14);
+}
+
+// The first `used` bytes of block `block`, moved there with the pages of 4 KB they were in, put in pages of 2 MB (25:
+// `MADV_COLLAPSE`, which a Linux before 6.1 says no to, and nothing is changed): for a map's or a set's, read all over.
+// (Whole ones only: what isn't used yet takes no memory.)
+fn __sf_pages_joined_slow(block: *u8, used: *u8) {
+    let from = (block as i64) + 2097151i64 & -2097152i64;
+    let to = (block as i64) + (used as i64) & -2097152i64;
+    if to > from {
+        madvise(from as *u8, (to - from) as *u8, 25);
+    }
 }
 
 // 1 where `__sf_muladd` and `__sf_nmuladd` round once (64-bit programs for AVX2), else 0: put in place
@@ -205,6 +239,9 @@ fn __sf_big(old: *u8, size: *u8, room: *u8, copy: bool) -> *u8 {
                 __sf_big_more_slow(room as i64);
             }
             made = malloc(room);
+            if __sf_linux() != 0 && room >= 4194304 as *u8 {
+                __sf_pages_slow(made, room);
+            }
         }
         if copy && old != null {
             memcpy(made, old, size);

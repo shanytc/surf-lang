@@ -30,6 +30,42 @@ use super::{Expr, IRNode, Literal, PrintArg, Token, Type};
 /// Where the runtime's `__sf_blocks_off` is (see `strings.sf`).
 const BLOCKS_OFF: &str = "__sf_g___sf_blocks_off";
 
+/// Program `nodes` for another system than Linux: without what Surf's libraries do for that one alone, which is all in
+/// `if __sf_linux() != 0 && ..` (see `strings.sf`), nor the functions only called there.
+pub fn without_linux(nodes: &mut Vec<IRNode>) {
+    fn asks(e: &Expr) -> bool {
+        match e {
+            Expr::Binary { left, .. } => asks(left),
+            Expr::Call { name, args } => name == "__sf_linux" && args.is_empty(),
+            _ => false,
+        }
+    }
+    fn settle(body: &mut Vec<IRNode>) {
+        body.retain(|n| !matches!(n, IRNode::If { cond, .. } if asks(cond)));
+        for n in body {
+            match n {
+                IRNode::If { then_branch, else_branch, .. } => {
+                    settle(then_branch);
+                    else_branch.iter_mut().for_each(settle);
+                }
+                IRNode::Loop { body, step, .. } => {
+                    settle(body);
+                    settle(step);
+                }
+                _ => {}
+            }
+        }
+    }
+    nodes.retain(|n| !matches!(n, IRNode::Function { name, .. } if super::runtime::OF_LINUX.contains(&name.as_str())));
+    crate::fast::parts_mut(nodes, |part| {
+        for node in part {
+            if let IRNode::Function { body, .. } = node {
+                settle(body);
+            }
+        }
+    });
+}
+
 /// Program `nodes` with each call of `__sf_speed()` (see `strings.sf`) the number it is: 1 where the
 /// code is made for speed, else 0 (for size, `-Os`), so the code the libraries choose for the
 /// other is left out (with the functions only it calls).
@@ -40,26 +76,37 @@ const BLOCKS_OFF: &str = "__sf_g___sf_blocks_off";
 /// (And each size of a pointer, `pointer` bytes: what the libraries do for the other processors is left out too.)
 /// (And whether small blocks are the system's heap's, `__sf_blocks_off`, 0 in a program that never starts a thread:
 /// it has nothing else that sets it.)
-pub fn speed(nodes: &mut [IRNode], fast: bool, fused: bool, shared: bool, pointer: i64) {
-    fn expr(e: &mut Expr, fast: bool, fused: bool, shared: bool, collections: bool, threads: bool, pointer: i64) {
+/// (And each call of `__sf_linux()` 1 where the program is for Linux, else 0.)
+pub fn speed(nodes: &mut [IRNode], fast: bool, fused: bool, shared: bool, linux: bool, pointer: i64) {
+    struct So {
+        fast: bool,
+        fused: bool,
+        shared: bool,
+        linux: bool,
+        collections: bool,
+        threads: bool,
+        pointer: i64,
+    }
+    fn expr(e: &mut Expr, so: &So) {
         if matches!(e, Expr::Sizeof(super::Type::Pointer(_))) {
-            *e = Expr::Literal(Literal::Int(pointer));
+            *e = Expr::Literal(Literal::Int(so.pointer));
             return;
         }
-        if !threads && matches!(e, Expr::Variable(v) if v.starts_with(BLOCKS_OFF)) {
+        if !so.threads && matches!(e, Expr::Variable(v) if v.starts_with(BLOCKS_OFF)) {
             *e = Expr::Literal(Literal::Int(0));
             return;
         }
         if let Expr::Call { name, args } = e
             && args.is_empty()
-            && matches!(name.as_str(), "__sf_speed" | "__sf_fma" | "__sf_shared" | "__sf_collections" | "__sf_checks")
+            && matches!(name.as_str(), "__sf_speed" | "__sf_fma" | "__sf_shared" | "__sf_linux" | "__sf_collections" | "__sf_checks")
         {
             // (`__sf_checks()` is 0 already where the program has no checks: see `remove_checks`)
             let on = match name.as_str() {
-                "__sf_speed" => fast,
-                "__sf_fma" => fused,
-                "__sf_shared" => shared,
-                "__sf_collections" => collections,
+                "__sf_speed" => so.fast,
+                "__sf_fma" => so.fused,
+                "__sf_shared" => so.shared,
+                "__sf_linux" => so.linux,
+                "__sf_collections" => so.collections,
                 _ => true,
             };
             *e = Expr::Literal(Literal::Int(i64::from(on)));
@@ -68,16 +115,17 @@ pub fn speed(nodes: &mut [IRNode], fast: bool, fused: bool, shared: bool, pointe
         // (a function called through a value says what it gives as `sizeof` that type: see `lower::CALL`)
         let typed = usize::from(matches!(e, Expr::Call { name, .. } if name == super::lower::CALL));
         for c in children_mut(e).into_iter().skip(typed) {
-            expr(c, fast, fused, shared, collections, threads, pointer);
+            expr(c, so);
         }
     }
     let collections = super::lower::makes_collections(nodes);
     let threads = nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if name == "__sf_blocks_shared"));
     let threads = crate::incremental::settle_flag("threads", threads);
+    let so = So { fast, fused, shared, linux, collections, threads, pointer };
     crate::fast::parts_mut(nodes, |part| {
         for node in part {
             if let IRNode::Function { body, .. } = node {
-                super::cells::exprs_mut(body, &mut |e| expr(e, fast, fused, shared, collections, threads, pointer));
+                super::cells::exprs_mut(body, &mut |e| expr(e, &so));
             }
         }
     });

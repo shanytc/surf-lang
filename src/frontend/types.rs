@@ -43,6 +43,7 @@ pub fn c_int_params(name: &str) -> Option<&'static str> {
         | "isupper" | "islower" | "ispunct" | "isprint" | "isxdigit" | "GetStdHandle" | "SetConsoleOutputCP" | "SetConsoleCP" => "i",
         "SetConsoleMode" => "wi",
         "memset" => "wiw",
+        "madvise" => "wwi",
         "fputc" | "putc" => "iw",
         _ => return None,
     })

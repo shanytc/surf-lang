@@ -62,6 +62,9 @@ pub const ASKED: &[&str] = &[
 /// Those of `ASKED` that what's done to a program once it's lowered puts in it, for their code to go in place of the call.
 pub const PUT_IN: &[&str] = &[super::lower::COPY, super::lower::ZERO, super::list_loops::INDEX_OF, "__sf_list_in", super::byte_loops::WIDE_CMP, super::byte_loops::ALIKE];
 
+/// Those only a program for Linux calls (see `__sf_linux` in `strings.sf`): another has none of their code.
+pub const OF_LINUX: &[&str] = &["__sf_pages_slow", "__sf_pages_joined_slow"];
+
 /// Those of `ASKED` that only a float printed comes to (see `optimize::prints_floats`).
 pub const OF_FLOATS: &[&str] = &[FLOAT_TEXT, FLOAT_SPEC, PRINTF];
 
