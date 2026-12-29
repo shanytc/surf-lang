@@ -717,8 +717,22 @@ fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
                     temp_dir = Some(dir);
                 }
             }
-            // -lm: C's math functions (sqrt, ...) are in their own library on Linux
-            cmd.args(&names).arg("-o").arg(&exe).arg("-lm");
+            // (nothing in a program for no one to read: the names of its functions and labels, half of the file, which a
+            // profiler wants; an identifier of the build; and up to a page left empty between its parts, its code and what it
+            // only reads being mapped together. What's only written as it starts is still made read-only then: RELRO)
+            if target.os == Os::Linux {
+                cmd.args(["-Wl,-z,noseparate-code", "-Wl,--build-id=none", "-Wl,--hash-style=gnu"]);
+                if std::env::var_os("SURF_LINK_MAP").is_none() {
+                    cmd.arg("-s");
+                }
+            }
+            // -lm: C's math functions (sqrt, ...) are in their own library on Linux (and it's only loaded by a program that
+            // calls one: 0.3 MB of the memory a small one holds)
+            cmd.args(&names).arg("-o").arg(&exe);
+            if target.os == Os::Linux {
+                cmd.arg("-Wl,--as-needed");
+            }
+            cmd.arg("-lm");
         }
         Linker::Surf => unreachable!("done above"),
         Linker::Direct => return Err("nothing to link: with the direct linker FASM writes the executable itself".to_string()),

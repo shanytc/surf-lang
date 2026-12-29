@@ -136,35 +136,72 @@ def builds(surf, level, cpu):
     return made
 
 
+# (Linux says the most memory a process held since its parent made it, so a program that holds less than Python would seem to
+# hold what Python does: it's started by this, which holds next to nothing)
+STARTER = r"""
+#include <stdio.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int main(int n, char **a) {
+    pid_t p = vfork();
+    if (p == 0) { execv(a[2], a + 2); _exit(127); }
+    int status; struct rusage u;
+    wait4(p, &status, 0, &u);
+    FILE *f = fopen(a[1], "w");
+    fprintf(f, "%ld %d", u.ru_maxrss, status);
+    fclose(f);
+    return 0;
+}
+"""
+
+
+def starter():
+    """The program that starts the others on Linux and macOS, built once."""
+    if not hasattr(starter, "made"):
+        folder = Path(tempfile.mkdtemp())
+        (folder / "start.c").write_text(STARTER)
+        still = [] if sys.platform == "darwin" else ["-static"]
+        subprocess.run(["cc", "-O2", *still, str(folder / "start.c"), "-o", str(folder / "start")], check=True)
+        starter.made = folder
+    return starter.made
+
+
 def run(exe):
     """One run: (milliseconds, most memory held in MB, what it printed), or a word for what went wrong."""
-    start = time.perf_counter()
-    p = subprocess.Popen([exe], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **({"creationflags": subprocess.HIGH_PRIORITY_CLASS} if WINDOWS else {}))
-    if WINDOWS:
-        import ctypes
-        from ctypes import wintypes
-        ctypes.windll.kernel32.SetProcessAffinityMask(wintypes.HANDLE(int(p._handle)), ctypes.c_size_t(1 << CORE))
+    if not WINDOWS:
+        folder = starter()
+        pinned = {"preexec_fn": lambda: os.sched_setaffinity(0, {CORE})} if hasattr(os, "sched_setaffinity") else {}
+        start = time.perf_counter()
         try:
-            out, _ = p.communicate(timeout=LIMIT)
+            out = subprocess.run([str(folder / "start"), str(folder / "said"), exe], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=LIMIT, **pinned).stdout
         except subprocess.TimeoutExpired:
-            p.kill()
-            p.communicate()
             return "too slow"
         took = (time.perf_counter() - start) * 1000
+        held, status = map(int, (folder / "said").read_text().split())
+        # (KB on Linux, bytes on macOS)
+        memory = held / 1e6 if sys.platform == "darwin" else held * 1024 / 1e6
+        return (took, memory, out.decode().strip()) if status == 0 else "fails"
+    start = time.perf_counter()
+    p = subprocess.Popen([exe], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=subprocess.HIGH_PRIORITY_CLASS)
+    import ctypes
+    from ctypes import wintypes
+    ctypes.windll.kernel32.SetProcessAffinityMask(wintypes.HANDLE(int(p._handle)), ctypes.c_size_t(1 << CORE))
+    try:
+        out, _ = p.communicate(timeout=LIMIT)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.communicate()
+        return "too slow"
+    took = (time.perf_counter() - start) * 1000
 
-        class Counters(ctypes.Structure):
-            _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD)] + [(n, ctypes.c_size_t) for n in ("peak", "now", "a", "b", "c", "d", "page", "peak_page")]
-        counters = Counters()
-        counters.cb = ctypes.sizeof(counters)
-        ctypes.windll.psapi.GetProcessMemoryInfo(wintypes.HANDLE(int(p._handle)), ctypes.byref(counters), counters.cb)
-        memory = counters.peak / 1e6
-        code = p.returncode
-    else:
-        os.sched_setaffinity(p.pid, {CORE})
-        out = p.stdout.read()
-        _, status, usage = os.wait4(p.pid, 0)
-        took = (time.perf_counter() - start) * 1000
-        memory, code = usage.ru_maxrss * 1024 / 1e6, status
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD)] + [(n, ctypes.c_size_t) for n in ("peak", "now", "a", "b", "c", "d", "page", "peak_page")]
+    counters = Counters()
+    counters.cb = ctypes.sizeof(counters)
+    ctypes.windll.psapi.GetProcessMemoryInfo(wintypes.HANDLE(int(p._handle)), ctypes.byref(counters), counters.cb)
+    memory = counters.peak / 1e6
+    code = p.returncode
     return (took, memory, out.decode().replace("\r\n", "\n").strip()) if code == 0 else "fails"
 
 
