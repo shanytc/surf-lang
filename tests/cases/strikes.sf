@@ -1,0 +1,132 @@
+// What a loop strikes out in a big array, the far part of it done later, a piece at a time (see `strikes.rs`): the same as
+// one after the other, whatever the sizes, the steps and the limits.
+
+fn sum_of(xs: list[bool]) -> u32 {
+    let sum: u32 = 1;
+    for i in 0..len(xs) { sum = sum * 31 + (xs[i] ? 1 : 0) as u32 + i as u32; }
+    return sum;
+}
+
+// the sieve itself, `<=` and `<`
+fn primes(n: int) {
+    let prime = vec![true; n + 1];
+    let i = 2;
+    while i * i <= n {
+        if prime[i] {
+            let j = i * i;
+            while j <= n { prime[j] = false; j += i; }
+        }
+        i += 1;
+    }
+    let odd = vec![true; n];
+    for (int k = 3; k * k < n; k += 2) {
+        if odd[k] { for (int j = k * k; j < n; j += 2 * k) odd[j] = false; }
+    }
+    print(n, " ", sum_of(prime), " ", sum_of(odd));
+}
+
+// every number, not only the primes: more of them than are noted; and steps longer than a piece
+fn all_of(n: int, times: int) {
+    let hit = vec![false; n + 1];
+    for i in 1..1500 {
+        let by = i * times;
+        let j = by + i;
+        while j <= n { hit[j] = true; j += by; }
+    }
+    print(sum_of(hit));
+}
+
+// an outer loop that goes on past the first piece and reads what was struck there; a range's step
+fn counted(n: int) -> int {
+    let there = vec![true; n + 1];
+    let count = 0;
+    for i in 2..=n {
+        if there[i] {
+            count += 1;
+            for j in (i * 2..=n).step_by(i) { there[j] = false; }
+        }
+    }
+    return count;
+}
+
+// a limit that's another in each round, and a way out of the outer loop
+fn uneven(n: int, last: int) {
+    let xs = vec![false; n + 1];
+    let i = 3;
+    while i < 900 {
+        let limit = n - i * 7;
+        let j = i;
+        while j <= limit { xs[j] = true; j += i; }
+        if i > last { break; }
+        i += 2;
+    }
+    print(i, " ", sum_of(xs));
+}
+
+// the counter read after its loop, and another array written: done as written
+fn as_written(n: int) {
+    let xs = vec![false; n + 1];
+    let ends: list[int] = [];
+    let j = 0;
+    for i in 200..230 {
+        j = i;
+        while j <= n { xs[j] = true; j += i; }
+        ends.push(j);
+    }
+    let sum = 0;
+    for e in ends { sum += e - n; }
+    print(j, " ", sum, " ", sum_of(xs));
+}
+
+// a pointer, and what's struck out isn't what was there last
+fn pointed(n: int) {
+    let p = malloc(n + 1) as *u8;
+    memset(p, 1, n + 1);
+    for (int i = 2; i * i <= n; i++) {
+        if (p[i]) for (int j = i * i; j <= n; j += i) p[j] = 0;
+    }
+    let sum: u32 = 1;
+    for (int i = 0; i <= n; i++) sum = sum * 31 + p[i] as u32;
+    print(sum);
+    free(p);
+}
+
+// one value in one round, another in the next: in their order
+fn in_turns(n: int) {
+    let xs = vec![false; n + 1];
+    for i in 100..130 {
+        let j = i;
+        while j <= n { xs[j] = i % 2 == 0; j += i; }
+    }
+    print(sum_of(xs));
+}
+
+// 64-bit counters
+fn long_ones(n: i64) -> int {
+    let prime = vec![true; n as int + 1];
+    let i: i64 = 2;
+    while i * i <= n {
+        if prime[i as int] {
+            let j: i64 = i * i;
+            while j <= n { prime[j as int] = false; j += i; }
+        }
+        i += 1;
+    }
+    let count = 0;
+    for x in prime { if x { count += 1; } }
+    return count;
+}
+
+fn main() {
+    for n in [1, 4, 100, 32767, 32768, 32769, 262143, 262144, 262145, 294912, 294913, 400000] { primes(n); }
+    all_of(300000, 1);
+    all_of(700000, 40);
+    print(counted(300000), " ", counted(5000));
+    uneven(290000, 5000);
+    uneven(290000, 400);
+    as_written(270000);
+    pointed(300000);
+    pointed(1000);
+    in_turns(280000);
+    print(long_ones(280000));
+}

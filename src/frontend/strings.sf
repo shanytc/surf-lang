@@ -138,6 +138,38 @@ fn __sf_speed() -> int {
 // No code by itself, and nothing at all where there's nothing to gain (see `optimize::speed`).
 fn __sf_soon(slots: *int, mask: int, hash: u32, items: *u8, size: int) { }
 
+// What a loop noted to strike out in the bytes at `items` (see `strikes.rs`): for each of the `count` threes of numbers at
+// `noted`, `value` written from the first number on, by the second each time, up to the third, which is `far` at most. 32 KB
+// of them at a time, after the first 32 KB.
+fn __sf_strikes_slow(items: *u8, noted: *int, count: int, far: int, value: int) {
+    let to = 32768;
+    let last = noted + count * 3;
+    while to < far {
+        to = far - to > 32768 ? to + 32768 : far;
+        let one = noted;
+        while one < last {
+            let by = *(one + 1);
+            let end = *(one + 2) < to ? *(one + 2) : to;
+            let p = items + *one;
+            let four = items + (end - by * 3);
+            while p < four {
+                *p = value as u8;
+                *(p + by) = value as u8;
+                *(p + by * 2) = value as u8;
+                *(p + by * 3) = value as u8;
+                p += by * 4;
+            }
+            let stop = items + end;
+            while p < stop {
+                *p = value as u8;
+                p += by;
+            }
+            *one = (p - items) as int;
+            one += 3;
+        }
+    }
+}
+
 // 1 in a program for Linux, else 0: put in place of each call as `__sf_speed`'s is. (Asked first thing in an `if`, with no
 // `else`: a program for another system has none of what's in it, see `optimize::without_linux`.)
 fn __sf_linux() -> int {

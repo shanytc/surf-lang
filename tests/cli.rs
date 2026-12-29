@@ -401,6 +401,11 @@ fn main() {
     print(a + p.value);
 }
 ", "null pointer used at prog.sf:13:5"),
+        // a list's index past its end: by a count that goes past the greatest int, and where a loop strikes out places
+        // of a big one, some of them put off (see `strikes.rs`)
+        ("list-count", "fn added(xs: list[int], c: int, r: int) -> int {\n    let sum = 0;\n    for (; r > 0; r--, c++) { sum += xs[c]; }\n    return sum;\n}\n\nfn main() {\n    let xs = vec![1; 100];\n    print(\"before\");\n    print(added(xs, 10, 2147483647));\n}\n", "index 100 is out of range for a list of length 100 at prog.sf:3:40"),
+        ("list-struck", "fn main() {\n    let xs = vec![true; 300000];\n    let n = 299999;\n    print(\"before\");\n    for i in 2..600 {\n        let j = i;\n        if i == 500 { n += 1000; }\n        while j <= n { xs[j] = false; j += i; }\n    }\n    print(xs[7]);\n}\n", "index 300000 is out of range for a list of length 300000 at prog.sf:8:26"),
+        ("list-read", "fn main() {\n    let xs = vec![true; 300000];\n    print(\"before\");\n    for i in 2..400000 {\n        if xs[i] {\n            let j = i;\n            while j < 300000 { xs[j] = false; j += i; }\n        }\n    }\n    print(xs[7]);\n}\n", "index 300000 is out of range for a list of length 300000 at prog.sf:5:14"),
         // strings and enums: an index past the end, text that spells no number, a number no value has
         ("character", "fn main() {\n    let s = \"h\u{e9}llo\";\n    let i = 5;\n    print(\"before\");\n    print(s[i]);\n}\n", "index 5 is out of range for a string of length 5 at prog.sf:5:12"),
         ("number", "fn main() {\n    let s = \"12x\";\n    print(\"before\");\n    print(int(s));\n}\n", "can't turn \"12x\" into an int at prog.sf:4:15"),

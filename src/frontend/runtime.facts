@@ -153,6 +153,7 @@ __sf_big_more_slow;q;bytes:i64;;__sf_bigs_free_slow __sf_copy __sf_copy __sf_wid
 __sf_bigs_free_slow;q;;;__sf_copy __sf_index __sf_index __sf_index __sf_wide_set
 __sf_speed;sq;;int;
 __sf_soon;q;slots:*int,mask:int,hash:u32,items:*u8,size:int;;
+__sf_strikes_slow;q;items:*u8,noted:*int,count:int,far:int,value:int;;
 __sf_linux;sq;;int;
 __sf_pages_slow;q;block:*u8,size:*u8;;__sf_copy __sf_wide_add __sf_wide_add __sf_wide_and __sf_wide_and __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_neg __sf_wide_set __sf_wide_set __sf_wide_set __sf_wide_sub __sf_zero;__sf_copy __sf_wide_add __sf_wide_add __sf_wide_and __sf_wide_and __sf_wide_from_int __sf_wide_from_int __sf_wide_from_int __sf_wide_neg __sf_wide_set __sf_wide_set __sf_wide_set __sf_wide_sub __sf_zero
 __sf_pages_joined_slow;q;block:*u8,used:*u8;;__sf_copy __sf_copy __sf_wide_add __sf_wide_add __sf_wide_and __sf_wide_and __sf_wide_cmp __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_neg __sf_wide_neg __sf_wide_set __sf_wide_set __sf_wide_set __sf_wide_sub __sf_zero __sf_zero;__sf_copy __sf_copy __sf_wide_add __sf_wide_add __sf_wide_and __sf_wide_and __sf_wide_cmp __sf_wide_from_int __sf_wide_from_int __sf_wide_from_int __sf_wide_neg __sf_wide_neg __sf_wide_set __sf_wide_set __sf_wide_set __sf_wide_sub __sf_zero __sf_zero

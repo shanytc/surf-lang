@@ -33,6 +33,7 @@ pub mod optimize;
 pub mod recursion;
 pub mod told;
 pub mod list_loops;
+pub mod strikes;
 pub mod fields;
 pub mod known;
 pub mod layout;

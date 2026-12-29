@@ -613,7 +613,9 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     // (a function of floats' texts still without its body: see `prints_floats`)
     let left_out: HashSet<&str> = program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && runtime::is_stub(body) { Some(name.as_str()) } else { None }).collect();
     let asked = runtime::ASKED.iter().copied().filter(|name| !(runtime::OF_FLOATS.contains(name) && left_out.contains(name)));
-    let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).collect();
+    // (what a loop that strikes out places of a big array may come to call)
+    let strikes = (pointer == 8 && program.iter().any(|n| matches!(n, IRNode::Function { name, body, .. } if !name.starts_with("__sf_") && super::strikes::likely(body)))).then_some(super::strikes::STRIKES);
+    let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).chain(strikes).collect();
     let mut others: HashMap<String, Vec<String>> = HashMap::default();
     let Some(mut found) = reached(program, &from, &also) else { return (!program.iter().any(unwritten)).then_some(others) };
     if found.iter().any(|name| runtime::math(name)) {

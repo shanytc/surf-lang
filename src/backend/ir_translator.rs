@@ -290,6 +290,8 @@ impl IRTranslator {
         crate::frontend::optimize::speed(&mut chosen, opt != Opt::Os, target.is_64_bit() && cpu >= Cpu::Avx2, shared.is_some(), target.os == Os::Linux, pointer);
         // (its loops through lists made quick: see `list_loops`)
         let mut chosen = if opt >= Opt::O1 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
+        // (and what they strike out in big arrays, a piece at a time: see `strikes`)
+        crate::frontend::strikes::strikes(&mut chosen);
         // (what every caller of a function tells it the same built into it: see `told`)
         let told = if opt == Opt::Os && target.is_64_bit() && functions.contains_key("main") && crate::incremental::is_alone(&chosen) {
             crate::frontend::told::build_in(&mut chosen, functions)

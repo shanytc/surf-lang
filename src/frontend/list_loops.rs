@@ -106,11 +106,11 @@ pub fn list_loops(mut nodes: Vec<IRNode>, pointer: i64, small: bool) -> Vec<IRNo
 }
 
 /// The IR name of parameter `param` of function `func`.
-fn param(func: &str, param: &str) -> String {
+pub(super) fn param(func: &str, param: &str) -> String {
     format!("{func}_{param}{VAR_NAME_EXTENSION}")
 }
 
-fn declared(nodes: &[IRNode], names: &mut HashSet<String>) {
+pub(super) fn declared(nodes: &[IRNode], names: &mut HashSet<String>) {
     for node in nodes {
         match node {
             IRNode::VarDecl(locals) => names.extend(locals.iter().map(|l| l.name.clone())),
@@ -237,7 +237,7 @@ fn values_given(nodes: &[IRNode], names: &mut Vec<String>) {
 }
 
 /// The variables given values in `nodes`.
-fn assigned(nodes: &[IRNode], names: &mut Vec<String>) {
+pub(super) fn assigned(nodes: &[IRNode], names: &mut Vec<String>) {
     for node in nodes {
         match node {
             IRNode::Assign { name, .. } => names.push(name.clone()),
@@ -353,19 +353,19 @@ fn quiet_functions(nodes: &[IRNode]) -> HashSet<String> {
 }
 
 /// Whether `a` and `b` are written the same.
-fn same(a: &Expr, b: &Expr) -> bool {
+pub(super) fn same(a: &Expr, b: &Expr) -> bool {
     format!("{a:?}") == format!("{b:?}")
 }
 
-fn int(n: i64) -> Expr {
+pub(super) fn int(n: i64) -> Expr {
     Expr::Literal(Literal::Int(n))
 }
 
-fn var(name: &str) -> Expr {
+pub(super) fn var(name: &str) -> Expr {
     Expr::Variable(name.to_string())
 }
 
-fn bin(left: Expr, op: Token, right: Expr) -> Expr {
+pub(super) fn bin(left: Expr, op: Token, right: Expr) -> Expr {
     Expr::Binary { left: Part::new(left), op, right: Part::new(right) }
 }
 
@@ -534,7 +534,7 @@ impl Loops<'_> {
         }
         let twice = !self.small || (self.depth > 0 && expressions(&node) <= TWICE_SHORT);
         let mut shaped = if twice { self.up_to_last(&node) } else { None };
-        let sure = match &shaped {
+        let mut sure = match &shaped {
             Some((last, _, shaped)) => {
                 let steady_last = last.clone();
                 self.own.insert(steady_last);
@@ -542,6 +542,12 @@ impl Loops<'_> {
             }
             None => None,
         };
+        // (a range's with a step: up to the range's end)
+        let stepped = if twice && shaped.is_none() { up_to_end(&node, out) } else { None };
+        if let Some((some, shaped)) = &stepped {
+            sure = self.sure(shaped, &changed, &held).map(|(sure, counter)| (bin(some.clone(), Token::AndAnd, sure), counter));
+        }
+        let stepped = stepped.filter(|_| sure.is_some()).map(|(_, shaped)| shaped);
         if sure.is_none() {
             shaped = None;
         }
@@ -552,7 +558,7 @@ impl Loops<'_> {
                     out.push(IRNode::Assign { name: last, value });
                     shaped
                 }
-                None => node.clone(),
+                None => stepped.unwrap_or_else(|| node.clone()),
             }];
             let mut slow = vec![node];
             exprs_mut(&mut quick, &mut |e| replace(e, &held, Some((&counter, &changed))));
@@ -653,7 +659,8 @@ impl Loops<'_> {
         let Expr::Variable(rounds) = &**left else { return None };
         let [IRNode::Assign { name: fewer, value: Expr::Binary { left: from, op: Token::Minus, right: one } }, IRNode::Assign { name: counter, value: Expr::Binary { left: at, op: Token::Plus, right: by } }] = &step[..] else { return None };
         let by_one = same(by, &int(1)) || matches!(&**by, Expr::Variable(v) if self.ones.contains(v));
-        if !same(right, &int(0)) || fewer != rounds || !same(from, &var(rounds)) || !same(one, &int(1)) || !same(at, &var(counter)) || !by_one || mentions(body, rounds) != 0 {
+        // (a range's count, which goes no further than the greatest int: one of the program's own may)
+        if !counts_range(rounds) || !same(right, &int(0)) || fewer != rounds || !same(from, &var(rounds)) || !same(one, &int(1)) || !same(at, &var(counter)) || !by_one || mentions(body, rounds) != 0 {
             return None;
         }
         let last = self.fresh("last", Type::Int);
@@ -785,6 +792,68 @@ impl Loops<'_> {
     }
 }
 
+/// Whether variable `v` holds how many rounds a `for` through a range has left (see the parser's `lower_iterable`).
+fn counts_range(v: &str) -> bool {
+    v.contains("_.rounds")
+}
+
+/// Loop `node` through a range whose step is a variable (`for j in range(i * i, n + 1, i)`), its rounds counted, as one that
+/// goes on up to the range's end, and the test that it has any: the same rounds if the step is above 0. `before` are the
+/// statements before it, those that worked out the range among them (see the parser's `lower_iterable`).
+fn up_to_end(node: &IRNode, before: &[IRNode]) -> Option<(Expr, IRNode)> {
+    let IRNode::Loop { cond: Some(Expr::Binary { left, op: Token::Greater, right }), body, step } = node else { return None };
+    let Expr::Variable(rounds) = &**left else { return None };
+    let [IRNode::Assign { name: fewer, value: Expr::Binary { left: from, op: Token::Minus, right: one } }, IRNode::Assign { name: counter, value: Expr::Binary { left: at, op: Token::Plus, right: by } }] = &step[..] else { return None };
+    let Expr::Variable(moves) = &**by else { return None };
+    if !counts_range(rounds) || !same(right, &int(0)) || fewer != rounds || !same(from, &var(rounds)) || !same(one, &int(1)) || !same(at, &var(counter)) || mentions(body, rounds) != 0 {
+        return None;
+    }
+    // (the range's variables are numbered one after the other: where it starts, its end, its step, its rounds)
+    let (start_of, rest) = rounds.split_once("_.rounds")?;
+    let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+    let number: usize = rest[..digits].parse().ok()?;
+    let name = |what: &str, back: usize| Some(format!("{start_of}_.{what}{}{}", number.checked_sub(back)?, &rest[digits..]));
+    let (start, step_of) = (name("start", 3)?, name("step", 1)?);
+    if *moves != step_of {
+        return None;
+    }
+    let declared = before.iter().rposition(|n| matches!(n, IRNode::VarDecl(locals) if locals.iter().any(|l| l.name == *rounds)))?;
+    let made = &before[declared..];
+    // (not one turned around, which starts elsewhere)
+    let mut given = Vec::new();
+    values_given(made, &mut given);
+    let times = |v: &str| given.iter().filter(|g| *g == v).count();
+    if times(&start) != 1 || !made.iter().any(|n| matches!(n, IRNode::Assign { name, value: Expr::Variable(v) } if name == counter && *v == start)) || times(counter) != 1 {
+        return None;
+    }
+    // (a range's end is in it if its rounds are one more than the end less the start)
+    let (end, stop) = (name("end", 2)?, name("stop", 2)?);
+    let (end, op) = if times(&stop) == 1 {
+        (stop, Token::Less)
+    } else if times(&end) == 1 {
+        let many = bin(var(&end), Token::Minus, var(&start));
+        let first = made.iter().find_map(|n| match n {
+            IRNode::If { then_branch, else_branch: None, .. } => match &then_branch[..] {
+                [IRNode::Assign { name, value }] if name == rounds => Some(value),
+                _ => None,
+            },
+            _ => None,
+        })?;
+        if same(first, &many) {
+            (end, Token::Less)
+        } else if same(first, &bin(many, Token::Plus, int(1))) {
+            (end, Token::LessEqual)
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    let some = bin(var(rounds), Token::Greater, int(0));
+    let step = vec![step[1].clone()];
+    Some((some, IRNode::Loop { cond: Some(bin(var(counter), op, var(&end))), body: body.clone(), step }))
+}
+
 /// How big `node` is: its expressions.
 fn expressions(node: &IRNode) -> usize {
     let mut size = 0;
@@ -826,7 +895,7 @@ fn count(e: &Expr, x: &str) -> usize {
 }
 
 /// How many times `nodes` name variable `x`, to read or to write.
-fn mentions(nodes: &[IRNode], x: &str) -> usize {
+pub(super) fn mentions(nodes: &[IRNode], x: &str) -> usize {
     let mut n = 0;
     each_expr(nodes, &mut |e| n += usize::from(matches!(e, Expr::Variable(v) if v == x)));
     let mut changed = Vec::new();
@@ -921,7 +990,7 @@ fn lists_at(nodes: &[IRNode], v: &str) -> bool {
 }
 
 /// Whether `e` is worked out from numbers and variables not in `changed`, with `+`, `-` and `*`.
-fn steady(e: &Expr, changed: &[String]) -> bool {
+pub(super) fn steady(e: &Expr, changed: &[String]) -> bool {
     match e {
         Expr::Literal(Literal::Int(n)) => i32::try_from(*n).is_ok(),
         Expr::Variable(v) => !changed.contains(v),
@@ -1043,7 +1112,7 @@ fn sized(size: &Expr) -> Option<Type> {
 }
 
 /// The bytes a value of type `ty` takes, if it's a number of 1, 2, 4 or 8 bytes (else 0).
-fn plain_size(ty: &Type) -> i64 {
+pub(super) fn plain_size(ty: &Type) -> i64 {
     match ty {
         Type::U8 | Type::I8 | Type::Bool => 1,
         Type::I16 | Type::U16 => 2,
