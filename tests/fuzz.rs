@@ -77,7 +77,7 @@ fn check_seed(seed: u64) -> Option<String> {
         Err(e) => return Some(format!("[seed {seed}] generated C program failed (generator bug?):\n{e}")),
     };
     let mut problems = Vec::new();
-    for config in common::every_level() {
+    for config in common::every_way() {
         let label = config.label();
         match common::run_surf(&name, &program.surf, config) {
             Ok(actual) if actual == expected => {}

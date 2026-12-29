@@ -26,17 +26,20 @@ Why some combinations are missing:
 | System | Compiler | Assembler | Linking |
 |---|---|---|---|
 | Windows | Rust | 64-bit MASM: built in; MASM32 or Visual Studio (32-bit MASM), NASM, FASM (`surf --setup`) | 64-bit: built in; Visual Studio's or MASM32's linker, LLVM, GoLink, or FASM itself |
-| Linux | Rust | `sudo apt install nasm fasm` (or your distribution's equivalent) | the system C compiler: `sudo apt install gcc`; for `linux-x86` also `gcc-multilib` |
+| Linux | Rust | 64-bit: built in; else `sudo apt install nasm fasm` (or your distribution's equivalent) | 64-bit: built in; else the system C compiler: `sudo apt install gcc`; for `linux-x86` also `gcc-multilib` |
 | macOS | Rust | `brew install nasm` | the Xcode command line tools: `xcode-select --install` |
 
-On Linux and macOS, programs are linked with the system C compiler driver (the `cc` linker), which
-also links the C library that `print` and `malloc` come from.
+On macOS, and on Linux where the compiler doesn't make the program itself (32-bit programs, and those that use
+[more of C's library](backends-and-linkers.md#built-in-64-bit-linux) than Surf has of its own), programs are
+linked with the system C compiler driver (the `cc` linker), which also links the C library that `print` and
+`malloc` come from.
 
 ## Examples
 
 ```console
 # on Linux
-$ surf hello.sf --run                  # linux-x64 with NASM
+$ surf hello.sf --run                  # linux-x64, made by Surf alone
+$ surf hello.sf -b nasm --run          # linux-x64 with NASM
 $ surf hello.sf -b fasm --run          # linux-x64 with FASM
 $ surf hello.sf -t linux-x86 --run     # 32-bit (needs gcc-multilib)
 
@@ -59,8 +62,9 @@ the object file is `hello.o`.
 
 ## Building for another system
 
-Assembly and object files can be made for any target on any machine; only linking and running need
-the target system:
+Programs for 64-bit Linux can be built on any system, but those that need more of C's library than Surf has of its
+own: `surf hello.sf -t linux-x64` makes `hello`, ready to copy there. Assembly and object files can be made for any
+target on any machine; only linking (the others) and running need the target system:
 
 ```console
 > surf hello.sf -t linux-x64 --emit obj

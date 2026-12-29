@@ -149,7 +149,7 @@ int main(int n, char **a) {
     int status; struct rusage u;
     wait4(p, &status, 0, &u);
     FILE *f = fopen(a[1], "w");
-    fprintf(f, "%ld %d", u.ru_maxrss, status);
+    fprintf(f, "0 %ld %d", u.ru_maxrss, status);
     fclose(f);
     return 0;
 }
@@ -157,28 +157,35 @@ int main(int n, char **a) {
 
 
 def starter():
-    """The program that starts the others on Linux and macOS, built once."""
+    """The folder with the programs that start the others on Linux and macOS, `start` and `held` (see `start.c`), built once."""
     if not hasattr(starter, "made"):
         folder = Path(tempfile.mkdtemp())
-        (folder / "start.c").write_text(STARTER)
-        still = [] if sys.platform == "darwin" else ["-static"]
-        subprocess.run(["cc", "-O2", *still, str(folder / "start.c"), "-o", str(folder / "start")], check=True)
+        if sys.platform == "darwin":
+            (folder / "start.c").write_text(STARTER)
+            subprocess.run(["cc", "-O2", str(folder / "start.c"), "-o", str(folder / "start")], check=True)
+        else:
+            alone = ["-O1", "-static", "-nostdlib", "-fno-stack-protector", "-Wl,-z,noseparate-code", "-Wl,--build-id=none", "-s"]
+            for name, more in (("start", []), ("held", ["-DHELD"])):
+                subprocess.run(["cc", *alone, *more, str(ROOT / "scripts" / "start.c"), "-o", str(folder / name)], check=True)
         starter.made = folder
     return starter.made
 
 
-def run(exe):
-    """One run: (milliseconds, most memory held in MB, what it printed), or a word for what went wrong."""
+def run(exe, how="start"):
+    """One run: (milliseconds, most memory held in MB, what it printed), or a word for what went wrong. (With `held`, on
+    Linux: what's held as it ends, to the page, which its count of the most isn't for a small program.)"""
     if not WINDOWS:
         folder = starter()
         pinned = {"preexec_fn": lambda: os.sched_setaffinity(0, {CORE})} if hasattr(os, "sched_setaffinity") else {}
         start = time.perf_counter()
         try:
-            out = subprocess.run([str(folder / "start"), str(folder / "said"), exe], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=LIMIT, **pinned).stdout
+            out = subprocess.run([str(folder / how), str(folder / "said"), exe], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=LIMIT, **pinned).stdout
         except subprocess.TimeoutExpired:
             return "too slow"
         took = (time.perf_counter() - start) * 1000
-        held, status = map(int, (folder / "said").read_text().split())
+        own, held, status = map(int, (folder / "said").read_text().split()[:3])
+        # (the program's own time, without that of starting the one that starts it)
+        took = own / 1e6 or took
         # (KB on Linux, bytes on macOS)
         memory = held / 1e6 if sys.platform == "darwin" else held * 1024 / 1e6
         return (took, memory, out.decode().strip()) if status == 0 else "fails"
@@ -276,6 +283,10 @@ def compare(surf, programs, level, cpu, times_run, rivals=None):
                                 results[name] = r
                             else:
                                 runs[name].append(r)
+                memory = {name: statistics.median(r[1] for r in of) for name, of in runs.items() if of}
+                if sys.platform == "linux":
+                    # (Linux's count of the most leaves out up to 256 KB of each kind of memory)
+                    memory.update((name, max(most, run(exes[name], "held")[1])) for name, most in memory.items() if most < 8)
                 said = {name: r[0][2] for name, r in runs.items() if r}
                 right = statistics.mode(said.values())
                 label = p + (" (variation)" if v else "")
@@ -286,7 +297,8 @@ def compare(surf, programs, level, cpu, times_run, rivals=None):
                     if name in results:
                         cells = [results[name]] * 4
                     else:
-                        cells = [f"{statistics.median(r[0] for r in runs[name]):,.0f}", f"{statistics.median(r[1] for r in runs[name]):,.1f}", f"{Path(exes[name]).stat().st_size / 1000:,.0f}", f"{took[name] * 1000:,.0f}"]
+                        ms, size = statistics.median(r[0] for r in runs[name]), Path(exes[name]).stat().st_size / 1000
+                        cells = [f"{ms:,.{int(ms < 10)}f}", f"{memory[name]:,.{1 + int(memory[name] < 1)}f}", f"{size:,.{int(size < 10)}f}", f"{took[name] * 1000:,.0f}"]
                     for row, cell in zip(rows, cells):
                         row.append(cell)
                 for table, row in zip((times, memories, sizes, build_times), rows):

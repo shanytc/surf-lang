@@ -72,7 +72,7 @@ fn prints_everywhere(program: &str, expected: &str) {
     let expected = common::normalise(&std::fs::read(dir.join(expected)).expect(expected));
     let stem = program.trim_end_matches(".sf");
     let program = dir.join(program);
-    let failures: Vec<String> = common::parallel_map(common::every_level(), |config| {
+    let failures: Vec<String> = common::parallel_map(common::every_way(), |config| {
         let name = format!("math-{stem}-{}", config.label().replace(['/', '+'], "-"));
         match common::run_surf_file(&name, &program, &[], config) {
             Ok(out) if common::normalise(out.as_bytes()) == expected => None,

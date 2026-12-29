@@ -13,7 +13,7 @@ const PROGRAMS: [&str; 6] = ["search", "linked_list", "graphs", "astar", "red_bl
 #[test]
 fn algorithms_print_what_they_should() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("algorithms");
-    let runs: Vec<(&str, &common::Config)> = PROGRAMS.iter().flat_map(|p| common::every_level().iter().map(move |c| (*p, c))).collect();
+    let runs: Vec<(&str, &common::Config)> = PROGRAMS.iter().flat_map(|p| common::every_way().iter().map(move |c| (*p, c))).collect();
     let failures: Vec<String> = common::parallel_map(&runs, |(program, config)| {
         let expected = common::normalise(&fs::read(dir.join(format!("{program}.out"))).expect("the expected output"));
         let label = format!("{program} on {}", config.label());

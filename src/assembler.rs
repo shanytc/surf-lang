@@ -225,6 +225,7 @@ fn instructions() -> &'static HashMap<String, Op> {
             ("cmpxchg", Op::Exchange(0xb0)),
             ("ret", Op::Plain(&[0xc3])),
             ("ud2", Op::Plain(&[0x0f, 0x0b])),
+            ("syscall", Op::Plain(&[0x0f, 0x05])),
             ("cdq", Op::Plain(&[0x99])),
             ("cqo", Op::Plain(&[0x48, 0x99])),
             ("cpuid", Op::Plain(&[0x0f, 0xa2])),
@@ -925,6 +926,11 @@ impl<'t> Assembler<'t> {
         use Operand::{Imm, Mem as M, Reg as R, Symbol};
         match (op, all) {
             (Op::Plain(bytes), []) => self.code.extend(bytes),
+            // (`ret 40`: and what the caller was given is off the stack)
+            (Op::Plain([0xc3]), [Imm(n)]) if (0..1 << 16).contains(n) => {
+                self.code.push(0xc2);
+                self.number(*n as i64, 2);
+            }
             (Op::Jump(cond), [Symbol(to)]) => {
                 self.point(What::Jump(cond, *to, false));
             }

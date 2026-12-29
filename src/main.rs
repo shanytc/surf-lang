@@ -442,6 +442,31 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     }
 
     let file = o.input.display().to_string();
+    // (a program for 64-bit Linux is made here whole, with nothing beside it; one that uses more than is known here of C's
+    // library, or any tool asked for, by NASM and `cc`)
+    let asked = ["SURF_NASM", "SURF_LINK_CC", "SURF_LINK_MAP"].iter().any(|name| std::env::var_os(name).is_some());
+    if o.emit == Emit::Exe && target == Target::LINUX_X64 && o.backend.is_none() && o.linker.is_none() && o.assembler.is_none() && o.linker_path.is_none() && !asked {
+        let own = Backend::MASM32;
+        match compile(&source, &file, &o.input, &o.defines, own, target, Format::Object, o.opt, o.cpu, o.checks, o.math_from(), true, o.verbose) {
+            Ok((ir, asm, libs)) => {
+                let (text, runtime) = toolchain::split_runtime(&asm);
+                match toolchain::linux_program(&toolchain::code_parts(own, target, text), runtime, &libs, &output) {
+                    Ok(()) => {
+                        if o.verbose {
+                            eprintln!("--------------- IR ---------------\n{ir}");
+                            eprintln!("--------------- {} ({target}) ---------------\n{asm}", own.name().to_uppercase());
+                        }
+                        eprintln!("built {} ({target}, by surf alone)", output.display());
+                        return Ok(Some(output));
+                    }
+                    Err(what) if o.verbose => eprintln!("not made by the assembler and linker built in: {what}"),
+                    Err(what) => surf_lang::fast::done(&format!("not made here: {what}")),
+                }
+            }
+            Err(errors @ BuildError::Compile(_)) => return Err(errors),
+            Err(BuildError::Message(what)) => surf_lang::fast::done(&format!("not made here: {what}")),
+        }
+    }
     // (a big program built before: only what changed is made again, see `incremental`)
     let recorded = o.emit == Emit::Exe && linker == Linker::Surf && o.linker.is_none() && o.assembler.is_none() && !o.verbose && o.math == Math::Own;
     let recorded = recorded && backend == Backend::MASM32 && target == Target::WINDOWS_X64;

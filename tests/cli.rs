@@ -136,6 +136,26 @@ fn zeroed_globals_take_no_room_in_the_executable() {
     assert!(failures.is_empty(), "{} combination(s) failed:\n\n{}", failures.len(), failures.join("\n\n"));
 }
 
+/// With nothing asked for, a program for 64-bit Linux is made whole by the compiler, on whatever system it runs, and
+/// that's all it writes; one that uses C functions Surf hasn't of its own is made with the system's tools.
+#[test]
+fn programs_for_linux_are_made_without_other_tools() {
+    let dir = workspace("linux-alone", PROGRAM);
+    std::fs::write(dir.join("more.sf"), "fn less(a: *int, b: *int) -> int { return *a - *b; }\nfn main() {\n    let a: [int; 3] = [3, 1, 2];\n    qsort(a, 3, 4, less);\n    printf(\"%d%d%d\\n\", a[0], a[1], a[2]);\n}\n").unwrap();
+    for level in ["-O0", "-O2", "-Os"] {
+        let r = surf(&["prog.sf", "-t", "linux-x64", level], &dir);
+        assert!(r.code == 0 && r.stderr.contains("built prog (linux-x64, by surf alone)"), "{level}: {}", r.stderr);
+        assert!(std::fs::read(dir.join("prog")).unwrap().starts_with(b"\x7fELF"));
+        assert!(!dir.join("prog.asm").exists() && !dir.join("prog.o").exists(), "{level}: only the program");
+        if Target::LINUX_X64.runs_on_host() {
+            let out = Command::new(dir.join("prog")).output().unwrap();
+            assert_eq!(common::normalise(&out.stdout), EXPECTED, "{level}");
+            let r = surf(&["more.sf", "-v", level, "--run"], &dir);
+            assert!(r.stderr.contains("qsort of C's library") && r.stdout == "123\n", "{level}: {}\n{}", r.stdout, r.stderr.lines().last().unwrap_or(""));
+        }
+    }
+}
+
 #[test]
 fn defaults_build_an_executable_named_after_the_input() {
     for config in common::configs() {

@@ -835,7 +835,7 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
     for f in &cg.c_functions {
         common::add_extern(f, dialect.target, &mut externs, &mut libraries);
     }
-    if dialect.target.os == Os::Windows {
+    if dialect.target.os == Os::Windows || dialect.linked_here() {
         use crate::small_c::{EVERY_FORM, FLOATS, Forms, SYSTEM_FORMS, UNKNOWN_FORMAT, WHOLE, forms};
         // (the runtime's `printf` gives C's the forms of the program's own text)
         let others = if cg.runtime.contains(runtime::PRINTF) { Forms::System } else { Forms::Plain };

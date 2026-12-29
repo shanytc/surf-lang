@@ -47,7 +47,8 @@ Conventions:
 - **Names:** Surf functions get an `sf_` prefix in the assembly (`fn add` becomes `sf_add`), so
   names like `add`, `push` or `label` never clash with instructions or directives. C symbols get a
   leading underscore where the platform expects one (32-bit Windows and macOS: `_printf`, `_main`).
-- **C library:** `msvcrt.dll` on Windows, libc on Linux, libSystem on macOS (`printf`, `malloc`, `free`).
+- **C library:** `msvcrt.dll` on Windows, libc on Linux, libSystem on macOS (`printf`, `malloc`, `free`); 64-bit
+  programs for Windows and Linux that use no more of it than Surf has of its own load none.
 - **64-bit values:** ints stay 32-bit, pointers are 64-bit; see [How 64-bit code works](targets.md#how-64-bit-code-works).
 
 ## Linkers
@@ -107,6 +108,24 @@ It avoids C functions whose names start with `_` (`_write`, `_hypot`): GoLink ca
 `cc` links Linux programs as non-PIE executables (`-no-pie`, plus `-m32` for `linux-x86`) and macOS
 programs with `-arch x86_64`.
 
+### Built in: 64-bit Linux
+
+For `linux-x64`, unless a backend or linker is asked for, the compiler makes the whole program too, on Linux or
+on any other system: it assembles the code, writes the ELF file, and what the program uses of C's library is
+Surf's own (`src/small_c_linux.asm`), which asks the system itself. Such a program loads nothing beside it:
+
+| `hello` at `-O2` | Surf | gcc | Rust |
+|---|---:|---:|---:|
+| File, bytes | 999 | 14,472 | 337,216 |
+| Memory it holds, KB | 16 | 1,444 | 2,056 |
+| Time to run, ms | 0.2 | 0.5 | 0.7 |
+
+It has `printf`, `sprintf`, `puts`, `malloc` and what goes with it, `memcpy` and what goes over bytes, `exit`,
+`atexit`, `write`, `read`, `signal`, `time`, `usleep` and a few more. A program that uses more (threads, files,
+floats in C's own `printf`, keys read as they're pressed) is made by NASM and the system's `cc`, with libc, and
+needs both installed; `-v` says which function it was. So is one built with `-b`, `-l`, `--assembler` or
+`--linker-path`. What it prints is the same either way: the tests build every program both ways.
+
 ### Defaults: each backend's own toolchain
 
 | Target | Backend | Default | Why |
@@ -115,6 +134,7 @@ programs with `-arch x86_64`.
 | `windows-x86` | `nasm` | first installed of `masm`, `msvc`, `golink`, `lld` | NASM ships no linker; its documentation targets Microsoft's LINK |
 | `windows-x64` | `masm`, `nasm` | `surf` | built in: nothing to install, and the fastest |
 | Windows | `fasm` | `direct` | FASM needs nothing else; the result is a small self-contained `.exe` |
+| `linux-x64` | none asked for | no other tool | [built in](#built-in-64-bit-linux) |
 | Linux, macOS | any | `cc` | the system's own linker setup, which knows where the C library is |
 
 `surf --setup nasm` installs GoLink on Windows when no linker is installed, so NASM works on its own for

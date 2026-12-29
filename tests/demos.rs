@@ -44,7 +44,7 @@ fn demos_print_what_their_c_versions_print() {
             printed
         })
         .collect();
-    let runs: Vec<(usize, common::Config)> = (0..DEMOS.len()).flat_map(|i| common::every_level().iter().map(move |c| (i, *c))).collect();
+    let runs: Vec<(usize, common::Config)> = (0..DEMOS.len()).flat_map(|i| common::every_way().iter().map(move |c| (i, *c))).collect();
     let failures: Vec<String> = common::parallel_map(&runs, |(i, config)| {
         let (name, path) = (DEMOS[*i], source(DEMOS[*i], "sf"));
         let label = format!("{name}/{}", config.label());
@@ -54,8 +54,7 @@ fn demos_print_what_their_c_versions_print() {
             Err(e) => return Some(format!("{label}: the demo: {e}")),
         }
         // the program itself builds (it isn't run: it waits for keys or reads its input)
-        let built = common::compile_surf_file(&path, &[], config.backend, config.target, config.linker.input_format(), config.opt)
-            .and_then(|(asm, libs)| common::build_asm_with(&format!("demos/{label}-live"), &asm, &libs, config.target, config.backend, config.linker));
+        let built = common::build_surf_file(&format!("demos/{label}-live"), &path, &[], config);
         built.err().map(|e| format!("{label}: the program: {e}"))
     })
     .into_iter()

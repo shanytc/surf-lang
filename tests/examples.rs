@@ -35,7 +35,7 @@ fn snake_plays_like_its_c_version() {
     common::compile_c("examples/snake-live", &c).expect("the C version builds as a game");
 
     // main.sf (the game in every style Surf has) and plain.sf (written as snake.c is)
-    let runs: Vec<(&str, common::Config)> = PROGRAMS.iter().flat_map(|p| common::every_level().iter().map(move |c| (*p, *c))).collect();
+    let runs: Vec<(&str, common::Config)> = PROGRAMS.iter().flat_map(|p| common::every_way().iter().map(move |c| (*p, *c))).collect();
     let failures: Vec<String> = common::parallel_map(&runs, |(program, config)| {
         let main = dir.join(program);
         let label = format!("{program}/{}", config.label());
@@ -46,8 +46,7 @@ fn snake_plays_like_its_c_version() {
             Err(e) => return Some(format!("{label}: the demo: {e}")),
         }
         // and the game builds (it isn't run: it waits for keys)
-        let built = common::compile_surf_file(&main, &[], config.backend, config.target, config.linker.input_format(), config.opt)
-            .and_then(|(asm, libs)| common::build_asm_with(&format!("examples/snake-live/{label}"), &asm, &libs, config.target, config.backend, config.linker));
+        let built = common::build_surf_file(&format!("examples/snake-live/{label}"), &main, &[], config);
         built.err().map(|e| format!("{label}: the game: {e}"))
     })
     .into_iter()

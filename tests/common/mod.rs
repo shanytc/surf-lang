@@ -37,6 +37,11 @@ impl Config {
         Config { target, backend, linker: toolchain::default_linker(backend, target), opt: Opt::default(), cpu: Cpu::default() }
     }
 
+    /// Whether it's Surf's own way of making programs for 64-bit Linux, all in the compiler (see `toolchain::linux_program`).
+    pub fn made_here(&self) -> bool {
+        self.backend == Backend::MASM32 && self.target == Target::LINUX_X64
+    }
+
     /// e.g. `windows-x64/nasm+msvc/O2`, or `windows-x64/nasm+msvc/O3+avx2`
     pub fn label(&self) -> String {
         let cpu = if self.cpu == Cpu::default() { String::new() } else { format!("+{}", self.cpu.name()) };
@@ -124,6 +129,18 @@ pub fn every_level() -> &'static [Config] {
     })
 }
 
+/// Every configuration of `every_level`, and on 64-bit Linux Surf's own way of making a program, all in the compiler, at
+/// the same levels (see `Config::made_here`): what `surf prog.sf` does there.
+pub fn every_way() -> &'static [Config] {
+    static ALL: OnceLock<Vec<Config>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut all = every_level().to_vec();
+        let others: Vec<Config> = all.iter().filter(|c| c.target == Target::LINUX_X64 && c.backend == Backend::NASM).copied().collect();
+        all.extend(others.into_iter().map(|c| Config { backend: Backend::MASM32, linker: Linker::Surf, ..c }));
+        all
+    })
+}
+
 /// Whether programs for `target` can be built and run here (32-bit Linux needs gcc-multilib).
 pub fn target_usable(target: Target) -> bool {
     target.runs_on_host() && (target != Target::LINUX_X86 || linux_x86_libc())
@@ -178,8 +195,8 @@ pub fn compile_surf_for(src: &str, backend: Backend, target: Target, format: For
 
 /// Compile and run a Surf program with `config`; returns its stdout.
 pub fn run_surf(name: &str, src: &str, config: &Config) -> Result<String, String> {
-    let (asm, libs) = compile_surf_for(src, config.backend, config.target, config.linker.input_format(), config.opt, config.cpu)?;
-    run_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
+    let exe = build_surf(name, src, config)?;
+    run_exe(&exe, exe.parent().unwrap())
 }
 
 /// Compile the Surf program in file `path` (and the files it uses), with names `defines`
@@ -200,8 +217,37 @@ pub fn compile_surf_file_for(path: &Path, defines: &[(String, String)], backend:
 
 /// Compile and run the Surf program in file `path` with `config` and `defines`; returns its stdout.
 pub fn run_surf_file(name: &str, path: &Path, defines: &[(String, String)], config: &Config) -> Result<String, String> {
+    let exe = build_surf_file(name, path, defines, config)?;
+    run_exe(&exe, exe.parent().unwrap())
+}
+
+/// Compile the Surf program in file `path` with `config` and `defines` into an executable; returns its path.
+pub fn build_surf_file(name: &str, path: &Path, defines: &[(String, String)], config: &Config) -> Result<PathBuf, String> {
     let (asm, libs) = compile_surf_file_for(path, defines, config.backend, config.target, config.linker.input_format(), config.opt, config.cpu)?;
-    run_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
+    if config.made_here() {
+        return match make_here(name, &asm, &libs)? {
+            Some(exe) => Ok(exe),
+            None => build_surf_file(name, path, defines, &by_others(config)),
+        };
+    }
+    build_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
+}
+
+/// The program of `asm` for 64-bit Linux, made by Surf alone; None where it uses more of C's library than Surf has of its
+/// own, and others make it. (There's nothing else it doesn't know of.)
+fn make_here(name: &str, asm: &str, libs: &[String]) -> Result<Option<PathBuf>, String> {
+    let exe = scratch_dir(&format!("{name}/linux-x64-surf")).join("prog");
+    let (own, runtime) = toolchain::split_runtime(asm);
+    match toolchain::linux_program(&toolchain::code_parts(Backend::MASM32, Target::LINUX_X64, own), runtime, libs, &exe) {
+        Ok(()) => Ok(Some(exe)),
+        Err(what) if what.contains("C's library") => Ok(None),
+        Err(what) => Err(format!("Surf's own assembler and linker don't know {what}")),
+    }
+}
+
+/// How `config`'s program is made where Surf doesn't make it alone.
+fn by_others(config: &Config) -> Config {
+    Config { backend: Backend::NASM, linker: Linker::Cc, ..*config }
 }
 
 /// Compile and run a Surf program for `target` with `backend` and `linker`; returns its stdout.
@@ -226,6 +272,12 @@ pub fn run_asm_with(name: &str, asm: &str, libs: &[String], target: Target, back
 /// Compile a Surf program with `config` into an executable; returns its path.
 pub fn build_surf(name: &str, src: &str, config: &Config) -> Result<PathBuf, String> {
     let (asm, libs) = compile_surf_for(src, config.backend, config.target, config.linker.input_format(), config.opt, config.cpu)?;
+    if config.made_here() {
+        return match make_here(name, &asm, &libs)? {
+            Some(exe) => Ok(exe),
+            None => build_surf(name, src, &by_others(config)),
+        };
+    }
     build_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
 }
 
@@ -334,13 +386,17 @@ pub fn compile_c_with(name: &str, src: &str, cc: &str) -> Result<PathBuf, String
 
 /// Run an executable with a timeout; returns its stdout with line endings normalised to `\n`.
 fn run_exe(exe: &Path, dir: &Path) -> Result<String, String> {
-    let mut child = Command::new(exe)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
+    let mut command = Command::new(exe);
+    command.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // (a program this process has just written may be "busy" on Linux: another thread was starting a program of its own
+    // meanwhile, which has the file open too until it's that program. It's a matter of milliseconds)
+    let first = Instant::now();
+    let mut child = loop {
+        match command.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && first.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(2)),
+            started => break started.map_err(|e| format!("cannot start {}: {e}", exe.display()))?,
+        }
+    };
 
     // drain stdout on another thread so a chatty program can't block on a full pipe
     let mut stdout = child.stdout.take().expect("stdout is piped");

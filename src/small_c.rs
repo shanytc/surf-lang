@@ -1,7 +1,8 @@
 //! The part of C's library that Surf's own programs use, written for them (`small_c.asm`): 64-bit programs for
 //! Windows that use no other function of it get this, and don't load `msvcrt.dll`, which takes 0.4 MB of memory and
 //! 0.4 ms in every program, before it does anything. Functions that go over bytes come from `ntdll.dll` then, which
-//! every process has. (See `linker::link`, which puts it in.)
+//! every process has. (See `linker::link`, which puts it in.) Programs for 64-bit Linux have one of their own
+//! (`small_c_linux.asm`), which asks the system itself: nothing is loaded beside them.
 
 /// The functions written in `small_c.asm`.
 const OWN: [&str; 10] = ["malloc", "calloc", "realloc", "free", "atexit", "exit", "fflush", "puts", "printf", "time"];
@@ -15,6 +16,12 @@ const SYSTEM: [&str; 16] = [
 const CALLED: [&str; 12] = [
     "GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapFree", "GetStdHandle", "GetConsoleMode", "WriteFile", "ExitProcess", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
     "GetSystemTimeAsFileTime", "_vsnprintf",
+];
+
+/// The functions written in `small_c_linux.asm`. (It's for programs with one thread.)
+const LINUX: [&str; 35] = [
+    "malloc", "calloc", "realloc", "free", "atexit", "exit", "fflush", "puts", "putchar", "printf", "sprintf", "time", "memcpy", "memmove", "memset", "memcmp", "strlen", "strcmp", "strcpy", "abs",
+    "labs", "atoi", "getenv", "floor", "ceil", "clock_gettime", "write", "read", "madvise", "usleep", "signal", "sigaction", "strchr", "strncmp", "strcat",
 ];
 
 /// Among a program's libraries: it has to have C's library whole. (It gives `printf` a float.)
@@ -90,6 +97,65 @@ pub fn dll_of(name: &str) -> Option<&'static str> {
     }
 }
 
+/// A piece of the library: its name, those it needs, its text.
+type Piece = (&'static str, Vec<&'static str>, &'static str);
+
+/// The pieces of `small_c.asm`, or `small_c_linux.asm`.
+fn pieces(text: &'static str) -> Vec<Piece> {
+    let piece = |piece: &'static str| {
+        let (head, text) = piece.split_once('\n').expect("a line");
+        let (name, needs) = head.split_once(':').expect("a name");
+        (name, needs.split_whitespace().collect(), text)
+    };
+    text.split(";; ").skip(1).map(piece).collect()
+}
+
+/// The pieces of `all` that `wanted` are, and need.
+fn with_needs<'a>(all: &'a [Piece], mut wanted: Vec<&'a str>) -> impl Iterator<Item = &'a Piece> {
+    let mut at = 0;
+    while at < wanted.len() {
+        if let Some((_, needs, _)) = all.iter().find(|(name, ..)| *name == wanted[at]) {
+            for need in needs {
+                if !wanted.contains(need) {
+                    wanted.push(need);
+                }
+            }
+        }
+        at += 1;
+    }
+    all.iter().filter(move |(name, ..)| wanted.contains(name))
+}
+
+/// Those of `functions` that aren't in `small_c_linux.asm`.
+pub fn not_on_linux<'f>(functions: &[&'f str]) -> Vec<&'f str> {
+    functions.iter().filter(|f| !LINUX.contains(f)).copied().collect()
+}
+
+/// The assembly of what a program for Linux that calls `functions` of C's library needs, as `text` for Windows.
+fn linux_text(functions: &[&str], forms: Forms) -> Option<String> {
+    if !functions.iter().all(|f| LINUX.contains(f)) {
+        return None;
+    }
+    let all = pieces(include_str!("small_c_linux.asm"));
+    let has = |f: &str| functions.contains(&f);
+    let mut wanted: Vec<&str> = ["start", "code", "entry", "end"].into_iter().chain(functions.iter().copied()).collect();
+    if has("atexit") {
+        wanted.push("exit_ends");
+    }
+    if ["printf", "puts", "putchar"].iter().any(|f| has(f)) {
+        wanted.push("exit_flush");
+    }
+    if has("printf") || has("sprintf") {
+        wanted.push(if forms == Forms::Plain { "format_plain_spec" } else { "format_whole_spec" });
+    }
+    Some(with_needs(&all, wanted).map(|(.., text)| *text).collect())
+}
+
+/// The object file of what a program for Linux that calls `functions` of C's library needs (see `linux_text`).
+pub fn linux_object(functions: &[&str], forms: Forms) -> Option<Vec<u8>> {
+    crate::assembler::assemble(&linux_text(functions, forms)?).ok()
+}
+
 /// The assembly of what a program that calls `functions` of C's library needs; None if that's another too.
 /// (`putchar` is here as well.) `forms` is what `printf` has to know, `threads` whether the program starts any: one of
 /// them at a time prints.
@@ -98,16 +164,7 @@ fn text(functions: &[&str], forms: Forms, threads: bool) -> Option<String> {
     if !functions.iter().all(|f| own(f) || SYSTEM.contains(f)) {
         return None;
     }
-    // (the pieces of `small_c.asm`: a name, those it needs, its text)
-    let all: Vec<(&str, Vec<&str>, &str)> = include_str!("small_c.asm")
-        .split(";; ")
-        .skip(1)
-        .map(|piece| {
-            let (head, text) = piece.split_once('\n').expect("a line");
-            let (name, needs) = head.split_once(':').expect("a name");
-            (name, needs.split_whitespace().collect(), text)
-        })
-        .collect();
+    let all = pieces(include_str!("small_c.asm"));
     let mut wanted: Vec<&str> = ["start", "code", "end"].into_iter().chain(functions.iter().copied().filter(|f| own(f))).collect();
     let has = |wanted: &[&str], name: &str| wanted.contains(&name);
     if has(&wanted, "exit") {
@@ -136,19 +193,8 @@ fn text(functions: &[&str], forms: Forms, threads: bool) -> Option<String> {
             Forms::Every => &["printf_text", "printf_whole_limit", "printf_whole_after", "printf_whole_spec", "printf_whole_fill"],
         });
     }
-    let mut at = 0;
-    while at < wanted.len() {
-        if let Some((_, needs, _)) = all.iter().find(|(name, ..)| *name == wanted[at]) {
-            for need in needs {
-                if !wanted.contains(need) {
-                    wanted.push(need);
-                }
-            }
-        }
-        at += 1;
-    }
     let mut s = String::new();
-    for (name, _, text) in all.iter().filter(|(name, ..)| wanted.contains(name)) {
+    for (name, _, text) in with_needs(&all, wanted) {
         for line in text.lines() {
             // (Windows' functions by their addresses: no jump to each from the program's own code)
             match line.trim_start().split_once(' ') {
@@ -188,6 +234,19 @@ mod tests {
         // (a program with one thread has nothing for more)
         let calls = |threads| text(&["printf", "exit"], Forms::Plain, threads).unwrap().matches("call qword ptr [__imp_AcquireSRWLockExclusive]").count();
         assert_eq!((calls(false), calls(true)), (0, 2));
+    }
+
+    /// The same for Linux.
+    #[test]
+    fn each_function_is_whole_on_linux() {
+        for f in LINUX {
+            for forms in [Forms::Plain, Forms::Every] {
+                let text = linux_text(&[f], forms).expect("it has it");
+                let object = crate::assembler::assemble(&text).unwrap_or_else(|e| panic!("{f}, {forms:?}: {e:?}"));
+                crate::linker::link_linux(&[object, crate::assembler::assemble(".code\npublic main\nmain proc\n    ret\nmain endp\nend\n").unwrap()], None).unwrap_or_else(|e| panic!("{f}, {forms:?}: {e}"));
+            }
+        }
+        assert!(linux_text(&["malloc", "qsort"], Forms::Every).is_none());
     }
 
     /// Programs compiled at the same time each get the library they need: one's floats aren't another's.

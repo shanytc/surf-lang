@@ -93,6 +93,17 @@ By default each backend uses its own toolchain:
 | `windows-*` | `fasm` | `direct`: FASM writes the `.exe` itself, no linker |
 | `linux-*`, `macos-x64` | any | `cc`: the system C compiler driver |
 
+For `linux-x64` with no `-b` or `-l`, `surf` makes the whole program itself, without any other tool, on
+whatever system it runs:
+
+```console
+> surf hello.sf -t linux-x64
+built hello (linux-x64, by surf alone)
+```
+
+NASM and `cc` make it only where it uses something of C's library that Surf doesn't have of its own (see
+[Built in: 64-bit Linux](backends-and-linkers.md#built-in-64-bit-linux)).
+
 Other linkers can be picked where they apply:
 
 ```console

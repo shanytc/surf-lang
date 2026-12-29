@@ -2,6 +2,7 @@
 //! put together into the executable. Its code comes first, with the table of the functions it imports after it
 //! (a section of its own would take 512 bytes more of the file), then its data. It knows what Surf's programs
 //! need and no more: anything else is an error, and another linker's to do (see `toolchain::link_all`).
+//! For 64-bit Linux it makes programs that need nothing beside them (see `link_linux`).
 
 use crate::fast::HashMap;
 
@@ -116,19 +117,6 @@ fn read(data: &[u8]) -> Done<Object<'_>> {
     Ok(Object { sections, symbols })
 }
 
-/// Where a name is.
-#[derive(Clone, Copy)]
-enum Place {
-    /// how far from where the program is loaded
-    At(u32),
-    /// an imported function's (its number): the jump to it
-    Jump(u32),
-    /// the address of it the system fills in
-    Slot(u32),
-    /// nothing in the program has an address of it
-    Unused,
-}
-
 /// Which of `object`'s names its code (or data) has an address of, and are another's.
 fn wanted(object: &Object) -> Vec<bool> {
     let mut wanted = vec![false; object.symbols.len()];
@@ -150,60 +138,47 @@ pub fn code_of(object: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<(String, i16, u32)>) {
     (code.bytes.to_vec(), code.addresses.to_vec(), object.symbols.iter().map(|(name, section, at, _)| (name.to_string(), *section, *at)).collect())
 }
 
-/// The program made of `objects`, which starts at its function `main`; or, with `exports`, the DLL of that name
-/// that has those functions for programs. `library` says which DLL a function that none of them has is from. With
-/// `small_c`, a program that uses no more of C's library than `small_c` has gets that, and not `msvcrt.dll` (its
-/// `printf` the whole one, or not).
-/// `ready` is the code of the runtime's functions made ahead that it calls (see `crate::ready`).
-pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::Linked>, library: &(dyn Fn(&str) -> String + Sync), exports: Option<(&str, &[String])>, small_c: Option<crate::small_c::Forms>) -> Done<Vec<u8>> {
-    let mut read: Vec<Object> = crate::fast::abreast(crate::fast::threads(objects.len(), 2).min(objects.len()).max(1), |i| {
-        let threads = crate::fast::threads(objects.len(), 2).min(objects.len()).max(1);
-        objects.iter().enumerate().skip(i).step_by(threads).map(|(n, o)| (n, read(o.as_ref()))).collect::<Vec<_>>()
-    })
-    .into_iter()
-    .flatten()
-    .collect::<std::collections::BTreeMap<_, _>>()
-    .into_values()
-    .collect::<Done<_>>()?;
-    if let Some(ready) = ready {
-        let code = Section { part: Part::Code, at: 0, size: ready.code.len(), align: 64, bytes: &ready.code, addresses: &ready.addresses };
-        read.push(Object { sections: vec![Some(code)], symbols: ready.symbols.iter().map(|(name, section, at, outside)| (name.as_str(), *section, *at, *outside)).collect() });
-    }
+/// Each of `objects`, read, on all this machine's threads.
+fn read_all<O: AsRef<[u8]> + Sync>(objects: &[O]) -> Done<Vec<Object<'_>>> {
+    let threads = crate::fast::threads(objects.len(), 2).min(objects.len()).max(1);
+    let read = crate::fast::abreast(threads, |i| objects.iter().enumerate().skip(i).step_by(threads).map(|(n, o)| (n, read(o.as_ref()))).collect::<Vec<_>>());
+    read.into_iter().flatten().collect::<std::collections::BTreeMap<_, _>>().into_values().collect()
+}
 
-    // (what the program needs of C's library, if that's all there)
-    let own_c = if let Some(forms) = small_c {
-        let has: crate::fast::HashSet<&str> = read.iter().flat_map(|o| &o.symbols).filter(|(_, section, _, outside)| *outside && *section > 0).map(|(name, ..)| *name).collect();
-        let named: crate::fast::HashSet<&str> = read.iter().flat_map(|o| wanted(o).into_iter().zip(&o.symbols)).filter(|(wanted, (name, ..))| *wanted && !has.contains(name)).map(|(_, (name, ..))| *name).collect();
-        let threads = named.contains("CreateThread");
-        let functions: Vec<&str> = named.into_iter().filter(|name| library(name) == "msvcrt.dll").collect();
-        crate::small_c::object(&functions, forms, threads)
-    } else {
-        None
-    };
-    if let Some(object) = &own_c {
-        let mut object = self::read(object)?;
-        // (in a program made small, the code of it is one part right after another)
-        let close = read.iter().flat_map(|o| &o.sections).flatten().filter(|s| s.part == Part::Code).all(|s| s.align == 1);
-        object.sections.iter_mut().flatten().filter(|s| close && s.part == Part::Code).for_each(|s| s.align = 1);
-        read.push(object);
-    }
-    let library = |name: &str| match crate::small_c::dll_of(name) {
-        Some(dll) if own_c.is_some() => dll.to_string(),
-        _ => library(name),
-    };
+/// The names that `objects` have an address of and none of them has.
+fn missing<'o>(objects: &[Object<'o>]) -> crate::fast::HashSet<&'o str> {
+    let has: crate::fast::HashSet<&str> = objects.iter().flat_map(|o| &o.symbols).filter(|(_, section, _, outside)| *outside && *section > 0).map(|(name, ..)| *name).collect();
+    objects.iter().flat_map(|o| wanted(o).into_iter().zip(&o.symbols)).filter(|(wanted, (name, ..))| *wanted && !has.contains(name)).map(|(_, (name, ..))| *name).collect()
+}
 
-    // where each section goes in its part, one after another
+/// Adds the small C library's `object` to a program's others. (In a program made small, the code of it is one part right
+/// after another.)
+fn add_small_c<'o>(objects: &mut Vec<Object<'o>>, object: &'o [u8]) -> Done<()> {
+    let mut object = read(object)?;
+    let close = objects.iter().flat_map(|o| &o.sections).flatten().filter(|s| s.part == Part::Code).all(|s| s.align == 1);
+    object.sections.iter_mut().flatten().filter(|s| close && s.part == Part::Code).for_each(|s| s.align = 1);
+    objects.push(object);
+    Ok(())
+}
+
+/// Where each section goes in its part, one after another; how big each part is.
+fn laid_out(objects: &mut [Object]) -> [usize; 4] {
     let mut sizes = [0usize; 4];
-    for section in read.iter_mut().flat_map(|o| &mut o.sections).flatten() {
+    for section in objects.iter_mut().flat_map(|o| &mut o.sections).flatten() {
         let size = &mut sizes[section.part as usize];
         section.at = size.next_multiple_of(section.align);
         *size = section.at + section.size;
     }
+    sizes
+}
 
-    // what each object has for the others
-    let mut known: HashMap<&str, (Part, usize)> = HashMap::default();
-    known.reserve(read.iter().map(|o| o.symbols.len()).sum());
-    for object in &read {
+/// What each object has for the others: which part it's in, and where.
+type Known<'o> = HashMap<&'o str, (Part, usize)>;
+
+fn known<'o>(objects: &[Object<'o>]) -> Done<Known<'o>> {
+    let mut known: Known = HashMap::default();
+    known.reserve(objects.iter().map(|o| o.symbols.len()).sum());
+    for object in objects {
         for (name, section, value, outside) in &object.symbols {
             if !outside || *section <= 0 {
                 continue;
@@ -214,6 +189,177 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::L
             }
         }
     }
+    Ok(known)
+}
+
+/// The bytes of an object's sections, and where whole addresses are in them.
+type Filled = (Vec<Vec<u8>>, Vec<u32>);
+
+/// `object`'s code and data, the addresses in it filled in; and where whole addresses are, which change with where the
+/// program is loaded: at `base`. `place` says how far from there something in a part is, `outside` where what no
+/// object has is.
+fn filled_in(object: &Object, wanted: &[bool], known: &Known, base: u64, place: &(dyn Fn((Part, usize)) -> usize + Sync), outside: &(dyn Fn(&str) -> Option<usize> + Sync)) -> Done<Filled> {
+    // (none: nothing in the program has an address of it)
+    let mut places: Vec<Option<u32>> = Vec::with_capacity(object.symbols.len());
+    for (n, (name, section, value, _)) in object.symbols.iter().enumerate() {
+        places.push(match *section {
+            0 if wanted[n] => Some(match known.get(name) {
+                Some(at) => place(*at),
+                None => outside(name).ok_or_else(|| format!("where {name} is"))?,
+            } as u32),
+            section if section > 0 => object.sections.get(section as usize - 1).and_then(|s| s.as_ref()).map(|s| place((s.part, s.at + *value as usize)) as u32),
+            _ => None,
+        });
+    }
+    let (mut all, mut whole) = (Vec::new(), Vec::new());
+    for section in object.sections.iter().flatten().filter(|s| s.part != Part::Zeros) {
+        let mut bytes = section.bytes.to_vec();
+        let start = place((section.part, section.at));
+        for address in section.addresses.chunks_exact(10) {
+            let (at, symbol, kind) = (u32_at(address, 0)? as usize, u32_at(address, 4)? as usize, u16_at(address, 8)?);
+            let to = places.get(symbol).copied().flatten().ok_or("an address of nothing")? as usize;
+            match kind {
+                // (IMAGE_REL_AMD64_ADDR64)
+                1 => {
+                    let field = bytes.get_mut(at..at + 8).ok_or("an address outside its section")?;
+                    let plus = u64::from_le_bytes(field.try_into().expect("8 bytes"));
+                    field.copy_from_slice(&(base + to as u64).wrapping_add(plus).to_le_bytes());
+                    whole.push((start + at) as u32);
+                }
+                // (IMAGE_REL_AMD64_REL32 to REL32_5: from the end of the instruction, so many bytes after it)
+                4..=9 => {
+                    let field = bytes.get_mut(at..at + 4).ok_or("an address outside its section")?;
+                    let plus = i32::from_le_bytes(field.try_into().expect("4 bytes"));
+                    let from = start + at + 4 + (kind - 4) as usize;
+                    field.copy_from_slice(&(to as i32).wrapping_sub(from as i32).wrapping_add(plus).to_le_bytes());
+                }
+                _ => return Err(format!("an address of kind {kind}")),
+            }
+        }
+        all.push(bytes);
+    }
+    Ok((all, whole))
+}
+
+/// Puts what `objects` have for `part` in the file `out`, where the part starts at `start`; `with` is between them.
+fn put(out: &mut Vec<u8>, objects: &[Object], filled: &[Filled], part: Part, start: usize, with: u8) {
+    for (object, (bytes, _)) in objects.iter().zip(filled) {
+        let own = object.sections.iter().flatten().filter(|s| s.part != Part::Zeros);
+        for (section, bytes) in own.zip(bytes).filter(|(s, _)| s.part == part && s.size > 0) {
+            out.resize(start + section.at, with);
+            out.extend(bytes);
+        }
+    }
+}
+
+/// The program for 64-bit Linux made of `objects` and what they call of the small C library for it, whose `printf` has
+/// to know `forms` (none: they have what they call); it starts at `_start`, or at `main` if there's none. There's nothing
+/// beside it: no library, and no program that would load one. What nothing writes to is with its code, as is the start
+/// of the file: one piece of it goes to memory as it is, and its data, a page further on there, is right after that in
+/// the file.
+pub fn link_linux<O: AsRef<[u8]> + Sync>(objects: &[O], forms: Option<crate::small_c::Forms>) -> Done<Vec<u8>> {
+    const BASE: u64 = 0x40_0000;
+    let mut read = read_all(objects)?;
+    let own_c = match forms {
+        Some(forms) => {
+            let mut functions: Vec<&str> = missing(&read).into_iter().collect();
+            functions.sort_unstable();
+            Some(crate::small_c::linux_object(&functions, forms).ok_or_else(|| format!("{} of C's library", crate::small_c::not_on_linux(&functions).join(", ")))?)
+        }
+        None => None,
+    };
+    if let Some(object) = &own_c {
+        add_small_c(&mut read, object)?;
+    }
+    let sizes = laid_out(&mut read);
+    let known = known(&read)?;
+
+    // where each part is, from where the program is loaded: after the file's header and the list of what goes to memory
+    // (that, the data, and that the stack is never run), its code and what's only read; its data
+    let written = sizes[1] + sizes[2] > 0;
+    let header = 64 + 56 * (2 + usize::from(written));
+    let align = |part: Part| read.iter().flat_map(|o| &o.sections).flatten().filter(|s| s.part == part && s.size > 0).map(|s| s.align).max().unwrap_or(1);
+    let code_at = header.next_multiple_of(align(Part::Code));
+    let fixed_at = (code_at + sizes[0]).next_multiple_of(align(Part::Fixed));
+    let first = if sizes[3] == 0 { code_at + sizes[0] } else { fixed_at + sizes[3] };
+    // (as far into its page there as it is in the file)
+    let data_file = first.next_multiple_of(align(Part::Data).max(align(Part::Zeros)));
+    let data_at = data_file.next_multiple_of(PAGE) + data_file % PAGE;
+    let zeros_at = (data_at + sizes[1]).next_multiple_of(align(Part::Zeros));
+    let data_size = if sizes[2] == 0 { sizes[1] } else { zeros_at + sizes[2] - data_at };
+    let starts = [code_at, data_at, zeros_at, fixed_at];
+    let place = |(part, at): (Part, usize)| starts[part as usize] + at;
+    let filled = crate::fast::abreast(read.len(), |i| filled_in(&read[i], &wanted(&read[i]), &known, BASE, &place, &|_| None));
+    let filled: Vec<Filled> = filled.into_iter().collect::<Done<_>>()?;
+    let entry = ["_start", "main"].iter().find_map(|name| known.get(name)).filter(|(part, _)| *part == Part::Code).map(|at| place(*at)).ok_or("there's no `main`")?;
+
+    let mut out: Vec<u8> = Vec::with_capacity(data_file + sizes[1]);
+    // (64 bits, its lowest byte first, for the x86-64, at a place of its own)
+    out.extend(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\x3e\0\x01\0\0\0");
+    for n in [BASE + entry as u64, 64, 0] {
+        out.extend(n.to_le_bytes());
+    }
+    out.extend(0u32.to_le_bytes());
+    for n in [64u16, 56, 2 + u16::from(written), 64, 0, 0] {
+        out.extend(n.to_le_bytes());
+    }
+    let mut goes = |kind: u32, may: u32, file: usize, at: u64, in_file: usize, size: usize, align: usize| {
+        out.extend(kind.to_le_bytes());
+        out.extend(may.to_le_bytes());
+        for n in [file as u64, at, at, in_file as u64, size as u64, align as u64] {
+            out.extend(n.to_le_bytes());
+        }
+    };
+    // (PT_LOAD: read and run; read and write. PT_GNU_STACK: read and write)
+    goes(1, 5, 0, BASE, first, first, PAGE);
+    if written {
+        goes(1, 6, data_file, BASE + data_at as u64, sizes[1], data_size, PAGE);
+    }
+    goes(0x6474_e551, 6, 0, 0, 0, 0, 16);
+    out.resize(code_at, 0xcc);
+    put(&mut out, &read, &filled, Part::Code, code_at, 0xcc);
+    if sizes[3] > 0 {
+        out.resize(fixed_at, 0);
+        put(&mut out, &read, &filled, Part::Fixed, fixed_at, 0);
+    }
+    if sizes[1] > 0 {
+        out.resize(data_file, 0);
+        put(&mut out, &read, &filled, Part::Data, data_file, 0);
+    }
+    Ok(out)
+}
+
+/// The program made of `objects`, which starts at its function `main`; or, with `exports`, the DLL of that name
+/// that has those functions for programs. `library` says which DLL a function that none of them has is from. With
+/// `small_c`, a program that uses no more of C's library than `small_c` has gets that, and not `msvcrt.dll` (its
+/// `printf` the whole one, or not).
+/// `ready` is the code of the runtime's functions made ahead that it calls (see `crate::ready`).
+pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::Linked>, library: &(dyn Fn(&str) -> String + Sync), exports: Option<(&str, &[String])>, small_c: Option<crate::small_c::Forms>) -> Done<Vec<u8>> {
+    let mut read = read_all(objects)?;
+    if let Some(ready) = ready {
+        let code = Section { part: Part::Code, at: 0, size: ready.code.len(), align: 64, bytes: &ready.code, addresses: &ready.addresses };
+        read.push(Object { sections: vec![Some(code)], symbols: ready.symbols.iter().map(|(name, section, at, outside)| (name.as_str(), *section, *at, *outside)).collect() });
+    }
+
+    // (what the program needs of C's library, if that's all there)
+    let own_c = if let Some(forms) = small_c {
+        let named = missing(&read);
+        let threads = named.contains("CreateThread");
+        let functions: Vec<&str> = named.into_iter().filter(|name| library(name) == "msvcrt.dll").collect();
+        crate::small_c::object(&functions, forms, threads)
+    } else {
+        None
+    };
+    if let Some(object) = &own_c {
+        add_small_c(&mut read, object)?;
+    }
+    let library = |name: &str| match crate::small_c::dll_of(name) {
+        Some(dll) if own_c.is_some() => dll.to_string(),
+        _ => library(name),
+    };
+
+    let sizes = laid_out(&mut read);
+    let known = known(&read)?;
 
     // the functions the program's code calls that none of them has: only these are imported
     let wanted: Vec<Vec<bool>> = crate::fast::abreast(read.len(), |i| wanted(&read[i]));
@@ -268,61 +414,12 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::L
     let place = |(part, at): (Part, usize)| starts[part as usize] + at;
     let slot = |number: u32| PAGE + table_at + table.slots[number as usize];
 
-    // each object's code and data, the addresses in it filled in; and where whole addresses are, which change
-    // with where the program is loaded
-    type Filled = (Vec<Vec<u8>>, Vec<u32>);
-    let filled: Vec<Done<Filled>> = crate::fast::abreast(read.len(), |i| {
-        let (object, wanted) = (&read[i], &wanted[i]);
-        let mut places = Vec::with_capacity(object.symbols.len());
-        for (n, (name, section, value, _)) in object.symbols.iter().enumerate() {
-            places.push(match *section {
-                0 if !wanted[n] => Place::Unused,
-                0 => match (known.get(name), name.strip_prefix("__imp_")) {
-                    (Some(at), _) => Place::At(place(*at) as u32),
-                    (None, Some(function)) => Place::Slot(numbers[function]),
-                    (None, None) => Place::Jump(numbers[name]),
-                },
-                section if section > 0 => match object.sections.get(section as usize - 1) {
-                    Some(Some(s)) => Place::At(place((s.part, s.at + *value as usize)) as u32),
-                    _ => Place::Unused,
-                },
-                _ => Place::Unused,
-            });
-        }
-        let (mut all, mut whole) = (Vec::new(), Vec::new());
-        for section in object.sections.iter().flatten().filter(|s| s.part != Part::Zeros) {
-            let mut bytes = section.bytes.to_vec();
-            let start = place((section.part, section.at));
-            for address in section.addresses.chunks_exact(10) {
-                let (at, symbol, kind) = (u32_at(address, 0)? as usize, u32_at(address, 4)? as usize, u16_at(address, 8)?);
-                let to = match places.get(symbol) {
-                    Some(Place::At(at)) => *at as usize,
-                    Some(Place::Jump(n)) => jump_places[*n as usize],
-                    Some(Place::Slot(n)) => slot(*n),
-                    _ => return Err("an address of nothing".to_string()),
-                };
-                match kind {
-                    // (IMAGE_REL_AMD64_ADDR64)
-                    1 => {
-                        let field = bytes.get_mut(at..at + 8).ok_or("an address outside its section")?;
-                        let plus = u64::from_le_bytes(field.try_into().expect("8 bytes"));
-                        field.copy_from_slice(&(BASE + to as u64).wrapping_add(plus).to_le_bytes());
-                        whole.push((start + at) as u32);
-                    }
-                    // (IMAGE_REL_AMD64_REL32 to REL32_5: from the end of the instruction, so many bytes after it)
-                    4..=9 => {
-                        let field = bytes.get_mut(at..at + 4).ok_or("an address outside its section")?;
-                        let plus = i32::from_le_bytes(field.try_into().expect("4 bytes"));
-                        let from = start + at + 4 + (kind - 4) as usize;
-                        field.copy_from_slice(&(to as i32).wrapping_sub(from as i32).wrapping_add(plus).to_le_bytes());
-                    }
-                    _ => return Err(format!("an address of kind {kind}")),
-                }
-            }
-            all.push(bytes);
-        }
-        Ok((all, whole))
-    });
+    // (an imported function's: the jump to it, or where its address is, which the system fills in)
+    let outside = |name: &str| match name.strip_prefix("__imp_") {
+        Some(function) => numbers.get(function).map(|n| slot(*n)),
+        None => numbers.get(name).map(|n| jump_places[*n as usize]),
+    };
+    let filled: Vec<Done<Filled>> = crate::fast::abreast(read.len(), |i| filled_in(&read[i], &wanted[i], &known, BASE, &place, &outside));
     let filled: Vec<Filled> = filled.into_iter().collect::<Done<_>>()?;
     let entry = match exports {
         Some(_) => 0,
@@ -415,15 +512,7 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::L
     out.resize(PIECE, 0);
 
     // (between functions, code that stops the program)
-    let fill = |out: &mut Vec<u8>, part: Part, start: usize, with: u8| {
-        for (object, (bytes, _)) in read.iter().zip(&filled) {
-            let own = object.sections.iter().flatten().filter(|s| s.part != Part::Zeros);
-            for (section, bytes) in own.zip(bytes).filter(|(s, _)| s.part == part && s.size > 0) {
-                out.resize(start + section.at, with);
-                out.extend(bytes);
-            }
-        }
-    };
+    let fill = |out: &mut Vec<u8>, part: Part, start: usize, with: u8| put(out, &read, &filled, part, start, with);
     fill(&mut out, Part::Code, PIECE, 0xcc);
     out.resize(PIECE + jumps_at, 0xcc);
     for (number, (_, called)) in imports.iter().enumerate() {
@@ -618,6 +707,24 @@ mod tests {
         let written = object(".data\npublic counted\ncounted dd 1\nend\n");
         let out = link(&[one, other, written], None, &|_| String::new(), None, None).unwrap();
         assert!(out.windows(7).any(|w| w == b"a text\0") && out.len() <= 3 * PIECE);
+    }
+
+    /// A program for Linux: its code where the file's header says, its data a page on in memory and right after in the file.
+    #[test]
+    fn makes_programs_for_linux() {
+        let one = object("extrn puts:proc\n.const\nhello db \"hello\",0\n.data\nalign 8\ncount dq hello\n.data?\nroom db 8 dup(?)\n.code\npublic main\nmain proc\n    mov rdi, qword ptr [count]\n    mov qword ptr [room], rdi\n    call puts\n    ret\nmain endp\nend\n");
+        let out = link_linux(&[one], Some(crate::small_c::Forms::Plain)).unwrap();
+        assert!(out.starts_with(b"\x7fELF") && out.len() < 2048, "{}", out.len());
+        let n = |at: usize| u64::from_le_bytes(out[at..at + 8].try_into().unwrap());
+        // (the code goes to memory from the start of the file; the data as far into its page as in the file)
+        assert_eq!((n(64 + 8), n(64 + 16)), (0, 0x40_0000));
+        let (file, at, in_file, size) = (n(120 + 8), n(120 + 16), n(120 + 32), n(120 + 40));
+        assert_eq!((file % 4096, file + in_file), (at % 4096, out.len() as u64));
+        assert!(at / 4096 > (0x40_0000 + n(64 + 32) - 1) / 4096 && size > in_file, "never on a page with code");
+        let hello = n(file as usize) - 0x40_0000;
+        assert_eq!(&out[hello as usize..][..6], b"hello\0");
+        assert_eq!(out[24 + 2], 0x40, "it starts in its code");
+        assert!(link_linux(&[object("extrn qsort:proc\n.code\npublic main\nmain proc\n    call qsort\n    ret\nmain endp\nend\n")], Some(crate::small_c::Forms::Plain)).unwrap_err().contains("qsort"));
     }
 
     /// What it doesn't know is an error, for another linker to do, never a wrong program.

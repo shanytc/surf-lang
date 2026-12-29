@@ -339,7 +339,7 @@ impl IRTranslator {
             todo!("the JavaScript backend is not implemented");
         }
         assert!(
-            backend.supports(target, format),
+            backend.supports(target, format) || (backend, target, format) == (Backend::MASM32, Target::LINUX_X64, Format::Object),
             "the {} backend can't produce {format:?} for {target}", backend.name()
         );
         let mut dialect = Dialect::new(backend.syntax(), target, format);

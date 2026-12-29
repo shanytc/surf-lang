@@ -540,6 +540,29 @@ pub fn small_program(texts: &[String], runtime: Option<&str>, libs: &[String], e
     std::fs::write(exe, better.unwrap_or(program)).ok()
 }
 
+/// The program `exe` for 64-bit Linux, all of it made here: `texts` and `runtime` (see `objects_of`) are for the assembler
+/// built in, and what it uses of C's library is Surf's own (see `small_c`). An error if there's something in it that these
+/// don't know: it's made by NASM and `cc` then.
+pub fn linux_program(texts: &[String], runtime: Option<&str>, libs: &[String], exe: &Path) -> Result<(), String> {
+    let forms = small_c(libs).ok_or("all of C's library")?;
+    let objects = objects_of(texts, runtime).ok_or("some of its assembly")?;
+    crate::fast::done("assembled");
+    let program = crate::linker::link_linux(&objects, Some(forms))?;
+    let failed = |e| format!("cannot write {}: {e}", exe.display());
+    // (a program that's running keeps the file it's from: it's a new one)
+    let _ = std::fs::remove_file(exe);
+    std::fs::write(exe, program).map_err(failed)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // (may be run by whoever may read it)
+        let mode = std::fs::metadata(exe).map_err(failed)?.permissions().mode();
+        std::fs::set_permissions(exe, std::fs::Permissions::from_mode(mode | (mode & 0o444) >> 2)).map_err(failed)?;
+    }
+    crate::fast::done("linked");
+    Ok(())
+}
+
 /// Link `objects` into the program `exe` with the linker built into the compiler.
 pub fn link_objects<O: AsRef<[u8]> + Sync>(objects: &[O], libs: &[String], exe: &Path) -> Result<(), String> {
     link_here(objects, crate::ready::linked().as_ref(), None, small_c(libs), exe)

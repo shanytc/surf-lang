@@ -352,7 +352,7 @@ fn check_case(dir: &Path, name: &str) -> Outcome {
     // every backend must match C on its own
     let mut diverging = Vec::new();
     let mut matching = Vec::new();
-    for config in common::every_level() {
+    for config in common::every_way() {
         let label = config.label();
         match common::run_surf_file(&format!("cases/{name}"), &path, &[], config) {
             Ok(actual) if actual == expected => matching.push(label),

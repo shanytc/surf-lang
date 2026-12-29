@@ -113,6 +113,12 @@ impl Dialect {
         if decorated { format!("_{name}") } else { name.to_string() }
     }
 
+    /// Whether it's a program for Linux that the assembler and the linker built into the compiler make (see
+    /// `toolchain::linux_program`): MASM's own knows no other system than Windows.
+    pub fn linked_here(self) -> bool {
+        self.syntax == Syntax::Masm && self.target.os == Os::Linux
+    }
+
     /// Whether C function `name` is called through the program's table of the addresses of DLLs'
     /// functions, in one step, not by a jump the linker makes there: the shared runtime's, in
     /// 64-bit programs for Windows.
@@ -249,7 +255,7 @@ impl Dialect {
     /// The section of data nothing writes to, for a program the linker puts it beside the code of; None where
     /// it's in the section with the other data.
     pub fn fixed_section(self) -> Option<&'static str> {
-        if self.target.os != Os::Windows || !self.target.is_64_bit() || self.format == Format::Executable {
+        if !(self.target.os == Os::Windows || self.linked_here()) || !self.target.is_64_bit() || self.format == Format::Executable {
             return None;
         }
         Some(match self.syntax {
