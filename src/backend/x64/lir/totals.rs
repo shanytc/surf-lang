@@ -29,8 +29,8 @@ static TWO_ONES: Expr = Expr::Literal(Literal::Int(0x0001_0001));
 pub(super) struct After {
     /// a second sum, taken `times` into the total: how it's made, and of which value
     pub second: Option<(Fold, usize, i64)>,
-    /// what was added to each number, by the power of 2 it is
-    pub more: Option<u32>,
+    /// what was added to each number, by the power of 2 it is, or (`true`) taken from it
+    pub more: Option<(u32, bool)>,
 }
 
 impl Lower<'_, '_> {
@@ -115,7 +115,7 @@ impl Lower<'_, '_> {
         let mut after = After::default();
         // (their signs turned round: not for `pmaddwd`, whose numbers have one)
         let from = if signed && (long || held == 1) {
-            after.more = Some(u32::from(held) * 8 - 1);
+            after.more = Some((u32::from(held) * 8 - 1, false));
             let signs = value(LanesOf::Splat(match held {
                 1 => &BYTE_SIGNS,
                 2 => &SHORT_SIGNS,
@@ -145,7 +145,7 @@ impl Lower<'_, '_> {
             }
         };
         plan.folds.push((total.as_str(), how, of));
-        plan.after = after;
+        plan.after = vec![after];
         Some(plan)
     }
 
@@ -173,7 +173,7 @@ impl Lower<'_, '_> {
                 bin(self, BinOp::Sub, Op::R(up));
             }
         }
-        if let Some(bits) = after.more {
+        if let Some((bits, taken)) = after.more {
             let (end, many, all) = (self.v(true), self.v(true), self.v(true));
             self.emit(Ins::Ext { dst: end, src: counter });
             self.emit(Ins::Bin { op: BinOp::Sub, wide: true, dst: many, a: end, b: Op::R(start) });
@@ -185,7 +185,7 @@ impl Lower<'_, '_> {
                 self.emit(Ins::Mov { dst: low, src: Op::R(all) });
                 low
             };
-            bin(self, BinOp::Sub, Op::R(all));
+            bin(self, if taken { BinOp::Add } else { BinOp::Sub }, Op::R(all));
         }
     }
 }

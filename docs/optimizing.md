@@ -40,6 +40,13 @@ as the total first, which would make two to eight vectors of each one read. A la
 at once: of `u32`s into a `u64`, two, their sum lo + hi × 2^32; the upper halves are added up by themselves too, and at
 the end that's put right. That's 1.3 to 5 times as fast as what gcc's `-O3` makes of the same loops.
 
+Loops over bytes and 16-bit numbers work with ints, as C's do, yet are done 16 bytes at a time (32 with AVX2): what each
+number can be is known (a byte is from 0 to 255, the sum of two up to 510), so the narrowest lanes that hold it all are taken.
+In lanes as wide as an element there are instructions for averages (`(a[i] + b[i] + 1) >> 1` is one `pavgb`), distances and their
+sum (`psadbw`), the greatest and the least. Where more bits are needed, a vector read is taken as two, the elements at even places and those at
+odd ones, with an `and` and a shift; C compilers unpack them into two vectors and pack those again. Most such loops
+are 1.1 to 2 times as fast as what gcc's `-O3` makes of them.
+
 Loops of `f32`s and doubles are done a whole vector at a time too: 4 `f32`s or 2 doubles with SSE2, twice as many with
 `--cpu avx2`. What's worked out for each element, `sqrt` and `fabs` among it, choices (`if x > k { x = k; }`), how many
 elements a comparison holds for, and the greatest or least of them. Every number comes out the same to the last bit as one

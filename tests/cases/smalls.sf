@@ -1,0 +1,1624 @@
+// Loops over bytes and 16-bit numbers, several at a time: every operation, every length, the least and the greatest numbers,
+// arrays over one another.
+fn add_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (a[i] + b[i]) as u8; } }
+fn sub_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (a[i] - b[i]) as u8; } }
+fn mul_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = ((a[i] as int) * (b[i] as int)) as u8; } }
+fn mix_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = ((a[i] as int) * 3 + (b[i] as int) * 5) as u8; } }
+fn mean_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int) + 1) >> 1) as u8; } }
+fn half_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int)) >> 1) as u8; } }
+fn gray_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (((a[i] as int) * 77 + (b[i] as int) * 179) >> 8) as u8; } }
+fn bits_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (((a[i] as int) & (b[i] as int)) | ((a[i] as int) ^ (k as int))) as u8; } }
+fn inv_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (~(a[i] as int)) as u8; } }
+fn neg_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (-(a[i] as int)) as u8; } }
+fn left_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = ((a[i] as int) << 1) as u8; } }
+fn right_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = ((a[i] as int) >> 2) as u8; } }
+fn right7_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int)) >> 7) as u8; } }
+fn most_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (a[i] > b[i] ? a[i] : b[i]) as u8; } }
+fn least_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (a[i] < b[i] ? a[i] : b[i]) as u8; } }
+fn most2_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (b[i] <= a[i] ? a[i] : b[i]) as u8; } }
+fn least2_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (b[i] > a[i] ? a[i] : b[i]) as u8; } }
+fn above_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (a[i] > k ? a[i] : 0) as u8; } }
+fn nabove_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (a[i] > k ? 0 : a[i]) as u8; } }
+fn same_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (a[i] == b[i] ? 1 : 0) as u8; } }
+fn other_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (a[i] != k ? a[i] : b[i]) as u8; } }
+fn dist_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (a[i] > b[i] ? (a[i] as int) - (b[i] as int) : (b[i] as int) - (a[i] as int)) as u8; } }
+fn both_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (a[i] > b[i] && a[i] < k || b[i] == 3 ? a[i] : b[i]) as u8; } }
+fn prod_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (((a[i] as int) * (b[i] as int)) >> 4) as u8; } }
+fn fill_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (k) as u8; } }
+fn zero_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (0) as u8; } }
+fn square_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int)) * ((a[i] as int) - (b[i] as int))) as u8; } }
+fn far_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (a[i] > 300 ? a[i] : b[i]) as u8; } }
+fn below0_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (a[i] < 0 ? 0 : a[i]) as u8; } }
+fn nest_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = ((((a[i] as int) + (b[i] as int)) as u8 as int) * 2 + 1) as u8; } }
+fn nest2_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = ((((a[i] as int) - (b[i] as int)) as i8 as int) >> 1) as u8; } }
+fn sat_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = ((a[i] as int) + (b[i] as int) > 255 ? 255 : (a[i] as int) + (b[i] as int)) as u8; } }
+fn sat2_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = ((a[i] as int) + (b[i] as int) > 65535 ? 65535 : (a[i] as int) + (b[i] as int)) as u8; } }
+fn floor0_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = ((a[i] as int) - (b[i] as int) < 0 ? 0 : (a[i] as int) - (b[i] as int)) as u8; } }
+fn three_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int) + (k as int)) >> 2) as u8; } }
+fn onto_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (c[i] + a[i]) as u8; } }
+fn masked_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (((a[i] as int) & 15) * 16 + ((b[i] as int) & 15)) as u8; } }
+fn flag_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = ((a[i] > b[i]) as int) as u8; } }
+fn big_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = ((a[i] as int) * 1000 + (b[i] as int)) as u8; } }
+fn ge_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (a[i] >= k ? a[i] : b[i]) as u8; } }
+fn notk_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (!(a[i] > k) ? a[i] : b[i]) as u8; } }
+fn mean4_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (((a[i] as int) * 2 + (b[i] as int) + (k as int) + 2) >> 2) as u8; } }
+fn clamp_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { let x = (a[i] as int) * 3 - (b[i] as int); if x < 0 { x = 0; } if x > 200 { x = 200; } c[i] = x as u8; } }
+fn narrow_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { let x: u8 = ((a[i] as int) + (b[i] as int)) as u8; if x > k { x = (x as int - 7) as u8; } else { x = b[i]; } c[i] = x; } }
+fn two_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { let x = (a[i] as int) + (b[i] as int); c[i] = (x >> 1) as u8; b[i] = x as u8; } }
+fn place_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { a[i] = ((a[i] as int) + (k as int)) as u8; } }
+fn ahead_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i] = (c[i + 1] as int + (a[i] as int)) as u8; } }
+fn behind_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8) { for i in from..to { c[i + 1] = (c[i] as int + (a[i] as int)) as u8; } }
+fn fsum_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int); } return s * 7 + t * 3 + u; }
+fn fdot_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int) * (b[i] as int); } return s * 7 + t * 3 + u; }
+fn fdist_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { let d = (a[i] as int) - (b[i] as int); s += d < 0 ? -d : d; } return s * 7 + t * 3 + u; }
+fn fdiff_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int) - (b[i] as int); } return s * 7 + t * 3 + u; }
+fn fmix_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int) + (b[i] as int) * 3; } return s * 7 + t * 3 + u; }
+fn fless_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s -= (a[i] as int); } return s * 7 + t * 3 + u; }
+fn fsq_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += ((a[i] as int) - (b[i] as int)) * ((a[i] as int) - (b[i] as int)); } return s * 7 + t * 3 + u; }
+fn fabove_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > k { s += 1; } } return s * 7 + t * 3 + u; }
+fn fleast_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] >= k { s += 1; } } return s * 7 + t * 3 + u; }
+fn fatmost_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] <= k { s += 1; } } return s * 7 + t * 3 + u; }
+fn feq_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] == b[i] { s += 1; } } return s * 7 + t * 3 + u; }
+fn fne_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] != b[i] { s += 1; } } return s * 7 + t * 3 + u; }
+fn fbetween_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] < k && b[i] > k { s += 1; } } return s * 7 + t * 3 + u; }
+fn feither_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] < k || b[i] > k { s += 1; } } return s * 7 + t * 3 + u; }
+fn fsome_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > k { s += (a[i] as int); } } return s * 7 + t * 3 + u; }
+fn fsomed_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > k { s += (a[i] as int) - (b[i] as int); } } return s * 7 + t * 3 + u; }
+fn ftwos_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > b[i] { s += 2; } } return s * 7 + t * 3 + u; }
+fn fmax_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > s { s = a[i]; } } return s * 7 + t * 3 + u; }
+fn fmax2_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if s < (a[i] as int) { s = (a[i] as int); } } return s * 7 + t * 3 + u; }
+fn fmin_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] < s { s = a[i]; } } return s * 7 + t * 3 + u; }
+fn fmaxd_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { let d = (a[i] as int) - (b[i] as int); if d > s { s = d; } } return s * 7 + t * 3 + u; }
+fn fmind_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { let d = (a[i] as int) + (b[i] as int); if d < s { s = d; } } return s * 7 + t * 3 + u; }
+fn fmaxc_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s = max(s, (a[i] as int)); } return s * 7 + t * 3 + u; }
+fn fminc_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s = min(s, (a[i] as int)); } return s * 7 + t * 3 + u; }
+fn fthree_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int); if a[i] > k { t += 1; } if a[i] > u { u = a[i]; } } return s * 7 + t * 3 + u; }
+fn fwrite_u8(c: list[u8], a: list[u8], b: list[u8], from: int, to: int, k: u8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int); c[i] = a[i]; if b[i] < t { t = b[i]; } } return s * 7 + t * 3 + u; }
+fn over_u8(p: *u8, q: *u8, n: int) { for i in 0..n { p[i] = (q[i] as int * 3 + 1) as u8; } }
+fn add_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (a[i] + b[i]) as i8; } }
+fn sub_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (a[i] - b[i]) as i8; } }
+fn mul_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = ((a[i] as int) * (b[i] as int)) as i8; } }
+fn mix_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = ((a[i] as int) * 3 + (b[i] as int) * 5) as i8; } }
+fn mean_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int) + 1) >> 1) as i8; } }
+fn half_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int)) >> 1) as i8; } }
+fn gray_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (((a[i] as int) * 77 + (b[i] as int) * 179) >> 8) as i8; } }
+fn bits_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (((a[i] as int) & (b[i] as int)) | ((a[i] as int) ^ (k as int))) as i8; } }
+fn inv_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (~(a[i] as int)) as i8; } }
+fn neg_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (-(a[i] as int)) as i8; } }
+fn left_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = ((a[i] as int) << 1) as i8; } }
+fn right_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = ((a[i] as int) >> 2) as i8; } }
+fn right7_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int)) >> 7) as i8; } }
+fn most_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (a[i] > b[i] ? a[i] : b[i]) as i8; } }
+fn least_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (a[i] < b[i] ? a[i] : b[i]) as i8; } }
+fn most2_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (b[i] <= a[i] ? a[i] : b[i]) as i8; } }
+fn least2_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (b[i] > a[i] ? a[i] : b[i]) as i8; } }
+fn above_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (a[i] > k ? a[i] : 0) as i8; } }
+fn nabove_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (a[i] > k ? 0 : a[i]) as i8; } }
+fn same_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (a[i] == b[i] ? 1 : 0) as i8; } }
+fn other_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (a[i] != k ? a[i] : b[i]) as i8; } }
+fn dist_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (a[i] > b[i] ? (a[i] as int) - (b[i] as int) : (b[i] as int) - (a[i] as int)) as i8; } }
+fn both_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (a[i] > b[i] && a[i] < k || b[i] == 3 ? a[i] : b[i]) as i8; } }
+fn prod_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (((a[i] as int) * (b[i] as int)) >> 4) as i8; } }
+fn fill_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (k) as i8; } }
+fn zero_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (0) as i8; } }
+fn square_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int)) * ((a[i] as int) - (b[i] as int))) as i8; } }
+fn far_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (a[i] > 300 ? a[i] : b[i]) as i8; } }
+fn below0_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (a[i] < 0 ? 0 : a[i]) as i8; } }
+fn nest_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = ((((a[i] as int) + (b[i] as int)) as u8 as int) * 2 + 1) as i8; } }
+fn nest2_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = ((((a[i] as int) - (b[i] as int)) as i8 as int) >> 1) as i8; } }
+fn sat_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = ((a[i] as int) + (b[i] as int) > 255 ? 255 : (a[i] as int) + (b[i] as int)) as i8; } }
+fn sat2_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = ((a[i] as int) + (b[i] as int) > 65535 ? 65535 : (a[i] as int) + (b[i] as int)) as i8; } }
+fn floor0_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = ((a[i] as int) - (b[i] as int) < 0 ? 0 : (a[i] as int) - (b[i] as int)) as i8; } }
+fn three_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int) + (k as int)) >> 2) as i8; } }
+fn onto_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (c[i] + a[i]) as i8; } }
+fn masked_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (((a[i] as int) & 15) * 16 + ((b[i] as int) & 15)) as i8; } }
+fn flag_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = ((a[i] > b[i]) as int) as i8; } }
+fn big_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = ((a[i] as int) * 1000 + (b[i] as int)) as i8; } }
+fn ge_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (a[i] >= k ? a[i] : b[i]) as i8; } }
+fn notk_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (!(a[i] > k) ? a[i] : b[i]) as i8; } }
+fn mean4_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (((a[i] as int) * 2 + (b[i] as int) + (k as int) + 2) >> 2) as i8; } }
+fn clamp_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { let x = (a[i] as int) * 3 - (b[i] as int); if x < 0 { x = 0; } if x > 200 { x = 200; } c[i] = x as i8; } }
+fn narrow_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { let x: i8 = ((a[i] as int) + (b[i] as int)) as i8; if x > k { x = (x as int - 7) as i8; } else { x = b[i]; } c[i] = x; } }
+fn two_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { let x = (a[i] as int) + (b[i] as int); c[i] = (x >> 1) as i8; b[i] = x as i8; } }
+fn place_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { a[i] = ((a[i] as int) + (k as int)) as i8; } }
+fn ahead_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i] = (c[i + 1] as int + (a[i] as int)) as i8; } }
+fn behind_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8) { for i in from..to { c[i + 1] = (c[i] as int + (a[i] as int)) as i8; } }
+fn fsum_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int); } return s * 7 + t * 3 + u; }
+fn fdot_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int) * (b[i] as int); } return s * 7 + t * 3 + u; }
+fn fdist_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { let d = (a[i] as int) - (b[i] as int); s += d < 0 ? -d : d; } return s * 7 + t * 3 + u; }
+fn fdiff_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int) - (b[i] as int); } return s * 7 + t * 3 + u; }
+fn fmix_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int) + (b[i] as int) * 3; } return s * 7 + t * 3 + u; }
+fn fless_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s -= (a[i] as int); } return s * 7 + t * 3 + u; }
+fn fsq_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += ((a[i] as int) - (b[i] as int)) * ((a[i] as int) - (b[i] as int)); } return s * 7 + t * 3 + u; }
+fn fabove_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > k { s += 1; } } return s * 7 + t * 3 + u; }
+fn fleast_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] >= k { s += 1; } } return s * 7 + t * 3 + u; }
+fn fatmost_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] <= k { s += 1; } } return s * 7 + t * 3 + u; }
+fn feq_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] == b[i] { s += 1; } } return s * 7 + t * 3 + u; }
+fn fne_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] != b[i] { s += 1; } } return s * 7 + t * 3 + u; }
+fn fbetween_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] < k && b[i] > k { s += 1; } } return s * 7 + t * 3 + u; }
+fn feither_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] < k || b[i] > k { s += 1; } } return s * 7 + t * 3 + u; }
+fn fsome_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > k { s += (a[i] as int); } } return s * 7 + t * 3 + u; }
+fn fsomed_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > k { s += (a[i] as int) - (b[i] as int); } } return s * 7 + t * 3 + u; }
+fn ftwos_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > b[i] { s += 2; } } return s * 7 + t * 3 + u; }
+fn fmax_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > s { s = a[i]; } } return s * 7 + t * 3 + u; }
+fn fmax2_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if s < (a[i] as int) { s = (a[i] as int); } } return s * 7 + t * 3 + u; }
+fn fmin_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] < s { s = a[i]; } } return s * 7 + t * 3 + u; }
+fn fmaxd_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { let d = (a[i] as int) - (b[i] as int); if d > s { s = d; } } return s * 7 + t * 3 + u; }
+fn fmind_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { let d = (a[i] as int) + (b[i] as int); if d < s { s = d; } } return s * 7 + t * 3 + u; }
+fn fmaxc_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s = max(s, (a[i] as int)); } return s * 7 + t * 3 + u; }
+fn fminc_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s = min(s, (a[i] as int)); } return s * 7 + t * 3 + u; }
+fn fthree_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int); if a[i] > k { t += 1; } if a[i] > u { u = a[i]; } } return s * 7 + t * 3 + u; }
+fn fwrite_i8(c: list[i8], a: list[i8], b: list[i8], from: int, to: int, k: i8, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int); c[i] = a[i]; if b[i] < t { t = b[i]; } } return s * 7 + t * 3 + u; }
+fn over_i8(p: *i8, q: *i8, n: int) { for i in 0..n { p[i] = (q[i] as int * 3 + 1) as i8; } }
+fn add_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (a[i] + b[i]) as u16; } }
+fn sub_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (a[i] - b[i]) as u16; } }
+fn mul_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = ((a[i] as int) * (b[i] as int)) as u16; } }
+fn mix_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = ((a[i] as int) * 3 + (b[i] as int) * 5) as u16; } }
+fn mean_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int) + 1) >> 1) as u16; } }
+fn half_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int)) >> 1) as u16; } }
+fn gray_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (((a[i] as int) * 77 + (b[i] as int) * 179) >> 8) as u16; } }
+fn bits_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (((a[i] as int) & (b[i] as int)) | ((a[i] as int) ^ (k as int))) as u16; } }
+fn inv_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (~(a[i] as int)) as u16; } }
+fn neg_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (-(a[i] as int)) as u16; } }
+fn left_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = ((a[i] as int) << 1) as u16; } }
+fn right_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = ((a[i] as int) >> 2) as u16; } }
+fn right7_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int)) >> 7) as u16; } }
+fn most_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (a[i] > b[i] ? a[i] : b[i]) as u16; } }
+fn least_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (a[i] < b[i] ? a[i] : b[i]) as u16; } }
+fn most2_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (b[i] <= a[i] ? a[i] : b[i]) as u16; } }
+fn least2_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (b[i] > a[i] ? a[i] : b[i]) as u16; } }
+fn above_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (a[i] > k ? a[i] : 0) as u16; } }
+fn nabove_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (a[i] > k ? 0 : a[i]) as u16; } }
+fn same_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (a[i] == b[i] ? 1 : 0) as u16; } }
+fn other_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (a[i] != k ? a[i] : b[i]) as u16; } }
+fn dist_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (a[i] > b[i] ? (a[i] as int) - (b[i] as int) : (b[i] as int) - (a[i] as int)) as u16; } }
+fn both_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (a[i] > b[i] && a[i] < k || b[i] == 3 ? a[i] : b[i]) as u16; } }
+fn prod_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (((a[i] as int) * (b[i] as int)) >> 4) as u16; } }
+fn fill_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (k) as u16; } }
+fn zero_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (0) as u16; } }
+fn square_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int)) * ((a[i] as int) - (b[i] as int))) as u16; } }
+fn far_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (a[i] > 300 ? a[i] : b[i]) as u16; } }
+fn below0_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (a[i] < 0 ? 0 : a[i]) as u16; } }
+fn nest_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = ((((a[i] as int) + (b[i] as int)) as u8 as int) * 2 + 1) as u16; } }
+fn nest2_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = ((((a[i] as int) - (b[i] as int)) as i8 as int) >> 1) as u16; } }
+fn sat_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = ((a[i] as int) + (b[i] as int) > 255 ? 255 : (a[i] as int) + (b[i] as int)) as u16; } }
+fn sat2_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = ((a[i] as int) + (b[i] as int) > 65535 ? 65535 : (a[i] as int) + (b[i] as int)) as u16; } }
+fn floor0_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = ((a[i] as int) - (b[i] as int) < 0 ? 0 : (a[i] as int) - (b[i] as int)) as u16; } }
+fn three_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int) + (k as int)) >> 2) as u16; } }
+fn onto_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (c[i] + a[i]) as u16; } }
+fn masked_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (((a[i] as int) & 15) * 16 + ((b[i] as int) & 15)) as u16; } }
+fn flag_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = ((a[i] > b[i]) as int) as u16; } }
+fn big_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = ((a[i] as int) * 1000 + (b[i] as int)) as u16; } }
+fn ge_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (a[i] >= k ? a[i] : b[i]) as u16; } }
+fn notk_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (!(a[i] > k) ? a[i] : b[i]) as u16; } }
+fn mean4_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (((a[i] as int) * 2 + (b[i] as int) + (k as int) + 2) >> 2) as u16; } }
+fn clamp_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { let x = (a[i] as int) * 3 - (b[i] as int); if x < 0 { x = 0; } if x > 200 { x = 200; } c[i] = x as u16; } }
+fn narrow_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { let x: u16 = ((a[i] as int) + (b[i] as int)) as u16; if x > k { x = (x as int - 7) as u16; } else { x = b[i]; } c[i] = x; } }
+fn two_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { let x = (a[i] as int) + (b[i] as int); c[i] = (x >> 1) as u16; b[i] = x as u16; } }
+fn place_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { a[i] = ((a[i] as int) + (k as int)) as u16; } }
+fn ahead_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i] = (c[i + 1] as int + (a[i] as int)) as u16; } }
+fn behind_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16) { for i in from..to { c[i + 1] = (c[i] as int + (a[i] as int)) as u16; } }
+fn fsum_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int); } return s * 7 + t * 3 + u; }
+fn fdot_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int) * (b[i] as int); } return s * 7 + t * 3 + u; }
+fn fdist_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { let d = (a[i] as int) - (b[i] as int); s += d < 0 ? -d : d; } return s * 7 + t * 3 + u; }
+fn fdiff_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int) - (b[i] as int); } return s * 7 + t * 3 + u; }
+fn fmix_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int) + (b[i] as int) * 3; } return s * 7 + t * 3 + u; }
+fn fless_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s -= (a[i] as int); } return s * 7 + t * 3 + u; }
+fn fsq_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += ((a[i] as int) - (b[i] as int)) * ((a[i] as int) - (b[i] as int)); } return s * 7 + t * 3 + u; }
+fn fabove_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > k { s += 1; } } return s * 7 + t * 3 + u; }
+fn fleast_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] >= k { s += 1; } } return s * 7 + t * 3 + u; }
+fn fatmost_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] <= k { s += 1; } } return s * 7 + t * 3 + u; }
+fn feq_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] == b[i] { s += 1; } } return s * 7 + t * 3 + u; }
+fn fne_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] != b[i] { s += 1; } } return s * 7 + t * 3 + u; }
+fn fbetween_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] < k && b[i] > k { s += 1; } } return s * 7 + t * 3 + u; }
+fn feither_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] < k || b[i] > k { s += 1; } } return s * 7 + t * 3 + u; }
+fn fsome_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > k { s += (a[i] as int); } } return s * 7 + t * 3 + u; }
+fn fsomed_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > k { s += (a[i] as int) - (b[i] as int); } } return s * 7 + t * 3 + u; }
+fn ftwos_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > b[i] { s += 2; } } return s * 7 + t * 3 + u; }
+fn fmax_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > s { s = a[i]; } } return s * 7 + t * 3 + u; }
+fn fmax2_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if s < (a[i] as int) { s = (a[i] as int); } } return s * 7 + t * 3 + u; }
+fn fmin_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] < s { s = a[i]; } } return s * 7 + t * 3 + u; }
+fn fmaxd_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { let d = (a[i] as int) - (b[i] as int); if d > s { s = d; } } return s * 7 + t * 3 + u; }
+fn fmind_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { let d = (a[i] as int) + (b[i] as int); if d < s { s = d; } } return s * 7 + t * 3 + u; }
+fn fmaxc_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s = max(s, (a[i] as int)); } return s * 7 + t * 3 + u; }
+fn fminc_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s = min(s, (a[i] as int)); } return s * 7 + t * 3 + u; }
+fn fthree_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int); if a[i] > k { t += 1; } if a[i] > u { u = a[i]; } } return s * 7 + t * 3 + u; }
+fn fwrite_u16(c: list[u16], a: list[u16], b: list[u16], from: int, to: int, k: u16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int); c[i] = a[i]; if b[i] < t { t = b[i]; } } return s * 7 + t * 3 + u; }
+fn over_u16(p: *u16, q: *u16, n: int) { for i in 0..n { p[i] = (q[i] as int * 3 + 1) as u16; } }
+fn add_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (a[i] + b[i]) as i16; } }
+fn sub_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (a[i] - b[i]) as i16; } }
+fn mul_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = ((a[i] as int) * (b[i] as int)) as i16; } }
+fn mix_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = ((a[i] as int) * 3 + (b[i] as int) * 5) as i16; } }
+fn mean_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int) + 1) >> 1) as i16; } }
+fn half_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int)) >> 1) as i16; } }
+fn gray_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (((a[i] as int) * 77 + (b[i] as int) * 179) >> 8) as i16; } }
+fn bits_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (((a[i] as int) & (b[i] as int)) | ((a[i] as int) ^ (k as int))) as i16; } }
+fn inv_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (~(a[i] as int)) as i16; } }
+fn neg_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (-(a[i] as int)) as i16; } }
+fn left_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = ((a[i] as int) << 1) as i16; } }
+fn right_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = ((a[i] as int) >> 2) as i16; } }
+fn right7_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int)) >> 7) as i16; } }
+fn most_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (a[i] > b[i] ? a[i] : b[i]) as i16; } }
+fn least_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (a[i] < b[i] ? a[i] : b[i]) as i16; } }
+fn most2_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (b[i] <= a[i] ? a[i] : b[i]) as i16; } }
+fn least2_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (b[i] > a[i] ? a[i] : b[i]) as i16; } }
+fn above_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (a[i] > k ? a[i] : 0) as i16; } }
+fn nabove_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (a[i] > k ? 0 : a[i]) as i16; } }
+fn same_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (a[i] == b[i] ? 1 : 0) as i16; } }
+fn other_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (a[i] != k ? a[i] : b[i]) as i16; } }
+fn dist_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (a[i] > b[i] ? (a[i] as int) - (b[i] as int) : (b[i] as int) - (a[i] as int)) as i16; } }
+fn both_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (a[i] > b[i] && a[i] < k || b[i] == 3 ? a[i] : b[i]) as i16; } }
+fn prod_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (((a[i] as int) * (b[i] as int)) >> 4) as i16; } }
+fn fill_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (k) as i16; } }
+fn zero_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (0) as i16; } }
+fn square_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int)) * ((a[i] as int) - (b[i] as int))) as i16; } }
+fn far_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (a[i] > 300 ? a[i] : b[i]) as i16; } }
+fn below0_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (a[i] < 0 ? 0 : a[i]) as i16; } }
+fn nest_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = ((((a[i] as int) + (b[i] as int)) as u8 as int) * 2 + 1) as i16; } }
+fn nest2_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = ((((a[i] as int) - (b[i] as int)) as i8 as int) >> 1) as i16; } }
+fn sat_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = ((a[i] as int) + (b[i] as int) > 255 ? 255 : (a[i] as int) + (b[i] as int)) as i16; } }
+fn sat2_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = ((a[i] as int) + (b[i] as int) > 65535 ? 65535 : (a[i] as int) + (b[i] as int)) as i16; } }
+fn floor0_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = ((a[i] as int) - (b[i] as int) < 0 ? 0 : (a[i] as int) - (b[i] as int)) as i16; } }
+fn three_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (((a[i] as int) + (b[i] as int) + (k as int)) >> 2) as i16; } }
+fn onto_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (c[i] + a[i]) as i16; } }
+fn masked_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (((a[i] as int) & 15) * 16 + ((b[i] as int) & 15)) as i16; } }
+fn flag_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = ((a[i] > b[i]) as int) as i16; } }
+fn big_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = ((a[i] as int) * 1000 + (b[i] as int)) as i16; } }
+fn ge_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (a[i] >= k ? a[i] : b[i]) as i16; } }
+fn notk_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (!(a[i] > k) ? a[i] : b[i]) as i16; } }
+fn mean4_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (((a[i] as int) * 2 + (b[i] as int) + (k as int) + 2) >> 2) as i16; } }
+fn clamp_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { let x = (a[i] as int) * 3 - (b[i] as int); if x < 0 { x = 0; } if x > 200 { x = 200; } c[i] = x as i16; } }
+fn narrow_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { let x: i16 = ((a[i] as int) + (b[i] as int)) as i16; if x > k { x = (x as int - 7) as i16; } else { x = b[i]; } c[i] = x; } }
+fn two_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { let x = (a[i] as int) + (b[i] as int); c[i] = (x >> 1) as i16; b[i] = x as i16; } }
+fn place_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { a[i] = ((a[i] as int) + (k as int)) as i16; } }
+fn ahead_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i] = (c[i + 1] as int + (a[i] as int)) as i16; } }
+fn behind_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16) { for i in from..to { c[i + 1] = (c[i] as int + (a[i] as int)) as i16; } }
+fn fsum_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int); } return s * 7 + t * 3 + u; }
+fn fdot_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int) * (b[i] as int); } return s * 7 + t * 3 + u; }
+fn fdist_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { let d = (a[i] as int) - (b[i] as int); s += d < 0 ? -d : d; } return s * 7 + t * 3 + u; }
+fn fdiff_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int) - (b[i] as int); } return s * 7 + t * 3 + u; }
+fn fmix_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int) + (b[i] as int) * 3; } return s * 7 + t * 3 + u; }
+fn fless_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s -= (a[i] as int); } return s * 7 + t * 3 + u; }
+fn fsq_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += ((a[i] as int) - (b[i] as int)) * ((a[i] as int) - (b[i] as int)); } return s * 7 + t * 3 + u; }
+fn fabove_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > k { s += 1; } } return s * 7 + t * 3 + u; }
+fn fleast_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] >= k { s += 1; } } return s * 7 + t * 3 + u; }
+fn fatmost_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] <= k { s += 1; } } return s * 7 + t * 3 + u; }
+fn feq_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] == b[i] { s += 1; } } return s * 7 + t * 3 + u; }
+fn fne_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] != b[i] { s += 1; } } return s * 7 + t * 3 + u; }
+fn fbetween_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] < k && b[i] > k { s += 1; } } return s * 7 + t * 3 + u; }
+fn feither_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] < k || b[i] > k { s += 1; } } return s * 7 + t * 3 + u; }
+fn fsome_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > k { s += (a[i] as int); } } return s * 7 + t * 3 + u; }
+fn fsomed_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > k { s += (a[i] as int) - (b[i] as int); } } return s * 7 + t * 3 + u; }
+fn ftwos_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > b[i] { s += 2; } } return s * 7 + t * 3 + u; }
+fn fmax_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] > s { s = a[i]; } } return s * 7 + t * 3 + u; }
+fn fmax2_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if s < (a[i] as int) { s = (a[i] as int); } } return s * 7 + t * 3 + u; }
+fn fmin_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { if a[i] < s { s = a[i]; } } return s * 7 + t * 3 + u; }
+fn fmaxd_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { let d = (a[i] as int) - (b[i] as int); if d > s { s = d; } } return s * 7 + t * 3 + u; }
+fn fmind_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { let d = (a[i] as int) + (b[i] as int); if d < s { s = d; } } return s * 7 + t * 3 + u; }
+fn fmaxc_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s = max(s, (a[i] as int)); } return s * 7 + t * 3 + u; }
+fn fminc_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s = min(s, (a[i] as int)); } return s * 7 + t * 3 + u; }
+fn fthree_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int); if a[i] > k { t += 1; } if a[i] > u { u = a[i]; } } return s * 7 + t * 3 + u; }
+fn fwrite_i16(c: list[i16], a: list[i16], b: list[i16], from: int, to: int, k: i16, first: int) -> int { let s = first; let t = first; let u = first; for i in from..to { s += (a[i] as int); c[i] = a[i]; if b[i] < t { t = b[i]; } } return s * 7 + t * 3 + u; }
+fn over_i16(p: *i16, q: *i16, n: int) { for i in 0..n { p[i] = (q[i] as int * 3 + 1) as i16; } }
+fn next(x: u32) -> u32 { return x * 1103515245 + 12345; }
+fn main() {
+    let x: u32 = 12345;
+    let a_u8: list[u8] = []; let b_u8: list[u8] = []; let c_u8: list[u8] = []; let keep_u8: list[u8] = []; let kept_u8: list[u8] = [];
+    for i in 0..150 {
+        x = next(x); let y = (x >> 16) as int; x = next(x); let z = (x >> 16) as int;
+        let p = i % 9 == 4 ? 0 : i % 9 == 6 ? 255 : i % 9 == 7 ? y % 20 : y; let q = i % 11 == 5 ? 0 : i % 11 == 6 ? 255 : i % 7 == 2 ? p : z;
+        a_u8.push(p as u8); b_u8.push(q as u8); c_u8.push(0 as u8); keep_u8.push(p as u8); kept_u8.push(q as u8);
+    }
+    let a_i8: list[i8] = []; let b_i8: list[i8] = []; let c_i8: list[i8] = []; let keep_i8: list[i8] = []; let kept_i8: list[i8] = [];
+    for i in 0..150 {
+        x = next(x); let y = (x >> 16) as int; x = next(x); let z = (x >> 16) as int;
+        let p = i % 9 == 4 ? -128 : i % 9 == 6 ? 127 : i % 9 == 7 ? y % 20 : y; let q = i % 11 == 5 ? -128 : i % 11 == 6 ? 127 : i % 7 == 2 ? p : z;
+        a_i8.push(p as i8); b_i8.push(q as i8); c_i8.push(0 as i8); keep_i8.push(p as i8); kept_i8.push(q as i8);
+    }
+    let a_u16: list[u16] = []; let b_u16: list[u16] = []; let c_u16: list[u16] = []; let keep_u16: list[u16] = []; let kept_u16: list[u16] = [];
+    for i in 0..150 {
+        x = next(x); let y = (x >> 16) as int; x = next(x); let z = (x >> 16) as int;
+        let p = i % 9 == 4 ? 0 : i % 9 == 6 ? 65535 : i % 9 == 7 ? y % 20 : y; let q = i % 11 == 5 ? 0 : i % 11 == 6 ? 65535 : i % 7 == 2 ? p : z;
+        a_u16.push(p as u16); b_u16.push(q as u16); c_u16.push(0 as u16); keep_u16.push(p as u16); kept_u16.push(q as u16);
+    }
+    let a_i16: list[i16] = []; let b_i16: list[i16] = []; let c_i16: list[i16] = []; let keep_i16: list[i16] = []; let kept_i16: list[i16] = [];
+    for i in 0..150 {
+        x = next(x); let y = (x >> 16) as int; x = next(x); let z = (x >> 16) as int;
+        let p = i % 9 == 4 ? -32768 : i % 9 == 6 ? 32767 : i % 9 == 7 ? y % 20 : y; let q = i % 11 == 5 ? -32768 : i % 11 == 6 ? 32767 : i % 7 == 2 ? p : z;
+        a_i16.push(p as i16); b_i16.push(q as i16); c_i16.push(0 as i16); keep_i16.push(p as i16); kept_i16.push(q as i16);
+    }
+    let sizes = [0, 1, 7, 15, 16, 17, 31, 33, 47, 64, 80, 100, 129];
+    let firsts = [0, -100000, 100000, 77];
+    let h_add_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        add_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_add_u8 = h_add_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("add u8 ", h_add_u8);
+    let h_sub_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        sub_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_sub_u8 = h_sub_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("sub u8 ", h_sub_u8);
+    let h_mul_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        mul_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_mul_u8 = h_mul_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("mul u8 ", h_mul_u8);
+    let h_mix_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        mix_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_mix_u8 = h_mix_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("mix u8 ", h_mix_u8);
+    let h_mean_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        mean_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_mean_u8 = h_mean_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("mean u8 ", h_mean_u8);
+    let h_half_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        half_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_half_u8 = h_half_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("half u8 ", h_half_u8);
+    let h_gray_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        gray_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_gray_u8 = h_gray_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("gray u8 ", h_gray_u8);
+    let h_bits_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        bits_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_bits_u8 = h_bits_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("bits u8 ", h_bits_u8);
+    let h_inv_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        inv_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_inv_u8 = h_inv_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("inv u8 ", h_inv_u8);
+    let h_neg_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        neg_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_neg_u8 = h_neg_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("neg u8 ", h_neg_u8);
+    let h_left_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        left_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_left_u8 = h_left_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("left u8 ", h_left_u8);
+    let h_right_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        right_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_right_u8 = h_right_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("right u8 ", h_right_u8);
+    let h_right7_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        right7_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_right7_u8 = h_right7_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("right7 u8 ", h_right7_u8);
+    let h_most_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        most_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_most_u8 = h_most_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("most u8 ", h_most_u8);
+    let h_least_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        least_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_least_u8 = h_least_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("least u8 ", h_least_u8);
+    let h_most2_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        most2_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_most2_u8 = h_most2_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("most2 u8 ", h_most2_u8);
+    let h_least2_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        least2_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_least2_u8 = h_least2_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("least2 u8 ", h_least2_u8);
+    let h_above_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        above_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_above_u8 = h_above_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("above u8 ", h_above_u8);
+    let h_nabove_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        nabove_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_nabove_u8 = h_nabove_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("nabove u8 ", h_nabove_u8);
+    let h_same_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        same_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_same_u8 = h_same_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("same u8 ", h_same_u8);
+    let h_other_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        other_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_other_u8 = h_other_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("other u8 ", h_other_u8);
+    let h_dist_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        dist_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_dist_u8 = h_dist_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("dist u8 ", h_dist_u8);
+    let h_both_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        both_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_both_u8 = h_both_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("both u8 ", h_both_u8);
+    let h_prod_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        prod_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_prod_u8 = h_prod_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("prod u8 ", h_prod_u8);
+    let h_fill_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        fill_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_fill_u8 = h_fill_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("fill u8 ", h_fill_u8);
+    let h_zero_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        zero_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_zero_u8 = h_zero_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("zero u8 ", h_zero_u8);
+    let h_square_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        square_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_square_u8 = h_square_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("square u8 ", h_square_u8);
+    let h_far_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        far_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_far_u8 = h_far_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("far u8 ", h_far_u8);
+    let h_below0_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        below0_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_below0_u8 = h_below0_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("below0 u8 ", h_below0_u8);
+    let h_nest_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        nest_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_nest_u8 = h_nest_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("nest u8 ", h_nest_u8);
+    let h_nest2_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        nest2_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_nest2_u8 = h_nest2_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("nest2 u8 ", h_nest2_u8);
+    let h_sat_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        sat_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_sat_u8 = h_sat_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("sat u8 ", h_sat_u8);
+    let h_sat2_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        sat2_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_sat2_u8 = h_sat2_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("sat2 u8 ", h_sat2_u8);
+    let h_floor0_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        floor0_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_floor0_u8 = h_floor0_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("floor0 u8 ", h_floor0_u8);
+    let h_three_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        three_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_three_u8 = h_three_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("three u8 ", h_three_u8);
+    let h_onto_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        onto_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_onto_u8 = h_onto_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("onto u8 ", h_onto_u8);
+    let h_masked_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        masked_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_masked_u8 = h_masked_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("masked u8 ", h_masked_u8);
+    let h_flag_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        flag_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_flag_u8 = h_flag_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("flag u8 ", h_flag_u8);
+    let h_big_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        big_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_big_u8 = h_big_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("big u8 ", h_big_u8);
+    let h_ge_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        ge_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_ge_u8 = h_ge_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("ge u8 ", h_ge_u8);
+    let h_notk_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        notk_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_notk_u8 = h_notk_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("notk u8 ", h_notk_u8);
+    let h_mean4_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        mean4_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_mean4_u8 = h_mean4_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("mean4 u8 ", h_mean4_u8);
+    let h_clamp_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        clamp_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_clamp_u8 = h_clamp_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("clamp u8 ", h_clamp_u8);
+    let h_narrow_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        narrow_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_narrow_u8 = h_narrow_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("narrow u8 ", h_narrow_u8);
+    let h_two_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        two_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_two_u8 = h_two_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("two u8 ", h_two_u8);
+    let h_place_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        place_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_place_u8 = h_place_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("place u8 ", h_place_u8);
+    let h_ahead_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        ahead_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_ahead_u8 = h_ahead_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("ahead u8 ", h_ahead_u8);
+    let h_behind_u8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; c_u8[i] = 9 as u8; }
+        behind_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u8);
+        for i in 0..150 { h_behind_u8 = h_behind_u8 * 31 + (c_u8[i] as u32) * 5 + (a_u8[i] as u32) * 3 + (b_u8[i] as u32); } }
+    print("behind u8 ", h_behind_u8);
+    let h_add_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        add_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_add_i8 = h_add_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("add i8 ", h_add_i8);
+    let h_sub_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        sub_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_sub_i8 = h_sub_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("sub i8 ", h_sub_i8);
+    let h_mul_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        mul_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_mul_i8 = h_mul_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("mul i8 ", h_mul_i8);
+    let h_mix_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        mix_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_mix_i8 = h_mix_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("mix i8 ", h_mix_i8);
+    let h_mean_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        mean_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_mean_i8 = h_mean_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("mean i8 ", h_mean_i8);
+    let h_half_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        half_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_half_i8 = h_half_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("half i8 ", h_half_i8);
+    let h_gray_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        gray_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_gray_i8 = h_gray_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("gray i8 ", h_gray_i8);
+    let h_bits_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        bits_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_bits_i8 = h_bits_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("bits i8 ", h_bits_i8);
+    let h_inv_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        inv_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_inv_i8 = h_inv_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("inv i8 ", h_inv_i8);
+    let h_neg_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        neg_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_neg_i8 = h_neg_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("neg i8 ", h_neg_i8);
+    let h_left_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        left_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_left_i8 = h_left_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("left i8 ", h_left_i8);
+    let h_right_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        right_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_right_i8 = h_right_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("right i8 ", h_right_i8);
+    let h_right7_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        right7_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_right7_i8 = h_right7_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("right7 i8 ", h_right7_i8);
+    let h_most_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        most_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_most_i8 = h_most_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("most i8 ", h_most_i8);
+    let h_least_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        least_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_least_i8 = h_least_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("least i8 ", h_least_i8);
+    let h_most2_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        most2_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_most2_i8 = h_most2_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("most2 i8 ", h_most2_i8);
+    let h_least2_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        least2_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_least2_i8 = h_least2_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("least2 i8 ", h_least2_i8);
+    let h_above_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        above_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_above_i8 = h_above_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("above i8 ", h_above_i8);
+    let h_nabove_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        nabove_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_nabove_i8 = h_nabove_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("nabove i8 ", h_nabove_i8);
+    let h_same_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        same_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_same_i8 = h_same_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("same i8 ", h_same_i8);
+    let h_other_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        other_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_other_i8 = h_other_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("other i8 ", h_other_i8);
+    let h_dist_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        dist_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_dist_i8 = h_dist_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("dist i8 ", h_dist_i8);
+    let h_both_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        both_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_both_i8 = h_both_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("both i8 ", h_both_i8);
+    let h_prod_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        prod_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_prod_i8 = h_prod_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("prod i8 ", h_prod_i8);
+    let h_fill_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        fill_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_fill_i8 = h_fill_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("fill i8 ", h_fill_i8);
+    let h_zero_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        zero_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_zero_i8 = h_zero_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("zero i8 ", h_zero_i8);
+    let h_square_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        square_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_square_i8 = h_square_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("square i8 ", h_square_i8);
+    let h_far_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        far_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_far_i8 = h_far_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("far i8 ", h_far_i8);
+    let h_below0_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        below0_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_below0_i8 = h_below0_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("below0 i8 ", h_below0_i8);
+    let h_nest_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        nest_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_nest_i8 = h_nest_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("nest i8 ", h_nest_i8);
+    let h_nest2_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        nest2_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_nest2_i8 = h_nest2_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("nest2 i8 ", h_nest2_i8);
+    let h_sat_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        sat_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_sat_i8 = h_sat_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("sat i8 ", h_sat_i8);
+    let h_sat2_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        sat2_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_sat2_i8 = h_sat2_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("sat2 i8 ", h_sat2_i8);
+    let h_floor0_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        floor0_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_floor0_i8 = h_floor0_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("floor0 i8 ", h_floor0_i8);
+    let h_three_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        three_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_three_i8 = h_three_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("three i8 ", h_three_i8);
+    let h_onto_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        onto_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_onto_i8 = h_onto_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("onto i8 ", h_onto_i8);
+    let h_masked_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        masked_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_masked_i8 = h_masked_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("masked i8 ", h_masked_i8);
+    let h_flag_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        flag_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_flag_i8 = h_flag_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("flag i8 ", h_flag_i8);
+    let h_big_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        big_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_big_i8 = h_big_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("big i8 ", h_big_i8);
+    let h_ge_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        ge_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_ge_i8 = h_ge_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("ge i8 ", h_ge_i8);
+    let h_notk_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        notk_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_notk_i8 = h_notk_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("notk i8 ", h_notk_i8);
+    let h_mean4_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        mean4_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_mean4_i8 = h_mean4_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("mean4 i8 ", h_mean4_i8);
+    let h_clamp_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        clamp_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_clamp_i8 = h_clamp_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("clamp i8 ", h_clamp_i8);
+    let h_narrow_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        narrow_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_narrow_i8 = h_narrow_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("narrow i8 ", h_narrow_i8);
+    let h_two_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        two_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_two_i8 = h_two_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("two i8 ", h_two_i8);
+    let h_place_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        place_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_place_i8 = h_place_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("place i8 ", h_place_i8);
+    let h_ahead_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        ahead_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_ahead_i8 = h_ahead_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("ahead i8 ", h_ahead_i8);
+    let h_behind_i8: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; c_i8[i] = 9 as i8; }
+        behind_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i8);
+        for i in 0..150 { h_behind_i8 = h_behind_i8 * 31 + (c_i8[i] as u32) * 5 + (a_i8[i] as u32) * 3 + (b_i8[i] as u32); } }
+    print("behind i8 ", h_behind_i8);
+    let h_add_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        add_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_add_u16 = h_add_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("add u16 ", h_add_u16);
+    let h_sub_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        sub_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_sub_u16 = h_sub_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("sub u16 ", h_sub_u16);
+    let h_mul_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        mul_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_mul_u16 = h_mul_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("mul u16 ", h_mul_u16);
+    let h_mix_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        mix_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_mix_u16 = h_mix_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("mix u16 ", h_mix_u16);
+    let h_mean_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        mean_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_mean_u16 = h_mean_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("mean u16 ", h_mean_u16);
+    let h_half_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        half_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_half_u16 = h_half_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("half u16 ", h_half_u16);
+    let h_gray_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        gray_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_gray_u16 = h_gray_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("gray u16 ", h_gray_u16);
+    let h_bits_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        bits_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_bits_u16 = h_bits_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("bits u16 ", h_bits_u16);
+    let h_inv_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        inv_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_inv_u16 = h_inv_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("inv u16 ", h_inv_u16);
+    let h_neg_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        neg_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_neg_u16 = h_neg_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("neg u16 ", h_neg_u16);
+    let h_left_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        left_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_left_u16 = h_left_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("left u16 ", h_left_u16);
+    let h_right_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        right_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_right_u16 = h_right_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("right u16 ", h_right_u16);
+    let h_right7_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        right7_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_right7_u16 = h_right7_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("right7 u16 ", h_right7_u16);
+    let h_most_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        most_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_most_u16 = h_most_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("most u16 ", h_most_u16);
+    let h_least_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        least_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_least_u16 = h_least_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("least u16 ", h_least_u16);
+    let h_most2_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        most2_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_most2_u16 = h_most2_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("most2 u16 ", h_most2_u16);
+    let h_least2_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        least2_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_least2_u16 = h_least2_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("least2 u16 ", h_least2_u16);
+    let h_above_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        above_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_above_u16 = h_above_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("above u16 ", h_above_u16);
+    let h_nabove_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        nabove_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_nabove_u16 = h_nabove_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("nabove u16 ", h_nabove_u16);
+    let h_same_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        same_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_same_u16 = h_same_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("same u16 ", h_same_u16);
+    let h_other_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        other_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_other_u16 = h_other_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("other u16 ", h_other_u16);
+    let h_dist_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        dist_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_dist_u16 = h_dist_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("dist u16 ", h_dist_u16);
+    let h_both_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        both_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_both_u16 = h_both_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("both u16 ", h_both_u16);
+    let h_prod_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        prod_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_prod_u16 = h_prod_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("prod u16 ", h_prod_u16);
+    let h_fill_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        fill_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_fill_u16 = h_fill_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("fill u16 ", h_fill_u16);
+    let h_zero_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        zero_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_zero_u16 = h_zero_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("zero u16 ", h_zero_u16);
+    let h_square_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        square_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_square_u16 = h_square_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("square u16 ", h_square_u16);
+    let h_far_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        far_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_far_u16 = h_far_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("far u16 ", h_far_u16);
+    let h_below0_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        below0_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_below0_u16 = h_below0_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("below0 u16 ", h_below0_u16);
+    let h_nest_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        nest_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_nest_u16 = h_nest_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("nest u16 ", h_nest_u16);
+    let h_nest2_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        nest2_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_nest2_u16 = h_nest2_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("nest2 u16 ", h_nest2_u16);
+    let h_sat_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        sat_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_sat_u16 = h_sat_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("sat u16 ", h_sat_u16);
+    let h_sat2_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        sat2_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_sat2_u16 = h_sat2_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("sat2 u16 ", h_sat2_u16);
+    let h_floor0_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        floor0_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_floor0_u16 = h_floor0_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("floor0 u16 ", h_floor0_u16);
+    let h_three_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        three_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_three_u16 = h_three_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("three u16 ", h_three_u16);
+    let h_onto_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        onto_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_onto_u16 = h_onto_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("onto u16 ", h_onto_u16);
+    let h_masked_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        masked_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_masked_u16 = h_masked_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("masked u16 ", h_masked_u16);
+    let h_flag_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        flag_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_flag_u16 = h_flag_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("flag u16 ", h_flag_u16);
+    let h_big_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        big_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_big_u16 = h_big_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("big u16 ", h_big_u16);
+    let h_ge_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        ge_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_ge_u16 = h_ge_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("ge u16 ", h_ge_u16);
+    let h_notk_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        notk_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_notk_u16 = h_notk_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("notk u16 ", h_notk_u16);
+    let h_mean4_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        mean4_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_mean4_u16 = h_mean4_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("mean4 u16 ", h_mean4_u16);
+    let h_clamp_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        clamp_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_clamp_u16 = h_clamp_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("clamp u16 ", h_clamp_u16);
+    let h_narrow_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        narrow_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_narrow_u16 = h_narrow_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("narrow u16 ", h_narrow_u16);
+    let h_two_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        two_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_two_u16 = h_two_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("two u16 ", h_two_u16);
+    let h_place_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        place_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_place_u16 = h_place_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("place u16 ", h_place_u16);
+    let h_ahead_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        ahead_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_ahead_u16 = h_ahead_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("ahead u16 ", h_ahead_u16);
+    let h_behind_u16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; c_u16[i] = 9 as u16; }
+        behind_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as u16);
+        for i in 0..150 { h_behind_u16 = h_behind_u16 * 31 + (c_u16[i] as u32) * 5 + (a_u16[i] as u32) * 3 + (b_u16[i] as u32); } }
+    print("behind u16 ", h_behind_u16);
+    let h_add_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        add_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_add_i16 = h_add_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("add i16 ", h_add_i16);
+    let h_sub_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        sub_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_sub_i16 = h_sub_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("sub i16 ", h_sub_i16);
+    let h_mul_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        mul_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_mul_i16 = h_mul_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("mul i16 ", h_mul_i16);
+    let h_mix_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        mix_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_mix_i16 = h_mix_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("mix i16 ", h_mix_i16);
+    let h_mean_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        mean_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_mean_i16 = h_mean_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("mean i16 ", h_mean_i16);
+    let h_half_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        half_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_half_i16 = h_half_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("half i16 ", h_half_i16);
+    let h_gray_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        gray_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_gray_i16 = h_gray_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("gray i16 ", h_gray_i16);
+    let h_bits_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        bits_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_bits_i16 = h_bits_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("bits i16 ", h_bits_i16);
+    let h_inv_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        inv_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_inv_i16 = h_inv_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("inv i16 ", h_inv_i16);
+    let h_neg_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        neg_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_neg_i16 = h_neg_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("neg i16 ", h_neg_i16);
+    let h_left_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        left_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_left_i16 = h_left_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("left i16 ", h_left_i16);
+    let h_right_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        right_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_right_i16 = h_right_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("right i16 ", h_right_i16);
+    let h_right7_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        right7_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_right7_i16 = h_right7_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("right7 i16 ", h_right7_i16);
+    let h_most_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        most_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_most_i16 = h_most_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("most i16 ", h_most_i16);
+    let h_least_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        least_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_least_i16 = h_least_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("least i16 ", h_least_i16);
+    let h_most2_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        most2_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_most2_i16 = h_most2_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("most2 i16 ", h_most2_i16);
+    let h_least2_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        least2_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_least2_i16 = h_least2_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("least2 i16 ", h_least2_i16);
+    let h_above_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        above_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_above_i16 = h_above_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("above i16 ", h_above_i16);
+    let h_nabove_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        nabove_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_nabove_i16 = h_nabove_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("nabove i16 ", h_nabove_i16);
+    let h_same_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        same_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_same_i16 = h_same_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("same i16 ", h_same_i16);
+    let h_other_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        other_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_other_i16 = h_other_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("other i16 ", h_other_i16);
+    let h_dist_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        dist_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_dist_i16 = h_dist_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("dist i16 ", h_dist_i16);
+    let h_both_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        both_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_both_i16 = h_both_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("both i16 ", h_both_i16);
+    let h_prod_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        prod_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_prod_i16 = h_prod_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("prod i16 ", h_prod_i16);
+    let h_fill_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        fill_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_fill_i16 = h_fill_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("fill i16 ", h_fill_i16);
+    let h_zero_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        zero_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_zero_i16 = h_zero_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("zero i16 ", h_zero_i16);
+    let h_square_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        square_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_square_i16 = h_square_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("square i16 ", h_square_i16);
+    let h_far_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        far_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_far_i16 = h_far_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("far i16 ", h_far_i16);
+    let h_below0_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        below0_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_below0_i16 = h_below0_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("below0 i16 ", h_below0_i16);
+    let h_nest_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        nest_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_nest_i16 = h_nest_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("nest i16 ", h_nest_i16);
+    let h_nest2_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        nest2_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_nest2_i16 = h_nest2_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("nest2 i16 ", h_nest2_i16);
+    let h_sat_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        sat_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_sat_i16 = h_sat_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("sat i16 ", h_sat_i16);
+    let h_sat2_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        sat2_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_sat2_i16 = h_sat2_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("sat2 i16 ", h_sat2_i16);
+    let h_floor0_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        floor0_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_floor0_i16 = h_floor0_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("floor0 i16 ", h_floor0_i16);
+    let h_three_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        three_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_three_i16 = h_three_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("three i16 ", h_three_i16);
+    let h_onto_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        onto_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_onto_i16 = h_onto_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("onto i16 ", h_onto_i16);
+    let h_masked_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        masked_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_masked_i16 = h_masked_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("masked i16 ", h_masked_i16);
+    let h_flag_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        flag_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_flag_i16 = h_flag_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("flag i16 ", h_flag_i16);
+    let h_big_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        big_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_big_i16 = h_big_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("big i16 ", h_big_i16);
+    let h_ge_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        ge_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_ge_i16 = h_ge_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("ge i16 ", h_ge_i16);
+    let h_notk_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        notk_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_notk_i16 = h_notk_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("notk i16 ", h_notk_i16);
+    let h_mean4_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        mean4_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_mean4_i16 = h_mean4_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("mean4 i16 ", h_mean4_i16);
+    let h_clamp_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        clamp_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_clamp_i16 = h_clamp_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("clamp i16 ", h_clamp_i16);
+    let h_narrow_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        narrow_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_narrow_i16 = h_narrow_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("narrow i16 ", h_narrow_i16);
+    let h_two_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        two_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_two_i16 = h_two_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("two i16 ", h_two_i16);
+    let h_place_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        place_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_place_i16 = h_place_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("place i16 ", h_place_i16);
+    let h_ahead_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        ahead_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_ahead_i16 = h_ahead_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("ahead i16 ", h_ahead_i16);
+    let h_behind_i16: u32 = 0;
+    for w in 0..13 { for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; c_i16[i] = 9 as i16; }
+        behind_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w], [5, 100, 0, 255][w % 4] as i16);
+        for i in 0..150 { h_behind_i16 = h_behind_i16 * 31 + (c_i16[i] as u32) * 5 + (a_i16[i] as u32) * 3 + (b_i16[i] as u32); } }
+    print("behind i16 ", h_behind_i16);
+    for i in 0..150 { a_u8[i] = keep_u8[i]; b_u8[i] = kept_u8[i]; }
+    for i in 0..150 { a_i8[i] = keep_i8[i]; b_i8[i] = kept_i8[i]; }
+    for i in 0..150 { a_u16[i] = keep_u16[i]; b_u16[i] = kept_u16[i]; }
+    for i in 0..150 { a_i16[i] = keep_i16[i]; b_i16[i] = kept_i16[i]; }
+    let g_sum_u8: u32 = 0;
+    for w in 0..26 { g_sum_u8 = g_sum_u8 * 31 + fsum_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fsum u8 ", g_sum_u8, " ", fsum_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_dot_u8: u32 = 0;
+    for w in 0..26 { g_dot_u8 = g_dot_u8 * 31 + fdot_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fdot u8 ", g_dot_u8, " ", fdot_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_dist_u8: u32 = 0;
+    for w in 0..26 { g_dist_u8 = g_dist_u8 * 31 + fdist_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fdist u8 ", g_dist_u8, " ", fdist_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_diff_u8: u32 = 0;
+    for w in 0..26 { g_diff_u8 = g_diff_u8 * 31 + fdiff_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fdiff u8 ", g_diff_u8, " ", fdiff_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_mix_u8: u32 = 0;
+    for w in 0..26 { g_mix_u8 = g_mix_u8 * 31 + fmix_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fmix u8 ", g_mix_u8, " ", fmix_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_less_u8: u32 = 0;
+    for w in 0..26 { g_less_u8 = g_less_u8 * 31 + fless_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fless u8 ", g_less_u8, " ", fless_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_sq_u8: u32 = 0;
+    for w in 0..26 { g_sq_u8 = g_sq_u8 * 31 + fsq_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fsq u8 ", g_sq_u8, " ", fsq_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_above_u8: u32 = 0;
+    for w in 0..26 { g_above_u8 = g_above_u8 * 31 + fabove_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fabove u8 ", g_above_u8, " ", fabove_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_least_u8: u32 = 0;
+    for w in 0..26 { g_least_u8 = g_least_u8 * 31 + fleast_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fleast u8 ", g_least_u8, " ", fleast_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_atmost_u8: u32 = 0;
+    for w in 0..26 { g_atmost_u8 = g_atmost_u8 * 31 + fatmost_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fatmost u8 ", g_atmost_u8, " ", fatmost_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_eq_u8: u32 = 0;
+    for w in 0..26 { g_eq_u8 = g_eq_u8 * 31 + feq_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("feq u8 ", g_eq_u8, " ", feq_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_ne_u8: u32 = 0;
+    for w in 0..26 { g_ne_u8 = g_ne_u8 * 31 + fne_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fne u8 ", g_ne_u8, " ", fne_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_between_u8: u32 = 0;
+    for w in 0..26 { g_between_u8 = g_between_u8 * 31 + fbetween_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fbetween u8 ", g_between_u8, " ", fbetween_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_either_u8: u32 = 0;
+    for w in 0..26 { g_either_u8 = g_either_u8 * 31 + feither_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("feither u8 ", g_either_u8, " ", feither_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_some_u8: u32 = 0;
+    for w in 0..26 { g_some_u8 = g_some_u8 * 31 + fsome_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fsome u8 ", g_some_u8, " ", fsome_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_somed_u8: u32 = 0;
+    for w in 0..26 { g_somed_u8 = g_somed_u8 * 31 + fsomed_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fsomed u8 ", g_somed_u8, " ", fsomed_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_twos_u8: u32 = 0;
+    for w in 0..26 { g_twos_u8 = g_twos_u8 * 31 + ftwos_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("ftwos u8 ", g_twos_u8, " ", ftwos_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_max_u8: u32 = 0;
+    for w in 0..26 { g_max_u8 = g_max_u8 * 31 + fmax_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fmax u8 ", g_max_u8, " ", fmax_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_max2_u8: u32 = 0;
+    for w in 0..26 { g_max2_u8 = g_max2_u8 * 31 + fmax2_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fmax2 u8 ", g_max2_u8, " ", fmax2_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_min_u8: u32 = 0;
+    for w in 0..26 { g_min_u8 = g_min_u8 * 31 + fmin_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fmin u8 ", g_min_u8, " ", fmin_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_maxd_u8: u32 = 0;
+    for w in 0..26 { g_maxd_u8 = g_maxd_u8 * 31 + fmaxd_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fmaxd u8 ", g_maxd_u8, " ", fmaxd_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_mind_u8: u32 = 0;
+    for w in 0..26 { g_mind_u8 = g_mind_u8 * 31 + fmind_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fmind u8 ", g_mind_u8, " ", fmind_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_maxc_u8: u32 = 0;
+    for w in 0..26 { g_maxc_u8 = g_maxc_u8 * 31 + fmaxc_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fmaxc u8 ", g_maxc_u8, " ", fmaxc_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_minc_u8: u32 = 0;
+    for w in 0..26 { g_minc_u8 = g_minc_u8 * 31 + fminc_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fminc u8 ", g_minc_u8, " ", fminc_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_three_u8: u32 = 0;
+    for w in 0..26 { g_three_u8 = g_three_u8 * 31 + fthree_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fthree u8 ", g_three_u8, " ", fthree_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_write_u8: u32 = 0;
+    for w in 0..26 { g_write_u8 = g_write_u8 * 31 + fwrite_u8(c_u8, a_u8, b_u8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u8, firsts[w % 4]) as u32; }
+    print("fwrite u8 ", g_write_u8, " ", fwrite_u8(c_u8, a_u8, b_u8, 0, 150, 5 as u8, 0));
+    let g_sum_i8: u32 = 0;
+    for w in 0..26 { g_sum_i8 = g_sum_i8 * 31 + fsum_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fsum i8 ", g_sum_i8, " ", fsum_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_dot_i8: u32 = 0;
+    for w in 0..26 { g_dot_i8 = g_dot_i8 * 31 + fdot_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fdot i8 ", g_dot_i8, " ", fdot_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_dist_i8: u32 = 0;
+    for w in 0..26 { g_dist_i8 = g_dist_i8 * 31 + fdist_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fdist i8 ", g_dist_i8, " ", fdist_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_diff_i8: u32 = 0;
+    for w in 0..26 { g_diff_i8 = g_diff_i8 * 31 + fdiff_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fdiff i8 ", g_diff_i8, " ", fdiff_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_mix_i8: u32 = 0;
+    for w in 0..26 { g_mix_i8 = g_mix_i8 * 31 + fmix_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fmix i8 ", g_mix_i8, " ", fmix_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_less_i8: u32 = 0;
+    for w in 0..26 { g_less_i8 = g_less_i8 * 31 + fless_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fless i8 ", g_less_i8, " ", fless_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_sq_i8: u32 = 0;
+    for w in 0..26 { g_sq_i8 = g_sq_i8 * 31 + fsq_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fsq i8 ", g_sq_i8, " ", fsq_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_above_i8: u32 = 0;
+    for w in 0..26 { g_above_i8 = g_above_i8 * 31 + fabove_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fabove i8 ", g_above_i8, " ", fabove_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_least_i8: u32 = 0;
+    for w in 0..26 { g_least_i8 = g_least_i8 * 31 + fleast_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fleast i8 ", g_least_i8, " ", fleast_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_atmost_i8: u32 = 0;
+    for w in 0..26 { g_atmost_i8 = g_atmost_i8 * 31 + fatmost_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fatmost i8 ", g_atmost_i8, " ", fatmost_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_eq_i8: u32 = 0;
+    for w in 0..26 { g_eq_i8 = g_eq_i8 * 31 + feq_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("feq i8 ", g_eq_i8, " ", feq_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_ne_i8: u32 = 0;
+    for w in 0..26 { g_ne_i8 = g_ne_i8 * 31 + fne_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fne i8 ", g_ne_i8, " ", fne_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_between_i8: u32 = 0;
+    for w in 0..26 { g_between_i8 = g_between_i8 * 31 + fbetween_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fbetween i8 ", g_between_i8, " ", fbetween_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_either_i8: u32 = 0;
+    for w in 0..26 { g_either_i8 = g_either_i8 * 31 + feither_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("feither i8 ", g_either_i8, " ", feither_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_some_i8: u32 = 0;
+    for w in 0..26 { g_some_i8 = g_some_i8 * 31 + fsome_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fsome i8 ", g_some_i8, " ", fsome_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_somed_i8: u32 = 0;
+    for w in 0..26 { g_somed_i8 = g_somed_i8 * 31 + fsomed_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fsomed i8 ", g_somed_i8, " ", fsomed_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_twos_i8: u32 = 0;
+    for w in 0..26 { g_twos_i8 = g_twos_i8 * 31 + ftwos_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("ftwos i8 ", g_twos_i8, " ", ftwos_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_max_i8: u32 = 0;
+    for w in 0..26 { g_max_i8 = g_max_i8 * 31 + fmax_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fmax i8 ", g_max_i8, " ", fmax_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_max2_i8: u32 = 0;
+    for w in 0..26 { g_max2_i8 = g_max2_i8 * 31 + fmax2_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fmax2 i8 ", g_max2_i8, " ", fmax2_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_min_i8: u32 = 0;
+    for w in 0..26 { g_min_i8 = g_min_i8 * 31 + fmin_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fmin i8 ", g_min_i8, " ", fmin_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_maxd_i8: u32 = 0;
+    for w in 0..26 { g_maxd_i8 = g_maxd_i8 * 31 + fmaxd_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fmaxd i8 ", g_maxd_i8, " ", fmaxd_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_mind_i8: u32 = 0;
+    for w in 0..26 { g_mind_i8 = g_mind_i8 * 31 + fmind_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fmind i8 ", g_mind_i8, " ", fmind_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_maxc_i8: u32 = 0;
+    for w in 0..26 { g_maxc_i8 = g_maxc_i8 * 31 + fmaxc_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fmaxc i8 ", g_maxc_i8, " ", fmaxc_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_minc_i8: u32 = 0;
+    for w in 0..26 { g_minc_i8 = g_minc_i8 * 31 + fminc_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fminc i8 ", g_minc_i8, " ", fminc_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_three_i8: u32 = 0;
+    for w in 0..26 { g_three_i8 = g_three_i8 * 31 + fthree_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fthree i8 ", g_three_i8, " ", fthree_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_write_i8: u32 = 0;
+    for w in 0..26 { g_write_i8 = g_write_i8 * 31 + fwrite_i8(c_i8, a_i8, b_i8, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i8, firsts[w % 4]) as u32; }
+    print("fwrite i8 ", g_write_i8, " ", fwrite_i8(c_i8, a_i8, b_i8, 0, 150, 5 as i8, 0));
+    let g_sum_u16: u32 = 0;
+    for w in 0..26 { g_sum_u16 = g_sum_u16 * 31 + fsum_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fsum u16 ", g_sum_u16, " ", fsum_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_dot_u16: u32 = 0;
+    for w in 0..26 { g_dot_u16 = g_dot_u16 * 31 + fdot_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fdot u16 ", g_dot_u16, " ", fdot_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_dist_u16: u32 = 0;
+    for w in 0..26 { g_dist_u16 = g_dist_u16 * 31 + fdist_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fdist u16 ", g_dist_u16, " ", fdist_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_diff_u16: u32 = 0;
+    for w in 0..26 { g_diff_u16 = g_diff_u16 * 31 + fdiff_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fdiff u16 ", g_diff_u16, " ", fdiff_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_mix_u16: u32 = 0;
+    for w in 0..26 { g_mix_u16 = g_mix_u16 * 31 + fmix_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fmix u16 ", g_mix_u16, " ", fmix_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_less_u16: u32 = 0;
+    for w in 0..26 { g_less_u16 = g_less_u16 * 31 + fless_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fless u16 ", g_less_u16, " ", fless_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_sq_u16: u32 = 0;
+    for w in 0..26 { g_sq_u16 = g_sq_u16 * 31 + fsq_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fsq u16 ", g_sq_u16, " ", fsq_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_above_u16: u32 = 0;
+    for w in 0..26 { g_above_u16 = g_above_u16 * 31 + fabove_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fabove u16 ", g_above_u16, " ", fabove_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_least_u16: u32 = 0;
+    for w in 0..26 { g_least_u16 = g_least_u16 * 31 + fleast_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fleast u16 ", g_least_u16, " ", fleast_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_atmost_u16: u32 = 0;
+    for w in 0..26 { g_atmost_u16 = g_atmost_u16 * 31 + fatmost_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fatmost u16 ", g_atmost_u16, " ", fatmost_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_eq_u16: u32 = 0;
+    for w in 0..26 { g_eq_u16 = g_eq_u16 * 31 + feq_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("feq u16 ", g_eq_u16, " ", feq_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_ne_u16: u32 = 0;
+    for w in 0..26 { g_ne_u16 = g_ne_u16 * 31 + fne_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fne u16 ", g_ne_u16, " ", fne_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_between_u16: u32 = 0;
+    for w in 0..26 { g_between_u16 = g_between_u16 * 31 + fbetween_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fbetween u16 ", g_between_u16, " ", fbetween_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_either_u16: u32 = 0;
+    for w in 0..26 { g_either_u16 = g_either_u16 * 31 + feither_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("feither u16 ", g_either_u16, " ", feither_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_some_u16: u32 = 0;
+    for w in 0..26 { g_some_u16 = g_some_u16 * 31 + fsome_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fsome u16 ", g_some_u16, " ", fsome_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_somed_u16: u32 = 0;
+    for w in 0..26 { g_somed_u16 = g_somed_u16 * 31 + fsomed_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fsomed u16 ", g_somed_u16, " ", fsomed_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_twos_u16: u32 = 0;
+    for w in 0..26 { g_twos_u16 = g_twos_u16 * 31 + ftwos_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("ftwos u16 ", g_twos_u16, " ", ftwos_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_max_u16: u32 = 0;
+    for w in 0..26 { g_max_u16 = g_max_u16 * 31 + fmax_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fmax u16 ", g_max_u16, " ", fmax_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_max2_u16: u32 = 0;
+    for w in 0..26 { g_max2_u16 = g_max2_u16 * 31 + fmax2_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fmax2 u16 ", g_max2_u16, " ", fmax2_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_min_u16: u32 = 0;
+    for w in 0..26 { g_min_u16 = g_min_u16 * 31 + fmin_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fmin u16 ", g_min_u16, " ", fmin_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_maxd_u16: u32 = 0;
+    for w in 0..26 { g_maxd_u16 = g_maxd_u16 * 31 + fmaxd_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fmaxd u16 ", g_maxd_u16, " ", fmaxd_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_mind_u16: u32 = 0;
+    for w in 0..26 { g_mind_u16 = g_mind_u16 * 31 + fmind_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fmind u16 ", g_mind_u16, " ", fmind_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_maxc_u16: u32 = 0;
+    for w in 0..26 { g_maxc_u16 = g_maxc_u16 * 31 + fmaxc_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fmaxc u16 ", g_maxc_u16, " ", fmaxc_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_minc_u16: u32 = 0;
+    for w in 0..26 { g_minc_u16 = g_minc_u16 * 31 + fminc_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fminc u16 ", g_minc_u16, " ", fminc_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_three_u16: u32 = 0;
+    for w in 0..26 { g_three_u16 = g_three_u16 * 31 + fthree_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fthree u16 ", g_three_u16, " ", fthree_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_write_u16: u32 = 0;
+    for w in 0..26 { g_write_u16 = g_write_u16 * 31 + fwrite_u16(c_u16, a_u16, b_u16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as u16, firsts[w % 4]) as u32; }
+    print("fwrite u16 ", g_write_u16, " ", fwrite_u16(c_u16, a_u16, b_u16, 0, 150, 5 as u16, 0));
+    let g_sum_i16: u32 = 0;
+    for w in 0..26 { g_sum_i16 = g_sum_i16 * 31 + fsum_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fsum i16 ", g_sum_i16, " ", fsum_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_dot_i16: u32 = 0;
+    for w in 0..26 { g_dot_i16 = g_dot_i16 * 31 + fdot_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fdot i16 ", g_dot_i16, " ", fdot_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_dist_i16: u32 = 0;
+    for w in 0..26 { g_dist_i16 = g_dist_i16 * 31 + fdist_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fdist i16 ", g_dist_i16, " ", fdist_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_diff_i16: u32 = 0;
+    for w in 0..26 { g_diff_i16 = g_diff_i16 * 31 + fdiff_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fdiff i16 ", g_diff_i16, " ", fdiff_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_mix_i16: u32 = 0;
+    for w in 0..26 { g_mix_i16 = g_mix_i16 * 31 + fmix_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fmix i16 ", g_mix_i16, " ", fmix_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_less_i16: u32 = 0;
+    for w in 0..26 { g_less_i16 = g_less_i16 * 31 + fless_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fless i16 ", g_less_i16, " ", fless_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_sq_i16: u32 = 0;
+    for w in 0..26 { g_sq_i16 = g_sq_i16 * 31 + fsq_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fsq i16 ", g_sq_i16, " ", fsq_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_above_i16: u32 = 0;
+    for w in 0..26 { g_above_i16 = g_above_i16 * 31 + fabove_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fabove i16 ", g_above_i16, " ", fabove_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_least_i16: u32 = 0;
+    for w in 0..26 { g_least_i16 = g_least_i16 * 31 + fleast_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fleast i16 ", g_least_i16, " ", fleast_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_atmost_i16: u32 = 0;
+    for w in 0..26 { g_atmost_i16 = g_atmost_i16 * 31 + fatmost_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fatmost i16 ", g_atmost_i16, " ", fatmost_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_eq_i16: u32 = 0;
+    for w in 0..26 { g_eq_i16 = g_eq_i16 * 31 + feq_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("feq i16 ", g_eq_i16, " ", feq_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_ne_i16: u32 = 0;
+    for w in 0..26 { g_ne_i16 = g_ne_i16 * 31 + fne_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fne i16 ", g_ne_i16, " ", fne_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_between_i16: u32 = 0;
+    for w in 0..26 { g_between_i16 = g_between_i16 * 31 + fbetween_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fbetween i16 ", g_between_i16, " ", fbetween_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_either_i16: u32 = 0;
+    for w in 0..26 { g_either_i16 = g_either_i16 * 31 + feither_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("feither i16 ", g_either_i16, " ", feither_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_some_i16: u32 = 0;
+    for w in 0..26 { g_some_i16 = g_some_i16 * 31 + fsome_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fsome i16 ", g_some_i16, " ", fsome_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_somed_i16: u32 = 0;
+    for w in 0..26 { g_somed_i16 = g_somed_i16 * 31 + fsomed_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fsomed i16 ", g_somed_i16, " ", fsomed_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_twos_i16: u32 = 0;
+    for w in 0..26 { g_twos_i16 = g_twos_i16 * 31 + ftwos_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("ftwos i16 ", g_twos_i16, " ", ftwos_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_max_i16: u32 = 0;
+    for w in 0..26 { g_max_i16 = g_max_i16 * 31 + fmax_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fmax i16 ", g_max_i16, " ", fmax_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_max2_i16: u32 = 0;
+    for w in 0..26 { g_max2_i16 = g_max2_i16 * 31 + fmax2_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fmax2 i16 ", g_max2_i16, " ", fmax2_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_min_i16: u32 = 0;
+    for w in 0..26 { g_min_i16 = g_min_i16 * 31 + fmin_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fmin i16 ", g_min_i16, " ", fmin_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_maxd_i16: u32 = 0;
+    for w in 0..26 { g_maxd_i16 = g_maxd_i16 * 31 + fmaxd_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fmaxd i16 ", g_maxd_i16, " ", fmaxd_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_mind_i16: u32 = 0;
+    for w in 0..26 { g_mind_i16 = g_mind_i16 * 31 + fmind_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fmind i16 ", g_mind_i16, " ", fmind_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_maxc_i16: u32 = 0;
+    for w in 0..26 { g_maxc_i16 = g_maxc_i16 * 31 + fmaxc_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fmaxc i16 ", g_maxc_i16, " ", fmaxc_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_minc_i16: u32 = 0;
+    for w in 0..26 { g_minc_i16 = g_minc_i16 * 31 + fminc_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fminc i16 ", g_minc_i16, " ", fminc_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_three_i16: u32 = 0;
+    for w in 0..26 { g_three_i16 = g_three_i16 * 31 + fthree_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fthree i16 ", g_three_i16, " ", fthree_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    let g_write_i16: u32 = 0;
+    for w in 0..26 { g_write_i16 = g_write_i16 * 31 + fwrite_i16(c_i16, a_i16, b_i16, w % 4, w % 4 + sizes[w % 13], [5, 100, 0, 255][w % 4] as i16, firsts[w % 4]) as u32; }
+    print("fwrite i16 ", g_write_i16, " ", fwrite_i16(c_i16, a_i16, b_i16, 0, 150, 5 as i16, 0));
+    u8 room_u8[140];
+    let o_u8: u32 = 0;
+    for apart in 0..36 { for i in 0..140 { room_u8[i] = (i * 5) as u8; } over_u8(&room_u8[apart], &room_u8[0], 70); over_u8(&room_u8[30], &room_u8[30 + apart], 70); for i in 0..140 { o_u8 = o_u8 * 31 + (room_u8[i] as u32); } }
+    print("over u8 ", o_u8);
+    i8 room_i8[140];
+    let o_i8: u32 = 0;
+    for apart in 0..36 { for i in 0..140 { room_i8[i] = (i * 5) as i8; } over_i8(&room_i8[apart], &room_i8[0], 70); over_i8(&room_i8[30], &room_i8[30 + apart], 70); for i in 0..140 { o_i8 = o_i8 * 31 + (room_i8[i] as u32); } }
+    print("over i8 ", o_i8);
+    u16 room_u16[140];
+    let o_u16: u32 = 0;
+    for apart in 0..36 { for i in 0..140 { room_u16[i] = (i * 5) as u16; } over_u16(&room_u16[apart], &room_u16[0], 70); over_u16(&room_u16[30], &room_u16[30 + apart], 70); for i in 0..140 { o_u16 = o_u16 * 31 + (room_u16[i] as u32); } }
+    print("over u16 ", o_u16);
+    i16 room_i16[140];
+    let o_i16: u32 = 0;
+    for apart in 0..36 { for i in 0..140 { room_i16[i] = (i * 5) as i16; } over_i16(&room_i16[apart], &room_i16[0], 70); over_i16(&room_i16[30], &room_i16[30 + apart], 70); for i in 0..140 { o_i16 = o_i16 * 31 + (room_i16[i] as u32); } }
+    print("over i16 ", o_i16);
+}

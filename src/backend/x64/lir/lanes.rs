@@ -31,7 +31,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
     let mut last: Vec<usize> = (0..n).collect();
     for (i, value) in values.iter().enumerate() {
         match value {
-            LanesOf::Bin(_, a, b) | LanesOf::Mask { a, b, .. } => {
+            LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } => {
                 last[*a] = i;
                 last[*b] = i;
             }
@@ -40,8 +40,8 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
                 last[*b] = i;
                 last[*one] = i;
             }
-            LanesOf::Shift { a, .. } | LanesOf::Not(a) | LanesOf::Root(a) => last[*a] = i,
-            LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Counter => {}
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => last[*a] = i,
+            LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Number(_) | LanesOf::Counter => {}
         }
     }
     for end in ends {
@@ -70,10 +70,11 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
                 VBin::Sub | VBin::Div | VBin::AndNot => None,
                 _ => Some(*b).filter(|b| done(*b)),
             },
+            LanesOf::Plain(word, a, b) => Some(*a).filter(|a| done(*a)).or(Some(*b).filter(|b| either_way(word) && done(*b))),
             // (greater: compared as it stands; less: with the sides swapped)
             LanesOf::Mask { cc: Cc::E | Cc::Ne | Cc::G | Cc::Le, a, .. } => Some(*a).filter(|a| done(*a)),
             LanesOf::Mask { b, .. } => Some(*b).filter(|b| done(*b)),
-            LanesOf::Shift { a, .. } | LanesOf::Not(a) | LanesOf::Root(a) => Some(*a).filter(|a| done(*a)),
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => Some(*a).filter(|a| done(*a)),
             _ => None,
         };
         reg[i] = match given {
@@ -86,11 +87,11 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
             }
         };
         match &values[i] {
-            LanesOf::Bin(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Ones { a, b, .. } => {
+            LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Ones { a, b, .. } => {
                 over(*a);
                 over(*b);
             }
-            LanesOf::Shift { a, .. } | LanesOf::Not(a) | LanesOf::Root(a) => over(*a),
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => over(*a),
             _ => {}
         }
         // (one nothing uses)
@@ -237,10 +238,19 @@ impl Lower<'_, '_> {
     }
 
     /// Whether what a branch works out, the values from `from` on, may be worked out in every lane: it reads nothing
-    /// there but arrays read already, or whose length is known (the rounds stop where one would be past its end).
+    /// there but arrays read already, or whose length is known (the rounds stop where one would be past its end), or a list's
+    /// values in a loop made for indexes that are all in range (see `frontend::list_loops`).
     pub(super) fn harmless(plan: &Plan, from: usize) -> bool {
+        fn of_list(e: &Expr) -> bool {
+            match e {
+                Expr::At { expr, .. } | Expr::Cast { expr, .. } => of_list(expr),
+                Expr::Variable(v) => v.contains("_.values"),
+                _ => false,
+            }
+        }
+        let natural = plan.counter.contains(crate::frontend::list_loops::NATURAL);
         plan.values[from..].iter().all(|v| match v {
-            LanesOf::Load(array) => plan.refs[*array].len.is_some(),
+            LanesOf::Load(array) => plan.refs[*array].len.is_some() || natural && of_list(plan.refs[*array].pointer),
             _ => true,
         })
     }
@@ -282,10 +292,19 @@ impl Lower<'_, '_> {
     }
 }
 
+/// Whether instruction `word` gives the same whichever of its two values comes first.
+pub(super) fn either_way(word: &str) -> bool {
+    ["padd", "pand", "por", "pxor", "pmul", "pmadd", "pmax", "pmin", "pcmpeq", "pavg", "psadbw"].iter().any(|w| word.starts_with(w)) && word != "pandn"
+}
+
 /// The place of `value` in the plan, one worked out already if that's the same.
 pub(super) fn valued<'e>(plan: &mut Plan<'e>, value: LanesOf<&'e Expr>) -> usize {
     let same = |v: &LanesOf<&'e Expr>| match (v, &value) {
         (LanesOf::Bin(op, a, b), LanesOf::Bin(p, c, d)) => op == p && a == c && b == d,
+        (LanesOf::Plain(op, a, b), LanesOf::Plain(p, c, d)) => op == p && a == c && b == d,
+        (LanesOf::By(op, a, n), LanesOf::By(p, c, m)) => op == p && a == c && n == m,
+        (LanesOf::Number(a), LanesOf::Number(b)) => a == b,
+        (LanesOf::Load(a), LanesOf::Load(b)) => a == b,
         (LanesOf::Shift { way, a, by }, LanesOf::Shift { way: w, a: c, by: k }) => way == w && a == c && by == k,
         (LanesOf::Not(a), LanesOf::Not(b)) | (LanesOf::Root(a), LanesOf::Root(b)) => a == b,
         (LanesOf::Mask { cc, a, b }, LanesOf::Mask { cc: k, a: c, b: d }) => cc == k && a == c && b == d,
