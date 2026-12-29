@@ -37,6 +37,7 @@ mod lanes;
 mod nulls;
 mod own;
 mod rooms;
+mod scout;
 mod tested;
 mod walks;
 mod threes;
@@ -711,6 +712,9 @@ enum Ins {
     /// the processor fetches what's at the address into its cache, if anything is: nothing a
     /// program can tell but by the time it takes
     Prefetch { addr: Addr },
+    /// a key with hash `hash` is looked up next, in the map or set whose index is the `mask` + 1 ints at `slots` and whose
+    /// entries, of `size` bytes, are at `items`: for `scout`, which takes these out again
+    Soon { slots: V, mask: V, hash: V, items: V, size: i64 },
     /// `dst` = the address of frame place `slot`, where character `src` is written as UTF-8 text
     /// (for `print`)
     Utf8 { dst: V, src: V, slot: usize },
@@ -1061,7 +1065,7 @@ impl Ins {
             Ins::Vector(k) => k.defs(),
             Ins::Wide(w) => w.def().into_iter().collect(),
             Ins::FourRoots { first, second, zero, .. } => [*first, *second].into_iter().chain(*zero).collect(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Few::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Soon { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Few::new(),
         }
     }
 
@@ -1132,7 +1136,7 @@ impl Ins {
             Ins::Vector(k) => k.defs_mut(),
             Ins::Wide(w) => w.def_mut().into_iter().collect(),
             Ins::FourRoots { first, second, zero, .. } => [first, second].into_iter().chain(zero).collect(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Soon { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
         }
     }
 
@@ -1186,6 +1190,7 @@ impl Ins {
                 }
             }
             Ins::Prefetch { addr } => addr.uses(out),
+            Ins::Soon { slots, mask, hash, items, .. } => [slots, mask, hash, items].into_iter().for_each(|v| out.push(*v)),
             Ins::Store { addr, src, .. } | Ins::MemBin { addr, src, .. } => {
                 addr.uses(out);
                 op(src, out);
@@ -1314,6 +1319,7 @@ impl Ins {
                 }
             }
             Ins::Prefetch { addr } => addr.uses_mut(&mut out),
+            Ins::Soon { slots, mask, hash, items, .. } => out.extend([slots, mask, hash, items]),
             Ins::Store { addr, src, .. } | Ins::MemBin { addr, src, .. } => {
                 addr.uses_mut(&mut out);
                 op(src, &mut out);
@@ -2407,6 +2413,8 @@ struct Func {
     keep_not: HashSet<String>,
     /// whether calls hardly ever made may keep registers as they are (see `quiet`)
     quiet: bool,
+    /// the code of each scout: the block it's entered through, and all of its blocks (see `scout`)
+    scouts: Vec<(B, Vec<B>)>,
 }
 
 impl Func {
@@ -4410,7 +4418,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let function = name.to_string();
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
-        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os && !runtime::always_fast(name) || cg.cold(name), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: HashSet::default(), pairs: HashMap::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), quiet: cg.opt >= Opt::O1 };
+        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os && !runtime::always_fast(name) || cg.cold(name), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: HashSet::default(), pairs: HashMap::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), quiet: cg.opt >= Opt::O1, scouts: Vec::new() };
         let mut lower = Lower {
             cg,
             f,
@@ -8454,6 +8462,23 @@ impl<'c, 'a> Lower<'c, 'a> {
         {
             let (base, disp) = self.base(place);
             self.emit(Ins::Prefetch { addr: Addr::at(base, disp) });
+            return Op::I(0);
+        }
+        // (a key looked up next in a map or a set: `strings.sf`'s `__sf_soon`)
+        if name == "__sf_soon"
+            && let [slots, mask, hash, items, size] = args
+        {
+            if self.cg.opt >= Opt::O1
+                && !self.f.small
+                && !self.f.cold
+                && let Op::I(size) = self.expr(size)
+            {
+                let [slots, mask, hash, items] = [(slots, true), (mask, false), (hash, false), (items, true)].map(|(e, wide)| {
+                    let v = self.expr(e);
+                    self.reg(v, wide)
+                });
+                self.emit(Ins::Soon { slots, mask, hash, items, size });
+            }
             return Op::I(0);
         }
         // (counts of a number's bits: `bits.sf`'s functions, whose own code is for the other generators)
@@ -19704,6 +19729,10 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, HashSet<B>> {
             Err(spilled) if spilled.iter().any(|v| f.pairs.contains_key(v)) => return Err(spilled.iter().filter_map(|v| f.pairs.get(v).copied()).collect()),
             // (one that only calls hardly ever made keep from a register is written before them)
             Err(spilled) => {
+                // (one a scout keeps from a register is in the frame only while that's at work)
+                if scout::put_aside(f, &live, &spilled) {
+                    continue;
+                }
                 if !f.small {
                     let made = around_slow_calls(f, Some(&spilled));
                     if !made.is_empty() {
@@ -22035,6 +22064,7 @@ impl Emit<'_, '_, '_> {
                 self.cg.place_label(&fine);
                 self.cg.zero_fails.push((fail, at.clone()));
             }
+            Ins::Soon { .. } => unreachable!("internal error: a mark for `scout` left in"),
             Ins::Prefetch { addr } => self.emit(&format!("prefetcht0 {}", self.sized(1, &self.mem(addr)))),
             Ins::Null { src, at } => {
                 self.emit(&format!("test {0}, {0}", self.r(*src, 8)));
@@ -23725,6 +23755,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     }
     worked_out_there(&mut f);
     byte_tests(&mut f);
+    scout::scout(&mut f, cg.opt >= Opt::O1);
     if cg.opt >= Opt::O2 {
         ahead::ahead(&mut f, &cg.d.extern_symbol("memset"));
     }

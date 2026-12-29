@@ -97,6 +97,7 @@ impl<K, V> Map<K, V> {
 
     // Where `key` (whose hash is `h`) is among the entries, or -1.
     fn find(&self, key: K, h: u32) -> int {
+        __sf_soon(self.slots, self.mask, h, self.entries as *u8, sizeof(MapEntry<K, V>));
         if self.used == 0 {
             return -1;
         }
@@ -213,6 +214,7 @@ impl<K, V> Map<K, V> {
         if self.slots == null {
             self.index_slow(8);
         }
+        __sf_soon(self.slots, self.mask, h, self.entries as *u8, sizeof(MapEntry<K, V>));
         let mask = self.mask;
         let tag = self.tag(h);
         let at = (h as int) & mask;

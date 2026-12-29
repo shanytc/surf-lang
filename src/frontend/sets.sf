@@ -53,6 +53,7 @@ impl<T> Set<T> {
 
     // Where `value` (whose hash is `h`) is among the places, or -1.
     fn find(&self, value: T, h: u32) -> int {
+        __sf_soon(self.slots, self.mask, h, self.items as *u8, sizeof(T));
         if self.used == 0 {
             return -1;
         }
@@ -159,6 +160,7 @@ impl<T> Set<T> {
         if self.slots == null {
             self.index_slow(8);
         }
+        __sf_soon(self.slots, self.mask, h, self.items as *u8, sizeof(T));
         let mask = self.mask;
         let tag = (h as int) & (0x3FFFFFFF ^ mask);
         let at = (h as int) & mask;

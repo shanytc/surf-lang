@@ -96,6 +96,11 @@ pub fn speed(nodes: &mut [IRNode], fast: bool, fused: bool, shared: bool, linux:
             *e = Expr::Literal(Literal::Int(0));
             return;
         }
+        // (what's only told to the good code generator, for speed: see `strings.sf`)
+        if (!so.fast || so.pointer != 8) && matches!(e, Expr::Call { name, .. } if name == "__sf_soon") {
+            *e = Expr::Literal(Literal::Int(0));
+            return;
+        }
         if let Expr::Call { name, args } = e
             && args.is_empty()
             && matches!(name.as_str(), "__sf_speed" | "__sf_fma" | "__sf_shared" | "__sf_linux" | "__sf_collections" | "__sf_checks")

@@ -133,6 +133,11 @@ fn __sf_speed() -> int {
     return 1;
 }
 
+// A key whose hash is `hash` is looked up next, in the map or set whose index is the `mask + 1` ints at `slots`, its entries
+// of `size` bytes at `items`: told to the code generator, which may then ask memory for the keys to come (see `scout.rs`).
+// No code by itself, and nothing at all where there's nothing to gain (see `optimize::speed`).
+fn __sf_soon(slots: *int, mask: int, hash: u32, items: *u8, size: int) { }
+
 // 1 in a program for Linux, else 0: put in place of each call as `__sf_speed`'s is. (Asked first thing in an `if`, with no
 // `else`: a program for another system has none of what's in it, see `optimize::without_linux`.)
 fn __sf_linux() -> int {

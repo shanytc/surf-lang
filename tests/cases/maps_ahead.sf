@@ -1,0 +1,92 @@
+// Big maps and sets looked up at places no processor foresees: the keys to come are worked out ahead and their places
+// asked for (see `lir/scout.rs`), which mustn't change anything: maps that grow, are emptied, replaced or lose keys while
+// that goes on, two at once, loops in loops, loops left early, keys that come again and again.
+#define MANY 120000
+
+let x: u64 = 88172645463325252;
+fn next() -> u64 {
+    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    return x;
+}
+
+struct Point { x: int, y: int }
+
+fn count(n: int, many: u64) -> int {
+    let m: dict[u64, int] = {};
+    for i in 0..n { let k = next() % many * 977; m[k] = m.get(k, 0) + 1; }
+    let most = 0;
+    let found = 0;
+    for i in 0..n {
+        let c = m.get(next() % (many * 2) * 977, 0);
+        if c > most { most = c; }
+        if c > 0 { found += 1; }
+    }
+    return len(m) * 7 + found * 3 + most;
+}
+
+fn main() {
+    print(count(MANY, 100000), " ", count(MANY, 500), " ", count(300, 100000));
+
+    // a counter's keys, a map that grows from nothing meanwhile, every third one taken out again
+    let squares: dict[int, i64] = {};
+    for i in 0..MANY {
+        squares[i * 13] = (i as i64) * i;
+        if i % 3 == 2 { del squares[(i - 1) * 13]; }
+    }
+    let sum: i64 = 0;
+    for i in 0..MANY { sum += squares.get(i * 13, -1); }
+    print(len(squares), " ", sum);
+
+    // emptied, and another put in its place, in the middle of a loop
+    let m: dict[int, int] = {};
+    let emptied = 0;
+    for i in 0..3 * MANY {
+        m[(next() % 1000003) as int] = i;
+        if len(m) == 90000 { m.clear(); emptied += 1; }
+        if i == 2 * MANY { let other: dict[int, int] = {5: 6}; m = other; }
+    }
+    print(len(m), " ", emptied);
+
+    // two maps in one loop, left early
+    let a: dict[int, int] = {};
+    let b: dict[int, int] = {};
+    let state: u32 = 12345;
+    let rounds = 0;
+    while true {
+        state = state * 1103515245 + 12345;
+        let k = (state >> 8) as int;
+        a[k] = rounds;
+        b[k ^ 0x5555] = rounds + 1;
+        rounds += 1;
+        if rounds == MANY { break; }
+        if k % 2 == 0 { continue; }
+        a[k] += 1;
+    }
+    let same = 0;
+    state = 12345;
+    for i in 0..MANY {
+        state = state * 1103515245 + 12345;
+        let k = (state >> 8) as int;
+        if k in a and a[k] + 1 >= b[k ^ 0x5555] { same += 1; }
+    }
+    print(len(a), " ", len(b), " ", same);
+
+    // a loop in a loop, a map for each
+    let total: i64 = 0;
+    for r in 0..4 {
+        a[r] = r;
+        for i in 0..MANY / 4 { total += b.get((i * 7919 + r) & 0xFFFFFF, 1); }
+    }
+    print(total);
+
+    // sets, of ints and of points
+    let s: set[int] = set();
+    for i in 0..MANY { s.add((next() % 200000) as int - 100000); }
+    let inside = 0;
+    for i in 0..MANY { if (next() % 400000) as int - 200000 in s { inside += 1; } }
+    let points: set[Point] = set();
+    for i in 0..MANY { let n = next(); points.add(Point { x: (n % 400) as int, y: (n div 400 % 500) as int }); }
+    let on = 0;
+    for i in 0..MANY { let n = next(); if Point { x: (n % 400) as int, y: (n div 400 % 1000) as int } in points { on += 1; } }
+    print(len(s), " ", inside, " ", len(points), " ", on);
+}
