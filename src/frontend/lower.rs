@@ -1450,6 +1450,17 @@ fn escape_braces(text: &str) -> String {
     text.replace('{', "{{").replace('}', "}}")
 }
 
+/// The comparison `b op a` that says what `a op b` does.
+fn turned(op: &Token) -> Token {
+    match op {
+        Token::Less => Token::Greater,
+        Token::LessEqual => Token::GreaterEqual,
+        Token::Greater => Token::Less,
+        Token::GreaterEqual => Token::LessEqual,
+        other => other.clone(),
+    }
+}
+
 impl Lowering<'_> {
     // ---------------------------------------------------------------- layouts and types
 
@@ -1569,6 +1580,24 @@ impl Lowering<'_> {
         let area = self.area(ty);
         self.temps.push(Local { name: name.clone(), ty: area, init: None, data: None });
         address_of(Expr::Variable(name))
+    }
+
+    /// `a op b` of a signed number of 64 bits at most and a `u64`, for 64-bit targets: a number below 0 is less than any `u64`,
+    /// and another is a `u64` itself. (Two tests of registers, the first often one whose answer is known: `i` of a loop from 0.)
+    fn mixed(&mut self, a: &Expr, op: &Token, b: &Expr) -> Expr {
+        let low = self.types.of(a).promoted() != Ty::I64;
+        // (true for a number below 0: less than, at most, other than)
+        let below = matches!(op, Token::Less | Token::LessEqual | Token::BangEqual);
+        let sign = if below { Token::Less } else { Token::GreaterEqual };
+        let first = if low {
+            bin(self.convert(a, &Ty::Int), sign, int(0))
+        } else {
+            let (a, zero) = (self.convert(a, &Ty::I64), self.wide_constant(0, &Ty::I64));
+            bin(self.wide("cmp", &Ty::I64, vec![a, zero, int(1)]), sign, int(0))
+        };
+        let (a, b) = (self.convert(a, &Ty::I64), self.convert(b, &Ty::U64));
+        let same = bin(self.wide("cmp", &Ty::U64, vec![a, b, int(0)]), op.clone(), int(0));
+        bin(first, if below { Token::OrOr } else { Token::AndAnd }, same)
     }
 
     /// A call of the runtime's function `op` for numbers of type `ty`: the 64-bit one
@@ -2004,6 +2033,9 @@ impl Lowering<'_> {
                 return Some(bin(self.wide("cmp", &ty, vec![a, b, int(i64::from(ty == Ty::I64))]), op.clone(), int(0)));
             }
             if common == Ty::I128 && l != Ty::I128 && r != Ty::I128 {
+                if self.pointer == 8 && self.calls_nothing(left) && self.calls_nothing(right) {
+                    return Some(if signed(&l) { self.mixed(left, op, right) } else { self.mixed(right, &turned(op), left) });
+                }
                 if signed(&r) {
                     if self.calls_nothing(left) && self.calls_nothing(right) {
                         let (a, b) = (self.convert(right, &Ty::I64), self.convert(left, &Ty::U64));

@@ -6055,13 +6055,19 @@ impl Parser {
             Iterable::Range { start, end, inclusive } => {
                 let (s, e, step, n) = (self.hidden("start"), self.hidden("end"), self.hidden("step"), self.hidden("rounds"));
                 out.push(IRNode::VarDecl(vec![local(&s, None), local(&e, None), local(&step, Some(1)), local(&n, None)]));
+                // (a number written in the code is of the end's type: of `2..n` with a `usize` `n`, the rounds are one too. Not
+                // of `0..=n`, whose rounds may be one more than that holds)
+                let from = match &start {
+                    Expr::Literal(Literal::Int(c)) if *c >= i64::from(inclusive) => start.clone(),
+                    _ => v(&s),
+                };
                 out.push(assign(&s, start));
                 out.push(assign(&e, end));
                 // a..b: b - a rounds; a..=b: one more
                 let (nonempty, rounds) = if inclusive {
-                    (bin(v(&e), Token::GreaterEqual, v(&s)), bin(bin(v(&e), Token::Minus, v(&s)), Token::Plus, int(1)))
+                    (bin(v(&e), Token::GreaterEqual, from.clone()), bin(bin(v(&e), Token::Minus, from), Token::Plus, int(1)))
                 } else {
-                    (bin(v(&e), Token::Greater, v(&s)), bin(v(&e), Token::Minus, v(&s)))
+                    (bin(v(&e), Token::Greater, from.clone()), bin(v(&e), Token::Minus, from))
                 };
                 out.push(if_then(nonempty, vec![assign(&n, rounds)]));
                 Ok((s, step, n))

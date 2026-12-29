@@ -30,6 +30,11 @@ value: so the inner loop goes as far as the first 32 KB, where it would go on is
 what's noted is done for the next 32 KB, and so on. Up to 50 million, that's three times as fast. It takes no memory to
 speak of (12 KB, in the function's frame).
 
+A loop that counts with 64-bit numbers (a `usize`, as in Rust) is as quick as one that counts with ints. An index is
+checked twice as such: that an int holds it, then that the list has it. So on 64-bit targets the loop is made twice: one that
+counts with ints, used where they hold the counter, the limit and what's added to it (one test before the loop), and the one
+as written.
+
 A loop that adds up squares, and its code on 64-bit Windows (at every level but `-Os`, which puts
 the test after the round and jumps to it first, for a shorter one):
 ```text

@@ -10,11 +10,14 @@
 
 use crate::fast::{HashMap, HashSet};
 
+mod near;
+
 use super::cells::exprs_mut;
 use super::operators::each_expr;
 use super::optimize::children_mut;
 use super::{Expr, IRNode, Literal, Local, Part, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
+use near::Near;
 
 /// How big a loop (its expressions) is made twice at most: with the checks and without.
 const TWICE: usize = 120;
@@ -51,6 +54,10 @@ struct Loops<'a> {
     mentioned: HashMap<String, usize>,
     /// the variables that are 1 all through the function
     ones: HashSet<String>,
+    /// the parameters that are the places of 64-bit numbers handed over
+    handed: HashSet<String>,
+    /// the variables whose place goes where it can be used to change them (see `near::shown`)
+    shown: HashSet<String>,
 }
 
 /// What the name of an int variable that's never below 0 has in it (the code generator needn't
@@ -91,7 +98,9 @@ pub fn list_loops(mut nodes: Vec<IRNode>, pointer: i64, small: bool) -> Vec<IRNo
                 let mut ones = HashSet::default();
                 always_one(body, &mut ones);
                 ones.retain(|v| !given.contains(v) && !taken.contains(v));
-                let mut loops = Loops { ones, declared_plain, mentioned, taken, own, quiet: &quiet, function: name.clone(), pointer, small, depth: 0, made: 0, declared: Vec::new() };
+                let handed: HashSet<String> = params.iter().filter(|(_, ty)| super::by_value::is_place(ty)).map(|(p, _)| param(name, p)).collect();
+                let shown = near::shown(body, &handed);
+                let mut loops = Loops { ones, handed, shown, declared_plain, mentioned, taken, own, quiet: &quiet, function: name.clone(), pointer, small, depth: 0, made: 0, declared: Vec::new() };
                 *body = loops.nodes(std::mem::take(body), &Held::default());
                 if !small && !name.starts_with("__sf_") {
                     exprs_mut(body, &mut |e| others(e, pointer));
@@ -265,6 +274,7 @@ fn known(name: &str) -> bool {
         || matches!(name, super::lower::INDEX | super::lower::NONNULL | super::lower::COPY | super::lower::ZERO)
         || name.starts_with("__sf_wide_")
         || name.starts_with("__sf_u32_")
+        || matches!(name, "__sf_near" | "__sf_near_unsigned")
         || matches!(name, "__sf_str_len" | "__sf_str_size" | "__sf_str_eq" | "__sf_str_cmp" | "__sf_str_starts" | "__sf_str_ends" | "__sf_str_empty" | "__sf_max_int" | "__sf_min_int" | "min" | "max")
         || MATH.contains(&name)
         || length_of(name)
@@ -551,7 +561,46 @@ impl Loops<'_> {
         if sure.is_none() {
             shaped = None;
         }
-        if let Some((sure, counter)) = sure.or_else(|| if twice { self.sure(&node, &changed, &held) } else { None }) {
+        let sure = sure.or_else(|| if twice { self.sure(&node, &changed, &held) } else { None });
+        // (one that counts with 64-bit numbers: with ints where they hold them)
+        if sure.is_none() && (!self.small || self.depth > 0) {
+            let made = self.declared.len();
+            if let Some(near) = self.near(&node)
+                && (!self.small || expressions(&near.node) <= TWICE_SHORT)
+            {
+                let mut changed = Vec::new();
+                assigned(std::slice::from_ref(&near.node), &mut changed);
+                if let Some((sure, counter)) = self.sure(&near.node, &changed, &held) {
+                    let Near { before, fits, node: quick, mut after } = near;
+                    let mut quick = vec![quick];
+                    let mut slow = vec![node];
+                    exprs_mut(&mut quick, &mut |e| replace(e, &held, Some((&counter, &changed))));
+                    exprs_mut(&mut slow, &mut |e| replace(e, &held, None));
+                    let own = self.fresh(NATURAL, Type::Int);
+                    rename(&mut quick, &counter, &own);
+                    if !self.small
+                        && let Some(fours) = self.by_fours(&quick[0], &own, &held)
+                    {
+                        quick.insert(0, fours);
+                    }
+                    quick.insert(0, IRNode::Assign { name: own.clone(), value: var(&counter) });
+                    if after.is_empty() {
+                        if mentions(&slow, &counter) < self.mentioned.get(&counter).copied().unwrap_or(usize::MAX) {
+                            quick.push(IRNode::Assign { name: counter, value: var(&own) });
+                        }
+                    } else {
+                        rename(&mut after, &counter, &own);
+                        quick.append(&mut after);
+                    }
+                    out.extend(before);
+                    let cond = fits.into_iter().chain([sure]).reduce(|a, b| bin(a, Token::AndAnd, b)).expect("one at least");
+                    out.push(IRNode::If { cond, then_branch: quick, else_branch: Some(slow) });
+                    return;
+                }
+            }
+            self.declared.truncate(made);
+        }
+        if let Some((sure, counter)) = sure {
             // the loop without checks where they can't fail, and with them
             let mut quick = vec![match shaped {
                 Some((last, value, shaped)) => {
