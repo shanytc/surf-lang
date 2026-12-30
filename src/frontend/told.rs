@@ -162,6 +162,60 @@ fn wide_constant(e: &Expr, kept: &HashMap<String, i64>) -> Option<i64> {
     }
 }
 
+/// Which of the 64-bit numbers function `name` is given the places of it only reads.
+fn reads_at(name: &str) -> &'static [usize] {
+    match name.strip_prefix("__sf_wide_") {
+        Some("add" | "sub" | "mul" | "and" | "or" | "xor" | "cmp" | "cmp_mixed" | "div" | "min" | "max") => &[0, 1],
+        Some("truth" | "neg" | "not" | "shl" | "shr" | "float" | "text" | "plain" | "abs" | "pow") => &[0],
+        _ if name == COPY => &[1],
+        _ => &[],
+    }
+}
+
+/// The 64-bit variables of `body`, a function's, given one number written in the code before anything reads them, and nothing after
+/// that: and that number.
+pub fn always(body: &[IRNode]) -> HashMap<String, i64> {
+    fn place(e: &Expr) -> Option<&String> {
+        match plain(e) {
+            Expr::Unary { op: Token::Ampersand, expr } => if let Expr::Variable(v) = &**expr { Some(v) } else { None },
+            _ => None,
+        }
+    }
+    let none = HashMap::default();
+    let given = |n: &IRNode| match n {
+        IRNode::Eval(e @ Expr::Call { name, args }) if name.starts_with("__sf_wide_") => Some((place(args.first()?)?.clone(), wide_constant(e, &none)?)),
+        IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) if name == COPY && matches!(args.get(2), Some(Expr::Literal(Literal::Int(8)))) => {
+            Some((place(&args[0])?.clone(), wide_constant(&args[1], &none)?))
+        }
+        _ => None,
+    };
+    let mut found: HashMap<String, i64> = HashMap::default();
+    if !body.iter().any(|n| given(n).is_some()) {
+        return found;
+    }
+    let mut before: HashSet<String> = HashSet::default();
+    for node in body {
+        if let Some((name, number)) = given(node)
+            && !before.contains(&name)
+        {
+            found.insert(name, number);
+        }
+        each_call(std::slice::from_ref(node), &mut |_, args| before.extend(args.iter().filter_map(place).cloned()));
+    }
+    // (written once: where it's given that)
+    let mut written: HashMap<String, usize> = HashMap::default();
+    let mut write = |name: &str, args: &[Expr]| {
+        for (_, arg) in args.iter().enumerate().filter(|(i, _)| !reads_at(name).contains(i)) {
+            if let Some(count) = place(arg).filter(|v| found.contains_key(*v)) {
+                *written.entry(count.clone()).or_default() += 1;
+            }
+        }
+    };
+    each_call(body, &mut write);
+    found.retain(|v, _| written.get(v) == Some(&1));
+    found
+}
+
 /// The variables of `body`'s that may be written to through what they hold, an address of a 64-bit number: all but
 /// those only given to what reads it.
 fn written_through(body: &[IRNode]) -> HashSet<String> {
@@ -174,12 +228,7 @@ fn written_through(body: &[IRNode]) -> HashSet<String> {
             super::optimize::children(e).into_iter().for_each(|c| look(c, all));
             return;
         };
-        let read: &[usize] = match name.strip_prefix("__sf_wide_") {
-            Some("add" | "sub" | "mul" | "and" | "or" | "xor" | "cmp" | "cmp_mixed" | "div" | "min" | "max") => &[0, 1],
-            Some("truth" | "neg" | "not" | "shl" | "shr" | "float" | "text" | "plain" | "abs" | "pow") => &[0],
-            _ if name == COPY => &[1],
-            _ => &[],
-        };
+        let read = reads_at(name);
         for (i, arg) in args.iter().enumerate() {
             if !(read.contains(&i) && matches!(plain(arg), Expr::Variable(_))) {
                 look(arg, all);

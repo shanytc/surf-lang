@@ -11,9 +11,13 @@
 //! ```
 //! Only which of 0.0 and -0.0 comes first can differ, and a NaN `m` started from: where the greatest is one of those, the loop does it
 //! all again (see `Lower::vectorized`).
+//!
+//! What's divided by is compared with 0 in all lanes at once: a round with one that's 0 isn't done, and the loop itself, one
+//! element after another from there on, stops the program where it always did (`Plan::stops`).
 use super::*;
 
 static NEGATIVE_ZERO: Expr = Expr::Literal(Literal::Float(-0.0));
+static ZERO: Expr = Expr::Literal(Literal::Float(0.0));
 
 /// Number `e` as written in the code, if it's a float or a whole number.
 fn number(e: &Expr) -> Option<f64> {
@@ -161,10 +165,21 @@ impl Lower<'_, '_> {
         }
         // (a sum's lanes are taken out one by one: worth it for what's worked out before, not for numbers just read)
         if plan.folds.iter().any(|(_, how, _)| matches!(how, Fold::Row { .. })) {
-            let worked_out = plan.values.iter().filter(|v| matches!(v, LanesOf::Bin(..) | LanesOf::Root(_) | LanesOf::Mask { .. })).count();
+            // (a division or a root takes as long as many of the rest)
+            let work = plan.values.iter().enumerate().map(|(n, v)| match v {
+                _ if plan.stops.contains(&n) => 0,
+                LanesOf::Bin(VBin::Div, ..) | LanesOf::Root(_) => 2,
+                LanesOf::Bin(..) | LanesOf::Mask { .. } => 1,
+                _ => 0,
+            });
+            let worked_out: i32 = work.sum();
             if worked_out < if vector_bytes(self.cg.cpu) / i64::from(size) >= 4 { 1 } else { 2 } {
                 return None;
             }
+        }
+        // (the greatest is worked out again from the start at times: what stopped the rounds would be left to do first)
+        if !plan.stops.is_empty() && plan.folds.iter().any(|(_, how, _)| matches!(how, Fold::Max | Fold::Min)) {
+            return None;
         }
         plan.turn_round(self.cg.cpu)?;
         self.kept_apart(&plan).then_some(plan)
@@ -187,9 +202,19 @@ impl Lower<'_, '_> {
                 return Some(plan.values.len() - 1);
             }
             Expr::At { expr, .. } if !matches!(&**expr, Expr::Binary { op: Token::Slash | Token::Percent, .. }) => return self.real_lanes(expr, rounded, plan, changed),
-            // (a divisor that's 0 stops the program: only by a number that isn't)
+            // (a divisor that's 0 stops the program)
             Expr::At { expr, .. } => match &**expr {
                 Expr::Binary { op: Token::Slash, right, .. } if number(right).is_some_and(|x| x != 0.0) => return self.real_lanes(expr, rounded, plan, changed),
+                Expr::Binary { op: Token::Slash, right, .. } if number(right).is_none() => {
+                    let value = self.real_lanes(expr, rounded, plan, changed)?;
+                    let LanesOf::Bin(VBin::Div, _, by) = plan.values[value] else { return None };
+                    let zero = self.real_lanes(&ZERO, false, plan, changed)?;
+                    let stop = lanes::valued(plan, LanesOf::Mask { cc: Cc::E, a: by, b: zero });
+                    if !plan.stops.contains(&stop) {
+                        plan.stops.push(stop);
+                    }
+                    return Some(value);
+                }
                 _ => return None,
             },
             Expr::Cast { expr, ty: Type::F32 } if single => return self.real_lanes(expr, true, plan, changed),
@@ -230,9 +255,12 @@ impl Lower<'_, '_> {
             }
             Expr::Ternary { cond, then, otherwise } => {
                 let mask = self.real_mask(cond, plan, changed)?;
-                let (from, nulls) = (plan.values.len(), plan.nulls.len());
+                let (from, nulls, stops) = (plan.values.len(), plan.nulls.len(), plan.stops.len());
                 let a = self.real_lanes(then, rounded, plan, changed)?;
+                Self::stops_where(plan, stops, mask, true);
+                let stops = plan.stops.len();
                 let b = self.real_lanes(otherwise, rounded, plan, changed)?;
+                Self::stops_where(plan, stops, mask, false);
                 return (Self::harmless(plan, from) && plan.nulls.len() == nulls).then(|| Self::real_picked(plan, mask, a, b));
             }
             Expr::Call { name, args } => {
@@ -270,6 +298,14 @@ impl Lower<'_, '_> {
             _ => return None,
         };
         Some(lanes::valued(plan, value))
+    }
+
+    /// What stops the rounds of `plan`, all but the first `from`, only where `mask` is set (or isn't): what's divided
+    /// by on one side of a choice.
+    fn stops_where(plan: &mut Plan, from: usize, mask: usize, set: bool) {
+        for n in from..plan.stops.len() {
+            plan.stops[n] = lanes::valued(plan, LanesOf::Bin(if set { VBin::And } else { VBin::AndNot }, mask, plan.stops[n]));
+        }
     }
 
     /// `then` in the lanes where `mask` is set, `otherwise` in the others.
@@ -318,13 +354,15 @@ impl Lower<'_, '_> {
         let mask = self.real_mask(cond, plan, changed)?;
         let (from, nulls, before) = (plan.values.len(), plan.nulls.len(), plan.temps.clone());
         let mut ways = Vec::new();
-        for branch in [then, otherwise] {
+        for (branch, taken) in [(then, true), (otherwise, false)] {
+            let stops = plan.stops.len();
             plan.temps.clone_from(&before);
             for node in branch.iter().filter(|n| !marker(n)) {
                 let IRNode::Assign { name, value } = node else { return None };
                 let place = plan.temps.iter().position(|(t, _)| *t == name.as_str())?;
                 plan.temps[place].1 = self.real_lanes(value, true, plan, changed)?;
             }
+            Self::stops_where(plan, stops, mask, taken);
             ways.push(plan.temps.clone());
         }
         if !Self::harmless(plan, from) || plan.nulls.len() != nulls {

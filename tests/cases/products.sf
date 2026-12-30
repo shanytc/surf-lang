@@ -1,0 +1,80 @@
+// Sums of 32-bit numbers times others, in 64 bits: eight at a time, with a sign and without; and 64-bit numbers a function
+// always has the same (`k`), known in its loops
+fn dot(a: *int, b: *int, n: int) -> i64 { let s: i64 = 0; for i in 0..n { s += a[i] as i64 * b[i] as i64; } return s; }
+fn dot_u32(a: *u32, b: *u32, n: int) -> u64 { let s: u64 = 0; for i in 0..n { s += a[i] as u64 * b[i] as u64; } return s; }
+fn squares(a: *int, n: int) -> i64 { let s: i64 = 0; for i in 0..n { s += a[i] as i64 * a[i] as i64; } return s; }
+fn scaled(a: *int, n: int, k: int) -> i64 { let s: i64 = 5; for i in 0..n { s += k as i64 * a[i] as i64; } return s; }
+fn mixed(a: *int, b: *u32, n: int) -> i64 { let s: i64 = 0; for i in 0..n { s += a[i] as i64 * b[i] as i64; } return s; }
+fn known(a: *int, b: *int) -> i64 { let s: i64 = 0; for i in 0..43 { s += a[i] as i64 * b[i] as i64; } return s; }
+fn from_the_end(a: *int, b: *int, n: int) -> i64 { let s: i64 = 0; for i in 0..n { s += a[i] as i64 * b[n - 1 - i] as i64; } return s; }
+fn less(a: *int, b: *int, n: int) -> i64 { let s: i64 = 0; for i in 0..n { s -= a[i] as i64 * b[i] as i64; } return s; }
+fn add_times(c: *i64, a: *i64, n: int, k: i64) { for i in 0..n { c[i] += k * a[i]; } }
+fn add_less(c: *i64, a: *i64, n: int, k: i64) { for i in 0..n { c[i] = a[i] * k - c[i]; } }
+fn add_big(c: *i64, a: *i64, n: int, k: i64) { for i in 0..n { c[i] += k * a[i]; } }
+fn own(c: *i64, a: *i64, n: int) {
+    let k: i64 = 50;
+    let j: i64 = 7;
+    for i in 0..n { c[i] += k * a[i] ^ j; }
+    j = 9;
+    for i in 0..n { c[i] += j * a[i]; }
+}
+fn later(c: *i64, a: *i64, n: int, turn: int) {
+    let k: i64 = 3;
+    if turn > 1 { k = 1000003; }
+    for i in 0..n { c[i] += k * a[i]; }
+}
+fn after(c: *i64, a: *i64, n: int) {
+    for t in 0..3 {
+        let k: i64 = 11;
+        for i in 0..n { c[i] = c[i] * k + a[i]; }
+        k = k + 1;
+        for i in 0..n { c[i] = c[i] * k + a[i]; }
+    }
+}
+
+fn main() {
+    let a: [int; 80];
+    let b: [int; 80];
+    let p: [u32; 80];
+    let q: [u32; 80];
+    let x: [i64; 80];
+    let y: [i64; 80];
+    let r: u32 = 12345;
+    for i in 0..80 {
+        r = r * 1664525 + 1013904223;
+        p[i] = r;
+        a[i] = r as int;
+        x[i] = r as i64 * 77777 - 1000000007;
+        r = r * 1664525 + 1013904223;
+        q[i] = r;
+        b[i] = r as int;
+        y[i] = i;
+    }
+    a[3] = -2147483648;
+    b[3] = -2147483648;
+    a[9] = 2147483647;
+    b[9] = -2147483648;
+    p[5] = 4294967295;
+    q[5] = 4294967295;
+    for at in 0..5 {
+        for n in 0..70 {
+            printf("%lld ", dot(&a[at], &b[0], n));
+            printf("%llu ", dot_u32(&p[at], &q[0], n));
+            printf("%lld ", squares(&a[at], n));
+            printf("%lld ", scaled(&a[at], n, a[n]));
+            printf("%lld ", mixed(&a[at], &q[0], n));
+            printf("%lld ", from_the_end(&a[at], &b[1], n));
+            printf("%lld\n", less(&a[at], &b[0], n));
+            add_times(&y[at], &x[0], n, 50);
+            add_less(&y[at], &x[1], n, -12);
+            add_big(&y[0], &x[at], n, 1234567890123);
+            own(&y[at], &x[2], n);
+            later(&y[at], &x[0], n, n % 4);
+            after(&y[at], &x[0], n);
+            let s: i64 = 0;
+            for i in 0..80 { s = s * 31 + y[i]; }
+            printf("%lld\n", s);
+        }
+        printf("%lld\n", known(&a[at], &b[at]));
+    }
+}

@@ -158,6 +158,9 @@ impl<'e> Longs<'_, '_, '_, '_, 'e> {
                     return Some(*at);
                 }
                 let known = self.lower.wide_home(inner).is_some_and(|v| self.lower.f.wide[v]) && !self.written.contains(name.as_str()) && name != self.plan.counter;
+                if let Some(number) = self.lower.always.get(name).filter(|_| known) {
+                    return Some(self.value(LanesOf::Number(*number)));
+                }
                 known.then(|| self.same(inner))
             }
         }

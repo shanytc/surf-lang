@@ -1,0 +1,91 @@
+// Real numbers divided by others in vector registers: what's divided by is compared with 0 a whole vector at a time, and
+// where one is 0 only on the side of a choice that isn't taken, nothing stops
+fn by_f64(c: *f64, a: *f64, b: *f64, n: int) { for i in 0..n { c[i] = a[i] / b[i]; } }
+fn by_f32(c: *f32, a: *f32, b: *f32, n: int) { for i in 0..n { c[i] = a[i] / b[i]; } }
+fn by_known(c: *f64, a: *f64, b: *f64) { for i in 0..37 { c[i] = a[i] / b[i]; } }
+fn by_known32(c: *f32, a: *f32, b: *f32) { for i in 0..45 { c[i] = a[i] / (b[i] + a[i]); } }
+fn by_one(c: *f64, a: *f64, n: int, k: f64) { for i in 0..n { c[i] = a[i] / k; } }
+fn by_one32(c: *f32, a: *f32, n: int, k: f32) { for i in 0..n { c[i] = a[i] / k; } }
+fn both(c: *f64, a: *f64, b: *f64, n: int, k: f64) { for i in 0..n { c[i] = a[i] / b[i] - k / (a[i] + 100.0) + b[i] / k; } }
+fn guarded(c: *f64, a: *f64, b: *f64, n: int) { for i in 0..n { c[i] = b[i] != 0.0 ? a[i] / b[i] : -1.0; } }
+fn guarded32(c: *f32, a: *f32, b: *f32, n: int) { for i in 0..n { c[i] = b[i] == 0.0 ? a[i] : a[i] / b[i]; } }
+fn sides(c: *f64, a: *f64, b: *f64, n: int) { for i in 0..n { c[i] = a[i] > b[i] ? a[i] / (a[i] - b[i]) : b[i] / (b[i] - a[i] + 1.0); } }
+fn branch(c: *f64, a: *f64, b: *f64, n: int) {
+    for i in 0..n {
+        let x = a[i];
+        if b[i] > 0.0 { x = x / b[i]; } else { x = x * 2.0; }
+        c[i] = x;
+    }
+}
+fn in_place(a: *f64, b: *f64, n: int) { for i in 0..n { a[i] = a[i] / b[i]; } }
+fn from_the_end(c: *f64, a: *f64, b: *f64, n: int) { for i in 0..n { c[i] = a[n - 1 - i] / b[n - 1 - i]; } }
+fn sum_f64(a: *f64, b: *f64, n: int) -> f64 { let s = 0.0; for i in 0..n { s += a[i] / b[i]; } return s; }
+fn sum_f32(a: *f32, b: *f32, n: int) -> f32 { let s: f32 = 0; for i in 0..n { s += a[i] / b[i]; } return s; }
+fn sum_guarded(a: *f64, b: *f64, n: int) -> f64 { let s = 0.0; for i in 0..n { s += b[i] != 0.0 ? a[i] / b[i] : 0.0; } return s; }
+fn lists(c: list[f64], a: list[f64], b: list[f64], n: int) { for i in 0..n { c[i] = a[i] / (b[i] + 0.5); } }
+fn over(a: *f64, b: *f64, n: int) -> int { let many = 0; for i in 0..n { if a[i] / b[i] > 1.5 { many += 1; } } return many; }
+
+fn shown(c: *f64, n: int) -> f64 { let s = 0.0; for i in 0..n { s = s * 0.5 + c[i]; } return s; }
+fn shown32(c: *f32, n: int) -> f64 { let s = 0.0; for i in 0..n { s = s * 0.5 + c[i]; } return s; }
+
+fn main() {
+    let a: [f64; 100];
+    let b: [f64; 100];
+    let g: [f64; 100];
+    let c: [f64; 100];
+    let p: [f32; 100];
+    let q: [f32; 100];
+    let h: [f32; 100];
+    let r: [f32; 100];
+    let xs: list[f64] = [];
+    let ys: list[f64] = [];
+    let zs: list[f64] = [];
+    for i in 0..100 {
+        a[i] = (i * 37 % 101) * 0.25 - 9.0;
+        b[i] = (i * 53 % 97) * 0.5 - 20.25;
+        g[i] = i % 5 == 2 ? 0.0 : b[i];
+        p[i] = a[i];
+        q[i] = b[i];
+        h[i] = g[i];
+        xs.push(a[i]);
+        ys.push((i * 53 % 97) * 0.5);
+        zs.push(0.0);
+    }
+    for at in 0..4 {
+        for n in 0..41 {
+            for i in 0..100 { c[i] = 0.0; r[i] = 0.0; }
+            by_f64(&c[at], &a[at], &b[0], n);
+            printf("%.17g ", shown(&c[0], 50));
+            by_f32(&r[at], &p[0], &q[at], n);
+            printf("%.17g ", shown32(&r[0], 50));
+            by_one(&c[at], &a[0], n, 3.0 + n);
+            printf("%.17g ", shown(&c[0], 50));
+            by_one32(&r[at], &p[at], n, 7.0);
+            printf("%.17g ", shown32(&r[0], 50));
+            both(&c[at], &a[1], &b[at], n, 1.0 + at);
+            printf("%.17g ", shown(&c[0], 50));
+            guarded(&c[at], &a[0], &g[at], n);
+            printf("%.17g ", shown(&c[0], 50));
+            guarded32(&r[at], &p[0], &h[at], n);
+            printf("%.17g ", shown32(&r[0], 50));
+            sides(&c[at], &a[at], &g[0], n);
+            printf("%.17g ", shown(&c[0], 50));
+            branch(&c[at], &a[at], &g[0], n);
+            printf("%.17g ", shown(&c[0], 50));
+            in_place(&c[at], &b[at], n);
+            printf("%.17g ", shown(&c[0], 50));
+            from_the_end(&c[at], &a[at], &b[0], n);
+            printf("%.17g ", shown(&c[0], 50));
+            printf("%.17g ", sum_f64(&a[at], &b[0], n));
+            printf("%.17g ", sum_f32(&p[0], &q[at], n));
+            printf("%.17g ", sum_guarded(&a[0], &g[at], n));
+            printf("%d\n", over(&a[at], &b[0], n));
+        }
+        by_known(&c[at], &a[0], &b[at]);
+        printf("%.17g ", shown(&c[0], 50));
+        by_known32(&r[at], &p[0], &q[at]);
+        printf("%.17g\n", shown32(&r[0], 50));
+    }
+    for n in 0..100 { lists(zs, xs, ys, n); }
+    printf("%.17g\n", shown(&zs[0], 100));
+}

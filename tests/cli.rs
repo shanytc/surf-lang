@@ -290,6 +290,102 @@ fn division_by_zero_stops_the_program_with_its_location() {
     }
 }
 
+/// Loops that divide in vector registers, a number that's 0 at any place among those divided by: the program stops there as it
+/// does a number at a time, with the same message (that of the first of two), or goes on where it isn't divided by.
+#[test]
+fn a_division_by_zero_in_a_loop_stops_the_program_where_it_is() {
+    let source = r#"fn plain(c: *f64, a: *f64, b: *f64, n: int) {
+    for i in 0..n { c[i] = a[i] / b[i]; }
+}
+fn single(c: *f32, a: *f32, b: *f32, n: int) {
+    for i in 0..n { c[i] = a[i] / b[i]; }
+}
+fn two(c: *f64, a: *f64, b: *f64, d: *f64, n: int) {
+    for i in 0..n {
+        let x = a[i] / b[i];
+        c[i] = x + 1.0 / d[i];
+    }
+}
+fn sum(a: *f64, b: *f64, n: int) -> f64 {
+    let s = 0.0;
+    for i in 0..n { s += a[i] / b[i]; }
+    return s;
+}
+fn guarded(c: *f64, a: *f64, b: *f64, d: *f64, n: int) {
+    for i in 0..n { c[i] = b[i] != 0.0 ? a[i] / b[i] : a[i] / d[i]; }
+}
+fn known(c: *f64, a: *f64, b: *f64) {
+    for i in 0..40 { c[i] = a[i] / b[i]; }
+}
+fn one(c: *f64, a: *f64, n: int, k: f64) {
+    for i in 0..n { c[i] = a[i] / k; }
+}
+fn main(argc: int, argv: **u8) {
+    let a: [f64; 48];
+    let b: [f64; 48];
+    let d: [f64; 48];
+    let c: [f64; 48];
+    let p: [f32; 48];
+    let q: [f32; 48];
+    let r: [f32; 48];
+    let kind = atoi(argv[1]);
+    let place = atoi(argv[2]);
+    for i in 0..48 {
+        a[i] = i - 20.5;
+        b[i] = i == place ? 0.0 : i + 0.5;
+        d[i] = i == place - 1 ? -0.0 : 3.0;
+        p[i] = a[i];
+        q[i] = b[i];
+    }
+    print("before");
+    if kind == 0 { plain(&c[0], &a[0], &b[0], 40); }
+    if kind == 1 { single(&r[0], &p[0], &q[0], 40); }
+    if kind == 2 { two(&c[0], &a[0], &b[0], &d[0], 40); }
+    if kind == 3 { c[0] = sum(&a[0], &b[0], 40); }
+    if kind == 4 { guarded(&c[0], &a[0], &b[0], &d[0], 40); }
+    if kind == 5 { known(&c[0], &a[0], &b[0]); }
+    if kind == 6 { one(&c[0], &a[0], place, b[place]); }
+    if kind == 7 { d[place] = 0.0; guarded(&c[0], &a[0], &b[0], &d[0], 40); }
+    print("after");
+    let s = 0.0;
+    for i in 0..48 { s = s * 0.5 + c[i] + r[i]; }
+    print(s);
+}
+"#;
+    // (the kind of loop, and where in the code a zero at a place stops it, if it does)
+    let stops = |kind: usize, place: usize| match kind {
+        0 if place < 40 => Some("2:33"),
+        1 if place < 40 => Some("5:33"),
+        2 if place == 0 => Some("9:22"),
+        2 if place <= 40 => Some("10:24"),
+        3 if place < 40 => Some("15:31"),
+        5 if place < 40 => Some("22:34"),
+        6 if place > 0 => Some("25:33"),
+        7 if place < 40 => Some("19:61"),
+        _ => None,
+    };
+    let dir = workspace("zero-in-a-loop", source);
+    for config in common::every_level() {
+        let exe = format!("{}-{}", config.label().replace(|c: char| !c.is_ascii_alphanumeric(), "-"), exe_name(config.target));
+        let built = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--cpu", config.cpu.name(), "-o", &exe], &dir);
+        assert_eq!(built.code, 0, "{}: {}", config.label(), built.stderr);
+        for kind in 0..8 {
+            for place in [0, 1, 6, 19, 38, 39, 40, 47] {
+                let ran = Command::new(dir.join(&exe)).args([kind.to_string(), place.to_string()]).output().expect("run the program");
+                let (stdout, stderr) = (common::normalise(&ran.stdout), common::normalise(&ran.stderr));
+                let label = format!("{}: loop {kind}, place {place}: {stdout}{stderr}", config.label());
+                match stops(kind, place) {
+                    Some(at) => {
+                        assert_eq!((ran.status.code(), stdout.as_str()), (Some(1), "before\n"), "{label}");
+                        assert!(stderr.contains(&format!("error: division by zero at prog.sf:{at}\n")), "{label}");
+                    }
+                    None => assert!(ran.status.success() && stdout.starts_with("before\nafter\n"), "{label}"),
+                }
+            }
+        }
+    }
+}
+
 /// Matrices used where numpy raises an error stop the program with numpy's message, exit code 1,
 /// after what was printed before, on every target and level.
 #[test]

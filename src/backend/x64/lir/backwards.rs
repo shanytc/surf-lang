@@ -48,6 +48,9 @@ impl Plan<'_> {
         for (.., of) in &mut self.folds {
             *of = place[*of];
         }
+        for of in &mut self.stops {
+            *of = place[*of];
+        }
         for (_, of, _) in self.after.iter_mut().filter_map(|a| a.second.as_mut()) {
             *of = place[*of];
         }

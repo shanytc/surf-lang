@@ -11,6 +11,7 @@
 //! 16 bits into 32     the same with halves of 16 bits; or, with a sign, `pmaddwd` by ones: each two added
 //! 8 bits into any     `psadbw`: each eight added
 //! 16 bits into 64     by their bytes: Σ all bytes + 255 × Σ upper bytes
+//! 32 × 32 into 64     `pmuldq` (AVX2) or `pmuludq`: the products of each lane's lower halves, and then of their upper ones
 //! ```
 //!
 //! Numbers with a sign have it turned round first (`x ^ 0x80`, which adds 128 to each): then they have none, and 128 times how many
@@ -69,6 +70,9 @@ impl Lower<'_, '_> {
                 };
                 let home = self.wide_home(to)?;
                 let Expr::Call { name, args } = uncast(added) else { return None };
+                if name == "__sf_wide_mul" && self.f.wide[home] && total != counter {
+                    return self.products(total, args, (counter, limit, inclusive));
+                }
                 let [out, added] = &args[..] else { return None };
                 if !self.f.wide[home] || !scratch(out) || !matches!(&name[..], "__sf_wide_from_int" | "__sf_wide_from_u32") {
                     return None;
@@ -146,6 +150,59 @@ impl Lower<'_, '_> {
         };
         plan.folds.push((total.as_str(), how, of));
         plan.after = vec![after];
+        Some(plan)
+    }
+
+    /// A sum of 32 bits by 32 into 64, `args` those of the product: numbers of arrays, or one the same all through.
+    fn products<'e>(&self, total: &'e str, args: &'e [Expr], (counter, limit, inclusive): (&'e String, &'e Expr, bool)) -> Option<Plan<'e>> {
+        let [a, b, out] = args else { return None };
+        // (each made 64 bits, and with a sign or without)
+        let made = |e: &'e Expr| match uncast(e) {
+            whole @ Expr::Call { name, args } if args.len() == 2 && scratch(&args[0]) => match name.as_str() {
+                "__sf_wide_from_int" => Some((whole, &args[1], true)),
+                "__sf_wide_from_u32" => Some((whole, &args[1], false)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let ((a, x, signed), (b, y, too)) = (made(a)?, made(b)?);
+        if !scratch(out) || signed != too || signed && self.cg.cpu <= Cpu::Sse2 {
+            return None;
+        }
+        let mut changed = HashSet::default();
+        changed.extend([counter.clone(), total.to_string()]);
+        if self.is_ptr(limit) || !self.invariant(limit, &changed) {
+            return None;
+        }
+        let mut plan = Plan::new(counter, limit, inclusive);
+        // (a side's lanes: as they are, for the products of their lower halves, and with their upper ones there)
+        let mut side = |whole: &'e Expr, mut e: &'e Expr| {
+            while let Expr::At { expr, .. } | Expr::Cast { expr, ty: Type::Int | Type::U32 } = e {
+                e = expr;
+            }
+            if self.invariant(e, &changed) {
+                let same = lanes::valued(&mut plan, LanesOf::Splat(whole));
+                return Some((same, same));
+            }
+            let Expr::Unary { op: Token::Star, expr: address } = e else { return None };
+            if stored(self.cg.types, address) != Ty::Int {
+                return None;
+            }
+            let array = self.array_of(address, 4, false, &mut plan, &changed)?;
+            let all = lanes::valued(&mut plan, LanesOf::Load(array));
+            Some((all, lanes::valued(&mut plan, LanesOf::By("psrlq", all, 32))))
+        };
+        let ((a, high), (b, other)) = (side(a, x)?, side(b, y)?);
+        if plan.refs.is_empty() {
+            return None;
+        }
+        (plan.size, plan.held) = (8, 4);
+        let word = if signed { "pmuldq" } else { "pmuludq" };
+        let lower = lanes::valued(&mut plan, LanesOf::Plain(word, a, b));
+        let upper = lanes::valued(&mut plan, LanesOf::Plain(word, high, other));
+        let both = lanes::valued(&mut plan, LanesOf::Bin(VBin::Add, lower, upper));
+        plan.folds.push((total, Fold::Sum, both));
+        plan.after = vec![After::default()];
         Some(plan)
     }
 

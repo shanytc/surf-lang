@@ -388,6 +388,7 @@ fn instructions() -> &'static HashMap<String, Op> {
         }
         for (name, map, op, w, two, imm) in [
             ("vpmulld", 2, 0x40, false, true, false),
+            ("vpmuldq", 2, 0x28, false, true, false),
             ("vpminsd", 2, 0x39, false, true, false),
             ("vpminud", 2, 0x3b, false, true, false),
             ("vpmaxsd", 2, 0x3d, false, true, false),
