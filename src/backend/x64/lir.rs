@@ -9530,8 +9530,18 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// alone.
     fn counter_plus<'e>(&self, i: &'e Expr, counter: &str, changed: &HashSet<String>) -> Option<(i64, Option<&'e Expr>)> {
         let is_counter = |e: &Expr| matches!(e, Expr::Variable(v) if v == counter);
+        // (`row * w + x - 1`)
+        let further = |e: &'e Expr, c: i64| match e {
+            Expr::Binary { .. } => {
+                let (by, plus) = self.counter_plus(e, counter, changed)?;
+                by.checked_add(c).filter(|by| fits(*by)).map(|by| (by, plus))
+            }
+            _ => None,
+        };
         match i {
             _ if is_counter(i) => Some((0, None)),
+            Expr::Binary { left, op: Token::Plus, right } if matches!(**left, Expr::Binary { .. }) && CodeGen::constant(right).is_some() => further(left, CodeGen::constant(right)?),
+            Expr::Binary { left, op: Token::Minus, right } if matches!(**left, Expr::Binary { .. }) => further(left, CodeGen::constant(right)?.checked_neg()?),
             Expr::Binary { left, op: Token::Plus, right } => {
                 let other = if is_counter(left) {
                     right
@@ -9874,7 +9884,11 @@ impl<'c, 'a> Lower<'c, 'a> {
             // (both, or either: the sides of a kernel can't fail, nor do anything else)
             Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } => {
                 let a = self.mask(left, plan, changed)?;
+                let before = (plan.values.len(), plan.nulls.len());
                 let b = self.mask(right, plan, changed)?;
+                if !Self::may_ask(plan, before) {
+                    return None;
+                }
                 plan.values.push(LanesOf::Bin(if *op == Token::AndAnd { VBin::And } else { VBin::Or }, a, b));
                 return Some(plan.values.len() - 1);
             }
@@ -9919,7 +9933,11 @@ impl<'c, 'a> Lower<'c, 'a> {
             Expr::At { expr, .. } => return self.byte_ones(expr, plan, changed),
             Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } => {
                 let a = self.byte_ones(left, plan, changed)?;
+                let before = (plan.values.len(), plan.nulls.len());
                 let b = self.byte_ones(right, plan, changed)?;
+                if !Self::may_ask(plan, before) {
+                    return None;
+                }
                 LanesOf::Bin(if *op == Token::AndAnd { VBin::And } else { VBin::Or }, a, b)
             }
             Expr::Binary { left, op, right } if is_comparison(op) && self.byte_side(left, changed) && self.byte_side(right, changed) => {

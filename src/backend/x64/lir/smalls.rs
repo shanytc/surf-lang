@@ -388,7 +388,12 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
                 Some(Where { parts: there.parts, not: !there.not, of: None })
             }
             Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } => {
-                let (a, b) = (self.holds(left)?, self.holds(right)?);
+                let a = self.holds(left)?;
+                let before = (self.plan.values.len(), self.plan.nulls.len());
+                let b = self.holds(right)?;
+                if !Lower::may_ask(&self.plan, before) {
+                    return None;
+                }
                 let (x, y) = (a.parts?, b.parts?);
                 // (either: not where neither)
                 let either = *op == Token::OrOr;

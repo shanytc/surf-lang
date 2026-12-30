@@ -1,0 +1,277 @@
+// A read that only happens where something else holds (`p[i] != 0 && a[i] == 3`): the program may have no array there at all,
+// so the loops done in vector registers may not read it either
+fn count_int(p: *int, a: *int, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 && a[i] == 3 { s += 1; } } return s; }
+fn sum_int(p: *int, a: *int, n: int) -> i64 { let s: i64 = 0; for i in 0..n { if p[i] != 0 { s += a[i]; } } return s; }
+fn store_int(c: *int, p: *int, a: *int, n: int) { for i in 0..n { if p[i] != 0 { c[i] = a[i]; } } }
+fn pick_int(c: *int, p: *int, a: *int, n: int) { for i in 0..n { c[i] = p[i] != 0 ? a[i] : p[i]; } }
+fn either_int(c: *int, p: *int, a: *int, n: int) { for i in 0..n { c[i] = p[i] == 0 || a[i] == 3 ? 1 : 0; } }
+fn most_int(p: *int, a: *int, n: int) -> int { let m: int = 0; for i in 0..n { if p[i] != 0 && a[i] > m { m = a[i]; } } return m; }
+fn given_int(c: *int, p: *int, a: *int, n: int) { for i in 0..n { let t: int = 0; if p[i] != 0 { t = a[i]; } c[i] = t; } }
+fn inner_int(p: *int, a: *int, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 { if a[i] > 2 { s += 1; } } } return s; }
+fn find_int(p: *int, a: *int, n: int) -> int { for i in 0..n { if p[i] != 0 && a[i] == 3 { return i; } } return -1; }
+fn last_int(p: *int, a: *int, n: int) -> int { let at = -1; for i in 0..n { if p[i] != 0 && a[i] == 3 { at = i; } } return at; }
+fn every_int(p: *int, a: *int, n: int) -> int { let all = 1; for i in 0..n { if p[i] != 0 && a[i] != 3 { all = 0; } } return all; }
+fn three_int(p: *int, a: *int, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 && (a[i] == 3 || a[i] == 2) { s += 1; } } return s; }
+fn shown_int(c: *int) { let s = 0.0; for i in 0..200 { s = s * 0.5 + c[i]; c[i] = 1; } printf("%.17g ", s); }
+fn all_int() {
+    let p: [int; 200];
+    let a: [int; 200];
+    let c: [int; 200];
+    for i in 0..200 { p[i] = 0; a[i] = i % 5 + (i == 150 ? 90 : 0); c[i] = 1; }
+    for m in 0..5 {
+        let at: *int = m == 0 ? null : &a[0];
+        for i in 0..200 { p[i] = m > 0 && i % 5 < m ? 1 : 0; }
+        for n in [0, 1, 7, 33, 64, 130, 200] {
+            printf("%d ", count_int(&p[0], at, n));
+            printf("%lld ", sum_int(&p[0], at, n));
+            store_int(&c[0], &p[0], at, n); shown_int(&c[0]);
+            pick_int(&c[0], &p[0], at, n); shown_int(&c[0]);
+            either_int(&c[0], &p[0], at, n); shown_int(&c[0]);
+            printf("%d ", most_int(&p[0], at, n));
+            given_int(&c[0], &p[0], at, n); shown_int(&c[0]);
+            printf("%d ", inner_int(&p[0], at, n));
+            printf("%d ", find_int(&p[0], at, n));
+            printf("%d ", last_int(&p[0], at, n));
+            printf("%d ", every_int(&p[0], at, n));
+            printf("%d ", three_int(&p[0], at, n));
+            printf("\n");
+        }
+    }
+}
+fn count_u8(p: *u8, a: *u8, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 && a[i] == 3 { s += 1; } } return s; }
+fn sum_u8(p: *u8, a: *u8, n: int) -> i64 { let s: i64 = 0; for i in 0..n { if p[i] != 0 { s += a[i]; } } return s; }
+fn store_u8(c: *u8, p: *u8, a: *u8, n: int) { for i in 0..n { if p[i] != 0 { c[i] = a[i]; } } }
+fn pick_u8(c: *u8, p: *u8, a: *u8, n: int) { for i in 0..n { c[i] = p[i] != 0 ? a[i] : p[i]; } }
+fn either_u8(c: *u8, p: *u8, a: *u8, n: int) { for i in 0..n { c[i] = p[i] == 0 || a[i] == 3 ? 1 : 0; } }
+fn most_u8(p: *u8, a: *u8, n: int) -> u8 { let m: u8 = 0; for i in 0..n { if p[i] != 0 && a[i] > m { m = a[i]; } } return m; }
+fn given_u8(c: *u8, p: *u8, a: *u8, n: int) { for i in 0..n { let t: u8 = 0; if p[i] != 0 { t = a[i]; } c[i] = t; } }
+fn inner_u8(p: *u8, a: *u8, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 { if a[i] > 2 { s += 1; } } } return s; }
+fn find_u8(p: *u8, a: *u8, n: int) -> int { for i in 0..n { if p[i] != 0 && a[i] == 3 { return i; } } return -1; }
+fn last_u8(p: *u8, a: *u8, n: int) -> int { let at = -1; for i in 0..n { if p[i] != 0 && a[i] == 3 { at = i; } } return at; }
+fn every_u8(p: *u8, a: *u8, n: int) -> int { let all = 1; for i in 0..n { if p[i] != 0 && a[i] != 3 { all = 0; } } return all; }
+fn three_u8(p: *u8, a: *u8, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 && (a[i] == 3 || a[i] == 2) { s += 1; } } return s; }
+fn shown_u8(c: *u8) { let s = 0.0; for i in 0..200 { s = s * 0.5 + c[i]; c[i] = 1; } printf("%.17g ", s); }
+fn all_u8() {
+    let p: [u8; 200];
+    let a: [u8; 200];
+    let c: [u8; 200];
+    for i in 0..200 { p[i] = 0; a[i] = i % 5 + (i == 150 ? 90 : 0); c[i] = 1; }
+    for m in 0..5 {
+        let at: *u8 = m == 0 ? null : &a[0];
+        for i in 0..200 { p[i] = m > 0 && i % 5 < m ? 1 : 0; }
+        for n in [0, 1, 7, 33, 64, 130, 200] {
+            printf("%d ", count_u8(&p[0], at, n));
+            printf("%lld ", sum_u8(&p[0], at, n));
+            store_u8(&c[0], &p[0], at, n); shown_u8(&c[0]);
+            pick_u8(&c[0], &p[0], at, n); shown_u8(&c[0]);
+            either_u8(&c[0], &p[0], at, n); shown_u8(&c[0]);
+            printf("%d ", most_u8(&p[0], at, n));
+            given_u8(&c[0], &p[0], at, n); shown_u8(&c[0]);
+            printf("%d ", inner_u8(&p[0], at, n));
+            printf("%d ", find_u8(&p[0], at, n));
+            printf("%d ", last_u8(&p[0], at, n));
+            printf("%d ", every_u8(&p[0], at, n));
+            printf("%d ", three_u8(&p[0], at, n));
+            printf("\n");
+        }
+    }
+}
+fn count_i16(p: *i16, a: *i16, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 && a[i] == 3 { s += 1; } } return s; }
+fn sum_i16(p: *i16, a: *i16, n: int) -> i64 { let s: i64 = 0; for i in 0..n { if p[i] != 0 { s += a[i]; } } return s; }
+fn store_i16(c: *i16, p: *i16, a: *i16, n: int) { for i in 0..n { if p[i] != 0 { c[i] = a[i]; } } }
+fn pick_i16(c: *i16, p: *i16, a: *i16, n: int) { for i in 0..n { c[i] = p[i] != 0 ? a[i] : p[i]; } }
+fn either_i16(c: *i16, p: *i16, a: *i16, n: int) { for i in 0..n { c[i] = p[i] == 0 || a[i] == 3 ? 1 : 0; } }
+fn most_i16(p: *i16, a: *i16, n: int) -> i16 { let m: i16 = 0; for i in 0..n { if p[i] != 0 && a[i] > m { m = a[i]; } } return m; }
+fn given_i16(c: *i16, p: *i16, a: *i16, n: int) { for i in 0..n { let t: i16 = 0; if p[i] != 0 { t = a[i]; } c[i] = t; } }
+fn inner_i16(p: *i16, a: *i16, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 { if a[i] > 2 { s += 1; } } } return s; }
+fn find_i16(p: *i16, a: *i16, n: int) -> int { for i in 0..n { if p[i] != 0 && a[i] == 3 { return i; } } return -1; }
+fn last_i16(p: *i16, a: *i16, n: int) -> int { let at = -1; for i in 0..n { if p[i] != 0 && a[i] == 3 { at = i; } } return at; }
+fn every_i16(p: *i16, a: *i16, n: int) -> int { let all = 1; for i in 0..n { if p[i] != 0 && a[i] != 3 { all = 0; } } return all; }
+fn three_i16(p: *i16, a: *i16, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 && (a[i] == 3 || a[i] == 2) { s += 1; } } return s; }
+fn shown_i16(c: *i16) { let s = 0.0; for i in 0..200 { s = s * 0.5 + c[i]; c[i] = 1; } printf("%.17g ", s); }
+fn all_i16() {
+    let p: [i16; 200];
+    let a: [i16; 200];
+    let c: [i16; 200];
+    for i in 0..200 { p[i] = 0; a[i] = i % 5 + (i == 150 ? 90 : 0); c[i] = 1; }
+    for m in 0..5 {
+        let at: *i16 = m == 0 ? null : &a[0];
+        for i in 0..200 { p[i] = m > 0 && i % 5 < m ? 1 : 0; }
+        for n in [0, 1, 7, 33, 64, 130, 200] {
+            printf("%d ", count_i16(&p[0], at, n));
+            printf("%lld ", sum_i16(&p[0], at, n));
+            store_i16(&c[0], &p[0], at, n); shown_i16(&c[0]);
+            pick_i16(&c[0], &p[0], at, n); shown_i16(&c[0]);
+            either_i16(&c[0], &p[0], at, n); shown_i16(&c[0]);
+            printf("%d ", most_i16(&p[0], at, n));
+            given_i16(&c[0], &p[0], at, n); shown_i16(&c[0]);
+            printf("%d ", inner_i16(&p[0], at, n));
+            printf("%d ", find_i16(&p[0], at, n));
+            printf("%d ", last_i16(&p[0], at, n));
+            printf("%d ", every_i16(&p[0], at, n));
+            printf("%d ", three_i16(&p[0], at, n));
+            printf("\n");
+        }
+    }
+}
+fn count_u16(p: *u16, a: *u16, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 && a[i] == 3 { s += 1; } } return s; }
+fn sum_u16(p: *u16, a: *u16, n: int) -> i64 { let s: i64 = 0; for i in 0..n { if p[i] != 0 { s += a[i]; } } return s; }
+fn store_u16(c: *u16, p: *u16, a: *u16, n: int) { for i in 0..n { if p[i] != 0 { c[i] = a[i]; } } }
+fn pick_u16(c: *u16, p: *u16, a: *u16, n: int) { for i in 0..n { c[i] = p[i] != 0 ? a[i] : p[i]; } }
+fn either_u16(c: *u16, p: *u16, a: *u16, n: int) { for i in 0..n { c[i] = p[i] == 0 || a[i] == 3 ? 1 : 0; } }
+fn most_u16(p: *u16, a: *u16, n: int) -> u16 { let m: u16 = 0; for i in 0..n { if p[i] != 0 && a[i] > m { m = a[i]; } } return m; }
+fn given_u16(c: *u16, p: *u16, a: *u16, n: int) { for i in 0..n { let t: u16 = 0; if p[i] != 0 { t = a[i]; } c[i] = t; } }
+fn inner_u16(p: *u16, a: *u16, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 { if a[i] > 2 { s += 1; } } } return s; }
+fn find_u16(p: *u16, a: *u16, n: int) -> int { for i in 0..n { if p[i] != 0 && a[i] == 3 { return i; } } return -1; }
+fn last_u16(p: *u16, a: *u16, n: int) -> int { let at = -1; for i in 0..n { if p[i] != 0 && a[i] == 3 { at = i; } } return at; }
+fn every_u16(p: *u16, a: *u16, n: int) -> int { let all = 1; for i in 0..n { if p[i] != 0 && a[i] != 3 { all = 0; } } return all; }
+fn three_u16(p: *u16, a: *u16, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 && (a[i] == 3 || a[i] == 2) { s += 1; } } return s; }
+fn shown_u16(c: *u16) { let s = 0.0; for i in 0..200 { s = s * 0.5 + c[i]; c[i] = 1; } printf("%.17g ", s); }
+fn all_u16() {
+    let p: [u16; 200];
+    let a: [u16; 200];
+    let c: [u16; 200];
+    for i in 0..200 { p[i] = 0; a[i] = i % 5 + (i == 150 ? 90 : 0); c[i] = 1; }
+    for m in 0..5 {
+        let at: *u16 = m == 0 ? null : &a[0];
+        for i in 0..200 { p[i] = m > 0 && i % 5 < m ? 1 : 0; }
+        for n in [0, 1, 7, 33, 64, 130, 200] {
+            printf("%d ", count_u16(&p[0], at, n));
+            printf("%lld ", sum_u16(&p[0], at, n));
+            store_u16(&c[0], &p[0], at, n); shown_u16(&c[0]);
+            pick_u16(&c[0], &p[0], at, n); shown_u16(&c[0]);
+            either_u16(&c[0], &p[0], at, n); shown_u16(&c[0]);
+            printf("%d ", most_u16(&p[0], at, n));
+            given_u16(&c[0], &p[0], at, n); shown_u16(&c[0]);
+            printf("%d ", inner_u16(&p[0], at, n));
+            printf("%d ", find_u16(&p[0], at, n));
+            printf("%d ", last_u16(&p[0], at, n));
+            printf("%d ", every_u16(&p[0], at, n));
+            printf("%d ", three_u16(&p[0], at, n));
+            printf("\n");
+        }
+    }
+}
+fn count_i64(p: *i64, a: *i64, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 && a[i] == 3 { s += 1; } } return s; }
+fn sum_i64(p: *i64, a: *i64, n: int) -> i64 { let s: i64 = 0; for i in 0..n { if p[i] != 0 { s += a[i]; } } return s; }
+fn store_i64(c: *i64, p: *i64, a: *i64, n: int) { for i in 0..n { if p[i] != 0 { c[i] = a[i]; } } }
+fn pick_i64(c: *i64, p: *i64, a: *i64, n: int) { for i in 0..n { c[i] = p[i] != 0 ? a[i] : p[i]; } }
+fn either_i64(c: *i64, p: *i64, a: *i64, n: int) { for i in 0..n { c[i] = p[i] == 0 || a[i] == 3 ? 1 : 0; } }
+fn most_i64(p: *i64, a: *i64, n: int) -> i64 { let m: i64 = 0; for i in 0..n { if p[i] != 0 && a[i] > m { m = a[i]; } } return m; }
+fn given_i64(c: *i64, p: *i64, a: *i64, n: int) { for i in 0..n { let t: i64 = 0; if p[i] != 0 { t = a[i]; } c[i] = t; } }
+fn inner_i64(p: *i64, a: *i64, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 { if a[i] > 2 { s += 1; } } } return s; }
+fn find_i64(p: *i64, a: *i64, n: int) -> int { for i in 0..n { if p[i] != 0 && a[i] == 3 { return i; } } return -1; }
+fn last_i64(p: *i64, a: *i64, n: int) -> int { let at = -1; for i in 0..n { if p[i] != 0 && a[i] == 3 { at = i; } } return at; }
+fn every_i64(p: *i64, a: *i64, n: int) -> int { let all = 1; for i in 0..n { if p[i] != 0 && a[i] != 3 { all = 0; } } return all; }
+fn three_i64(p: *i64, a: *i64, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0 && (a[i] == 3 || a[i] == 2) { s += 1; } } return s; }
+fn shown_i64(c: *i64) { let s = 0.0; for i in 0..200 { s = s * 0.5 + c[i]; c[i] = 1; } printf("%.17g ", s); }
+fn all_i64() {
+    let p: [i64; 200];
+    let a: [i64; 200];
+    let c: [i64; 200];
+    for i in 0..200 { p[i] = 0; a[i] = i % 5 + (i == 150 ? 90 : 0); c[i] = 1; }
+    for m in 0..5 {
+        let at: *i64 = m == 0 ? null : &a[0];
+        for i in 0..200 { p[i] = m > 0 && i % 5 < m ? 1 : 0; }
+        for n in [0, 1, 7, 33, 64, 130, 200] {
+            printf("%d ", count_i64(&p[0], at, n));
+            printf("%lld ", sum_i64(&p[0], at, n));
+            store_i64(&c[0], &p[0], at, n); shown_i64(&c[0]);
+            pick_i64(&c[0], &p[0], at, n); shown_i64(&c[0]);
+            either_i64(&c[0], &p[0], at, n); shown_i64(&c[0]);
+            printf("%lld ", most_i64(&p[0], at, n));
+            given_i64(&c[0], &p[0], at, n); shown_i64(&c[0]);
+            printf("%d ", inner_i64(&p[0], at, n));
+            printf("%d ", find_i64(&p[0], at, n));
+            printf("%d ", last_i64(&p[0], at, n));
+            printf("%d ", every_i64(&p[0], at, n));
+            printf("%d ", three_i64(&p[0], at, n));
+            printf("\n");
+        }
+    }
+}
+fn count_f64(p: *f64, a: *f64, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0.0 && a[i] == 3.0 { s += 1; } } return s; }
+fn sum_f64(p: *f64, a: *f64, n: int) -> f64 { let s: f64 = 0.0; for i in 0..n { if p[i] != 0.0 { s += a[i]; } } return s; }
+fn store_f64(c: *f64, p: *f64, a: *f64, n: int) { for i in 0..n { if p[i] != 0.0 { c[i] = a[i]; } } }
+fn pick_f64(c: *f64, p: *f64, a: *f64, n: int) { for i in 0..n { c[i] = p[i] != 0.0 ? a[i] : p[i]; } }
+fn either_f64(c: *f64, p: *f64, a: *f64, n: int) { for i in 0..n { c[i] = p[i] == 0.0 || a[i] == 3.0 ? 1 : 0; } }
+fn most_f64(p: *f64, a: *f64, n: int) -> f64 { let m: f64 = 0.0; for i in 0..n { if p[i] != 0.0 && a[i] > m { m = a[i]; } } return m; }
+fn given_f64(c: *f64, p: *f64, a: *f64, n: int) { for i in 0..n { let t: f64 = 0.0; if p[i] != 0.0 { t = a[i]; } c[i] = t; } }
+fn inner_f64(p: *f64, a: *f64, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0.0 { if a[i] > 2.0 { s += 1; } } } return s; }
+fn find_f64(p: *f64, a: *f64, n: int) -> int { for i in 0..n { if p[i] != 0.0 && a[i] == 3.0 { return i; } } return -1; }
+fn last_f64(p: *f64, a: *f64, n: int) -> int { let at = -1; for i in 0..n { if p[i] != 0.0 && a[i] == 3.0 { at = i; } } return at; }
+fn every_f64(p: *f64, a: *f64, n: int) -> int { let all = 1; for i in 0..n { if p[i] != 0.0 && a[i] != 3.0 { all = 0; } } return all; }
+fn three_f64(p: *f64, a: *f64, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0.0 && (a[i] == 3.0 || a[i] == 2.0) { s += 1; } } return s; }
+fn shown_f64(c: *f64) { let s = 0.0; for i in 0..200 { s = s * 0.5 + c[i]; c[i] = 1; } printf("%.17g ", s); }
+fn all_f64() {
+    let p: [f64; 200];
+    let a: [f64; 200];
+    let c: [f64; 200];
+    for i in 0..200 { p[i] = 0; a[i] = i % 5 + (i == 150 ? 90 : 0); c[i] = 1; }
+    for m in 0..5 {
+        let at: *f64 = m == 0 ? null : &a[0];
+        for i in 0..200 { p[i] = m > 0 && i % 5 < m ? 1 : 0; }
+        for n in [0, 1, 7, 33, 64, 130, 200] {
+            printf("%d ", count_f64(&p[0], at, n));
+            printf("%g ", sum_f64(&p[0], at, n));
+            store_f64(&c[0], &p[0], at, n); shown_f64(&c[0]);
+            pick_f64(&c[0], &p[0], at, n); shown_f64(&c[0]);
+            either_f64(&c[0], &p[0], at, n); shown_f64(&c[0]);
+            printf("%g ", most_f64(&p[0], at, n));
+            given_f64(&c[0], &p[0], at, n); shown_f64(&c[0]);
+            printf("%d ", inner_f64(&p[0], at, n));
+            printf("%d ", find_f64(&p[0], at, n));
+            printf("%d ", last_f64(&p[0], at, n));
+            printf("%d ", every_f64(&p[0], at, n));
+            printf("%d ", three_f64(&p[0], at, n));
+            printf("\n");
+        }
+    }
+}
+fn count_f32(p: *f32, a: *f32, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0.0 && a[i] == 3.0 { s += 1; } } return s; }
+fn sum_f32(p: *f32, a: *f32, n: int) -> f64 { let s: f64 = 0.0; for i in 0..n { if p[i] != 0.0 { s += a[i]; } } return s; }
+fn store_f32(c: *f32, p: *f32, a: *f32, n: int) { for i in 0..n { if p[i] != 0.0 { c[i] = a[i]; } } }
+fn pick_f32(c: *f32, p: *f32, a: *f32, n: int) { for i in 0..n { c[i] = p[i] != 0.0 ? a[i] : p[i]; } }
+fn either_f32(c: *f32, p: *f32, a: *f32, n: int) { for i in 0..n { c[i] = p[i] == 0.0 || a[i] == 3.0 ? 1 : 0; } }
+fn most_f32(p: *f32, a: *f32, n: int) -> f32 { let m: f32 = 0.0; for i in 0..n { if p[i] != 0.0 && a[i] > m { m = a[i]; } } return m; }
+fn given_f32(c: *f32, p: *f32, a: *f32, n: int) { for i in 0..n { let t: f32 = 0.0; if p[i] != 0.0 { t = a[i]; } c[i] = t; } }
+fn inner_f32(p: *f32, a: *f32, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0.0 { if a[i] > 2.0 { s += 1; } } } return s; }
+fn find_f32(p: *f32, a: *f32, n: int) -> int { for i in 0..n { if p[i] != 0.0 && a[i] == 3.0 { return i; } } return -1; }
+fn last_f32(p: *f32, a: *f32, n: int) -> int { let at = -1; for i in 0..n { if p[i] != 0.0 && a[i] == 3.0 { at = i; } } return at; }
+fn every_f32(p: *f32, a: *f32, n: int) -> int { let all = 1; for i in 0..n { if p[i] != 0.0 && a[i] != 3.0 { all = 0; } } return all; }
+fn three_f32(p: *f32, a: *f32, n: int) -> int { let s = 0; for i in 0..n { if p[i] != 0.0 && (a[i] == 3.0 || a[i] == 2.0) { s += 1; } } return s; }
+fn shown_f32(c: *f32) { let s = 0.0; for i in 0..200 { s = s * 0.5 + c[i]; c[i] = 1; } printf("%.17g ", s); }
+fn all_f32() {
+    let p: [f32; 200];
+    let a: [f32; 200];
+    let c: [f32; 200];
+    for i in 0..200 { p[i] = 0; a[i] = i % 5 + (i == 150 ? 90 : 0); c[i] = 1; }
+    for m in 0..5 {
+        let at: *f32 = m == 0 ? null : &a[0];
+        for i in 0..200 { p[i] = m > 0 && i % 5 < m ? 1 : 0; }
+        for n in [0, 1, 7, 33, 64, 130, 200] {
+            printf("%d ", count_f32(&p[0], at, n));
+            printf("%g ", sum_f32(&p[0], at, n));
+            store_f32(&c[0], &p[0], at, n); shown_f32(&c[0]);
+            pick_f32(&c[0], &p[0], at, n); shown_f32(&c[0]);
+            either_f32(&c[0], &p[0], at, n); shown_f32(&c[0]);
+            printf("%g ", most_f32(&p[0], at, n));
+            given_f32(&c[0], &p[0], at, n); shown_f32(&c[0]);
+            printf("%d ", inner_f32(&p[0], at, n));
+            printf("%d ", find_f32(&p[0], at, n));
+            printf("%d ", last_f32(&p[0], at, n));
+            printf("%d ", every_f32(&p[0], at, n));
+            printf("%d ", three_f32(&p[0], at, n));
+            printf("\n");
+        }
+    }
+}
+fn main() {
+    printf("int\n"); all_int();
+    printf("u8\n"); all_u8();
+    printf("i16\n"); all_i16();
+    printf("u16\n"); all_u16();
+    printf("i64\n"); all_i64();
+    printf("f64\n"); all_f64();
+    printf("f32\n"); all_f32();
+}

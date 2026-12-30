@@ -327,7 +327,12 @@ impl<'e> Longs<'_, '_, '_, '_, 'e> {
                     (of, true) => Some(this.value(LanesOf::Not(of))),
                     (of, false) => Some(of),
                 };
-                let (a, b) = (plain(self, left)?, plain(self, right)?);
+                let a = plain(self, left)?;
+                let before = (self.plan.values.len(), self.plan.nulls.len());
+                let b = plain(self, right)?;
+                if !Lower::may_ask(self.plan, before) {
+                    return None;
+                }
                 Some((self.bin(if *op == Token::AndAnd { VBin::And } else { VBin::Or }, a, b), false))
             }
             _ => None,

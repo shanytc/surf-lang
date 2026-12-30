@@ -287,7 +287,13 @@ impl Lower<'_, '_> {
             Expr::Cast { expr, ty: Type::Bool | Type::Int } if truth(expr) => return self.real_mask(expr, plan, changed),
             Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } => {
                 let a = self.real_mask(left, plan, changed)?;
+                let (before, stops) = ((plan.values.len(), plan.nulls.len()), plan.stops.len());
                 let b = self.real_mask(right, plan, changed)?;
+                if !Self::may_ask(plan, before) {
+                    return None;
+                }
+                // (`x != 0.0 && y / x > 2.0`)
+                Self::stops_where(plan, stops, a, *op == Token::AndAnd);
                 LanesOf::Bin(if *op == Token::AndAnd { VBin::And } else { VBin::Or }, a, b)
             }
             Expr::Binary { left, op, right } if is_comparison(op) => {

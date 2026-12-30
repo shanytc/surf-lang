@@ -255,6 +255,12 @@ impl Lower<'_, '_> {
         })
     }
 
+    /// The same of the right side of `&&` or `||`, the values from `from` on and the pointers checked from `nulls` on: the program
+    /// works it out only where the left one says so, and there may be nothing to read elsewhere (`p[i] != 0 && a[i] == 3`).
+    pub(super) fn may_ask(plan: &Plan, (from, nulls): (usize, usize)) -> bool {
+        Self::harmless(plan, from) && plan.nulls.len() == nulls
+    }
+
     /// `cond ? then : otherwise` in every lane.
     pub(super) fn choice_lanes<'e>(&self, (cond, then, otherwise): (&'e Expr, &'e Expr, &'e Expr), plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
         if [then, otherwise].iter().any(|e| self.cg.types.of(e).resolved() != Ty::Int) {
