@@ -2502,6 +2502,8 @@ struct Func {
     again: bool,
     /// whether the shorter code is chosen where the faster is longer (`-Os`)
     small: bool,
+    /// whether it's one of Surf's sorts, some of which go by numbers' digits (`array_radix`)
+    digits: bool,
     /// what's run once or never, and with `-Os` Surf's own functions: not worth more code for speed, as the
     /// program's own loops are even with `-Os` (see `twos`, `abreast`, and where loops are aligned)
     cold: bool,
@@ -4536,7 +4538,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let function = name.to_string();
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
-        let f = Func { wide: Vec::new(), float: Vec::new(), single: Vec::new(), exact: HashSet::default(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os && !runtime::always_fast(name) || cg.cold(name), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: HashSet::default(), pairs: HashMap::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), quiet: cg.opt >= Opt::O1, scouts: Vec::new() };
+        let f = Func { wide: Vec::new(), float: Vec::new(), single: Vec::new(), exact: HashSet::default(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os && !runtime::always_fast(name) || cg.cold(name), digits: (name.contains("radix") || name.contains("sort")) && crate::frontend::preprocess::library_code(name) || runtime::is_runtime(name) && name.contains("sort"), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: HashSet::default(), pairs: HashMap::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), quiet: cg.opt >= Opt::O1, scouts: Vec::new() };
         let mut lower = Lower {
             cg,
             f,
@@ -12023,8 +12025,18 @@ impl<'c, 'a> Lower<'c, 'a> {
                     })
                 };
                 let plan = planned(self);
+                // (32-bit sums whose every step is of use, and not much else: four lanes at a time are as fast as eight, whose
+                // halves wait for each other)
+                let steps = |plan: &Plan| plan.size == 4 && plan.values.len() <= 8 && plan.folds.iter().any(|(_, how, _)| *how == Fold::Running);
+                let cpu = self.cg.cpu;
+                let plan = if cpu == Cpu::Avx2 && plan.as_ref().is_some_and(steps) {
+                    self.cg.cpu = Cpu::Sse2;
+                    planned(self)
+                } else {
+                    plan
+                };
                 // (and with AVX2, which the program looks for as it starts: see `CodeGen::wider`)
-                let wide = chooses.then(|| self.for_avx2(|lower| planned(lower))).flatten().filter(|plan| !plan.float);
+                let wide = chooses.then(|| self.for_avx2(|lower| planned(lower))).flatten().filter(|plan| !plan.float && !steps(plan));
                 if self.f.small
                     && let Some(plan) = &plan
                     && self.filled(plan, &starts)
@@ -12048,9 +12060,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                         self.vector_start = starts.get(plan.counter).copied().filter(|_| !anywhere);
                         self.vectorized(plan, kind);
                     }
+                    self.cg.cpu = cpu;
                     self.stmt(node);
                     return kept_after;
                 }
+                self.cg.cpu = cpu;
                 // (an int a loop works out from its counter as `i * k + rest`: moved with it)
                 if self.unroll.is_none()
                     && let Some((before, reduced)) = self.reduced(cond, (whole_body, whole_step), (body, step), &start_ranges)

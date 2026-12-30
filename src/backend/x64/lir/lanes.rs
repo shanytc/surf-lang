@@ -319,9 +319,11 @@ impl Lower<'_, '_> {
         let (name, how, value) = plan.folds[n];
         let whole = plan.after.get(n).is_none_or(|a| a.second.is_none() && a.more.is_none());
         let fits = plan.size == 4 || plan.size == 8 && self.cg.cpu == Cpu::Avx2;
+        // (not where the numbers with each digit start: a few hundred additions, next to all those moved)
+        let few = self.f.digits;
         match how {
             Fold::Running => Some(value),
-            Fold::Sum if whole && fits && !self.f.small && self.cg.cpu != Cpu::Avx512 && plan.lane == 0 && plan.held == 0 && !plan.real && !plan.float => {
+            Fold::Sum if whole && fits && !few && !self.f.small && self.cg.cpu != Cpu::Avx512 && plan.lane == 0 && plan.held == 0 && !plan.real && !plan.float => {
                 plan.values.push(LanesOf::Running(value));
                 let sum = plan.values.len() - 1;
                 plan.folds[n] = (name, Fold::Running, sum);
