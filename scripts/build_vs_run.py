@@ -7,8 +7,8 @@ linker), so that a compiler using many threads isn't favoured: a build is given 
 Each is the mean of RUNS, the builds and runs taken in turns: Windows counts a process's time in ticks
 of 15.6 ms, which only a mean sees through. The time to build as a clock shows it is there too.
 
-    python3 scripts/build_vs_run.py                      # -O3 and -Os, sse2 and avx2
-    python3 scripts/build_vs_run.py --only sort,trees --levels O2 --cpus sse2 --runs 5
+    python3 scripts/build_vs_run.py                      # -O3 and -Os, for any CPU and for AVX2
+    python3 scripts/build_vs_run.py --only sort,trees --levels O2 --cpus any --runs 5
     python3 scripts/build_vs_run.py --surf path/to/surf.exe
 
 The summary's numbers are the geometric means of the programs' ratios to gcc's (`hello` is built only).
@@ -123,7 +123,7 @@ def main():
     parser.add_argument("--only", help="these programs only, with commas between")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--levels", default="O3,Os", help=f"of {','.join(rivals.LEVELS)}, with commas between")
-    parser.add_argument("--cpus", default="sse2,avx2", help=f"of {','.join(rivals.CPUS)}, with commas between")
+    parser.add_argument("--cpus", default="any,avx2", help=f"of {','.join(rivals.CPUS)}, with commas between")
     args = parser.parse_args()
     programs = args.only.split(",") if args.only else rivals.PROGRAMS
     surf = str(Path(args.surf).resolve()) if args.surf else None

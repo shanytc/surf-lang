@@ -81,13 +81,13 @@ def threads(c):
 
 # (timed: the size one isn't)
 GCC_TIMED = ["-O0", "-O2", "-O3"]
-# Surf's levels, each with its column's heading: at -O3 with the default --cpu (SSE2, 16 bytes at a
-# time) and with AVX2 (32), which make loops through arrays differently; and -Os, the shortest code
+# Surf's levels, each with its column's heading: at -O3 with the default --cpu (SSE2, and AVX2 in the loops
+# where the program finds that the CPU has it) and with AVX2 only; and -Os, the shortest code
 SURF_LEVELS = [
     (["-O2"], "Surf `-O2`"),
-    (["-O3"], "Surf `-O3` sse2"),
+    (["-O3"], "Surf `-O3`"),
     (["-O3", "--cpu", "avx2"], "Surf `-O3` avx2"),
-    (["-O3", "--no-checks"], "Surf `-O3 --no-checks` sse2"),
+    (["-O3", "--no-checks"], "Surf `-O3 --no-checks`"),
     (["-O3", "--no-checks", "--cpu", "avx2"], "Surf `-O3 --no-checks` avx2"),
     (["-Os"], "Surf `-Os`"),
     (["-Os", "--no-checks"], "Surf `-Os --no-checks`"),
@@ -418,8 +418,9 @@ def main():
     lines = [
         "✅ and in bold: where Surf's is smaller or faster than gcc's at every level that optimizes",
         "(`-O2` and `-O3`; for sizes `-Os` too). The last column sets Surf's best against gcc's best:",
-        "✅ where Surf wins, ❌ where gcc does. `sse2` and `avx2`: Surf's `--cpu`, the vector",
-        "registers its `-O3` loops through arrays use (16 bytes at a time, the default, or 32).",
+        "✅ where Surf wins, ❌ where gcc does. `avx2`: made for CPUs with AVX2 only",
+        "(`--cpu avx2`). The others run on every 64-bit CPU: Surf's look as they start whether it has",
+        "AVX2, for their loops; gcc's use SSE2 alone.",
         *(["Each gcc number is the better of two gccs': Cygwin's, which compiles the programs' POSIX",
            "code, and MinGW-w64's, a native Windows gcc that compiles their `_WIN32` code as Surf does",
            "(† where it's MinGW's)."] if len(ccs) > 1 else []),

@@ -31,8 +31,9 @@ default level (`-O2`) and, on 64-bit targets, at `-O1`, `-O3` and `-Os` (see
 cases, the fuzzer's programs, the guide's examples and Snake all run at each level, and so do
 the programs that must stop with an error (an index out of range, a division by zero); every
 case and Snake also assemble at each level for the targets the machine can't run. On 64-bit
-targets everything also runs at `-O3` with each wider `--cpu` (`avx2`, `avx512`) the machine's
-processor has, since loops are done in vector registers that wide; each case is assembled with the
+targets everything also runs at `-O3` with SSE2 alone and with each wider `--cpu` (`avx2`, `avx512`)
+the machine's processor has, since loops are done in vector registers that wide; every case whose
+loops ask for AVX2 as it runs also runs as it would on a processor without it; each case is assembled with the
 ones it hasn't, and a program built for one of those must stop as it starts, saying so
 (`tests/cli.rs`). What can't be
 run is checked as far as it can be without running it: in every 64-bit target's code, each

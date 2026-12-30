@@ -24,6 +24,7 @@
 use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
 use crate::backend::{Cpu, Opt};
+use crate::frontend::by_cpu;
 use crate::backend::target::Os;
 use crate::backend::dialect::Syntax;
 
@@ -410,7 +411,8 @@ pub fn generate<'a, R: Send>(
 fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a HashMap<String, Vec<String>>, dialect: Dialect, opt: Opt, cpu: Cpu, types: &'a Types, way: (usize, usize)) -> CodeGen<'a> {
     let mut cg = CodeGen {
         opt,
-        cpu,
+        cpu: cpu.max(Cpu::Sse2),
+        wider: cpu == Cpu::Any && opt >= Opt::O1 && opt != Opt::Os && dialect.shared.is_none() && !dialect.library && functions.contains_key("main"),
         others,
         lir: Default::default(),
         results_read: Default::default(),
@@ -460,6 +462,10 @@ fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a HashMap<
         globals: common::globals(nodes, dialect),
         lane_numbers: false,
     };
+    // (left out again if nothing reads it: see `common::drop_unread_data`)
+    if cg.wider && !cg.globals.iter().any(|g| g.name == by_cpu::FLAG) {
+        cg.globals.push(common::Global { name: by_cpu::FLAG.to_string(), symbol: dialect.function_symbol(by_cpu::FLAG), kind: common::VarKind::Int, bytes: 8, data: None });
+    }
 
     // (each looks through the whole program, and none needs another's: all at once, in a big one. What `cg`
     // knows goes to each with types of its own, as in `parts`)
@@ -644,7 +650,7 @@ fn same_said(nodes: &[IRNode], bodies: &HashMap<String, Vec<IRNode>>, cg: &CodeG
         })
         .collect();
     let types = Types::infer(&standing);
-    let now = known(&standing, cg.functions, cg.others, cg.d, cg.opt, cg.cpu, &types, (cg.inline_call, cg.once_limit));
+    let now = known(&standing, cg.functions, cg.others, cg.d, cg.opt, if cg.wider { Cpu::Any } else { cg.cpu }, &types, (cg.inline_call, cg.once_limit));
     let mut wrong: Vec<String> = Vec::new();
     for name in bodies.keys() {
         let symbol = cg.d.function_symbol(name);
@@ -856,6 +862,18 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
         let symbol = dialect.function_symbol(lir::LANE_NUMBERS);
         cg.globals.push(common::Global { name: lir::LANE_NUMBERS.to_string(), symbol, kind: common::VarKind::Int, bytes: 64, data: Some(crate::frontend::Data::Bytes(data)) });
     }
+    // (whether the CPU has AVX2, found out as the program starts if a loop asks and the math functions don't: see
+    // `CodeGen::wider`, `by_cpu`)
+    if cg.wider && !done.contains(runtime::CPU_FUSED) {
+        let flag = dialect.function_symbol(by_cpu::FLAG);
+        let start = dialect.function_start(&dialect.function_symbol("main"));
+        if (kept || [&cg.out, &runtime_code, &read_there].iter().any(|code| code.contains(&flag)))
+            && let Some(at) = cg.out.find(&start)
+        {
+            let params = nodes.iter().find_map(|n| if let IRNode::Function { name, params, .. } = n { (name == "main").then_some(params.len()) } else { None });
+            cg.out.insert_str(at + start.len(), &common::cpu_look(dialect, &flag, params.unwrap_or(0)));
+        }
+    }
     crate::fast::done("code: externs");
     common::drop_unread_data(&mut cg.globals, &[&cg.out, &runtime_code, &read_there]);
     crate::fast::done("code: unread data");
@@ -1036,6 +1054,9 @@ struct CodeGen<'a> {
     opt: Opt,
     /// the instruction sets the program may use (`--cpu`)
     cpu: Cpu,
+    /// whether the program, for any 64-bit CPU, has its loops done with AVX2 too where it runs on one that has it, as
+    /// Microsoft's compiler does with SSE4.2: it looks once, as it starts, and each such loop asks (`Lower::if_avx2`)
+    wider: bool,
     /// the functions made the second way (`-O3`, see `lir`): ints go to them and come back from
     /// them as 32-bit values, with anything in the upper half of their registers
     lir: Arc<HashSet<String>>,
@@ -1175,7 +1196,7 @@ mod lent {
         #[rustfmt::skip]
         let CodeGen {
             types: _,
-            opt, cpu, lir, results_read, inline, leaf_inline, recursive, unused_params, unkept, private_globals,
+            opt, cpu, wider, lir, results_read, inline, leaf_inline, recursive, unused_params, unkept, private_globals,
             touched_globals, tables, inline_call, once_limit, others, looked, asked, static_texts, runtime_printf,
             shared_text, called, inlined, shadow, shadow_used, frameless, unused, d, functions, range_fails,
             last_check, assigned_at_once, zero_fails, null_fails, trapping, trap_now, traps, trap_stubs, literals,
@@ -1184,6 +1205,7 @@ mod lent {
         sent(own);
         sent(opt);
         sent(cpu);
+        sent(wider);
         sent(lir);
         sent(results_read);
         sent(inline);

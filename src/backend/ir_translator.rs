@@ -68,8 +68,11 @@ impl Opt {
 /// CPU has them (stopping with an error if not). Every level gives the same results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Cpu {
-    /// SSE2, which every 64-bit x86 CPU has: 128-bit vectors (the default)
+    /// any: SSE2, which every 64-bit x86 CPU has, and AVX2 in the loops and the math functions that gain by it, where
+    /// the program finds as it starts that its CPU has it (the default)
     #[default]
+    Any,
+    /// SSE2 only: 128-bit vectors
     Sse2,
     /// AVX2 (Intel since 2013, AMD since 2015): 256-bit vectors, and the fused multiply-add
     /// (FMA3) the same CPUs have
@@ -82,6 +85,7 @@ impl Cpu {
     /// The name `--cpu` takes.
     pub fn name(self) -> &'static str {
         match self {
+            Cpu::Any => "any",
             Cpu::Sse2 => "sse2",
             Cpu::Avx2 => "avx2",
             Cpu::Avx512 => "avx512",
@@ -90,7 +94,11 @@ impl Cpu {
 
     /// The level as the program's start-up check counts it (see `common::CPU_CHECK`).
     pub fn level(self) -> u32 {
-        self as u32
+        match self {
+            Cpu::Any | Cpu::Sse2 => 0,
+            Cpu::Avx2 => 1,
+            Cpu::Avx512 => 2,
+        }
     }
 
     /// The best level the CPU this compiler runs on has (`--cpu native`).
@@ -115,14 +123,15 @@ impl Cpu {
 impl std::str::FromStr for Cpu {
     type Err = String;
 
-    /// `sse2`, `avx2`, `avx512` or `native` (this machine's), in any case.
+    /// `any`, `sse2`, `avx2`, `avx512` or `native` (this machine's), in any case.
     fn from_str(name: &str) -> Result<Self, String> {
         match name.to_ascii_lowercase().as_str() {
+            "any" => Ok(Cpu::Any),
             "sse2" | "x86-64" => Ok(Cpu::Sse2),
             "avx2" | "x86-64-v3" => Ok(Cpu::Avx2),
             "avx512" | "avx-512" | "x86-64-v4" => Ok(Cpu::Avx512),
             "native" => Ok(Cpu::native()),
-            _ => Err(format!("unknown cpu `{name}` (expected sse2, avx2, avx512 or native)")),
+            _ => Err(format!("unknown cpu `{name}` (expected any, sse2, avx2, avx512 or native)")),
         }
     }
 }
@@ -273,7 +282,7 @@ impl IRTranslator {
         let shared = crate::frontend::runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| functions.contains_key(&format!("{start}exp")));
         // (its math functions for CPUs with AVX2 and FMA too, unless the program is made to be small:
         // see `by_cpu`)
-        let twice = if target.is_64_bit() && cpu == Cpu::Sse2 && opt >= Opt::O1 && opt != Opt::Os && shared.is_none() {
+        let twice = if target.is_64_bit() && cpu == Cpu::Any && opt >= Opt::O1 && opt != Opt::Os && shared.is_none() {
             crate::frontend::by_cpu::math_by_cpu(&nodes, functions)
         } else {
             None

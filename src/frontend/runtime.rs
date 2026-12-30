@@ -178,7 +178,7 @@ pub const SHARED_LIBRARIES: [(&str, &str); 3] = [("surf_avx2_", "surf-avx2"), ("
 
 /// The instructions the shared library for programs for `cpu` uses (AVX-512 gives math nothing).
 pub fn shared_cpu(target: Target, cpu: Cpu) -> Cpu {
-    if target.is_64_bit() { cpu.min(Cpu::Avx2) } else { Cpu::Sse2 }
+    if target.is_64_bit() { cpu.clamp(Cpu::Sse2, Cpu::Avx2) } else { Cpu::Sse2 }
 }
 
 fn shared_library(target: Target, cpu: Cpu) -> (&'static str, &'static str) {

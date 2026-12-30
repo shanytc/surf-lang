@@ -1704,11 +1704,23 @@ fn lane_registers<S>(values: &[LanesOf<S>], rounds: &[bool], stores: &[(usize, u
 
 fn vector_bytes(cpu: Cpu) -> i64 {
     match cpu {
-        Cpu::Sse2 => 16,
+        Cpu::Any | Cpu::Sse2 => 16,
         Cpu::Avx2 => 32,
         Cpu::Avx512 => 64,
     }
 }
+
+/// Which rounds of a loop `Lower::vectorized` makes, in a program that chooses between SSE2 and AVX2 as it runs (see
+/// `CodeGen::wider`): those with AVX2, those with SSE2 that come after them, or the only ones it has.
+#[derive(Clone, Copy, PartialEq)]
+enum Which {
+    Only,
+    Wider,
+    After,
+}
+
+/// How many rounds with AVX2 are worth asking whether the CPU has it: a loop with fewer goes straight on to SSE2's.
+const WORTH_ASKING: i64 = 4;
 
 /// The global that holds the numbers 0 to 15, 4 bytes each: what a vector of a loop's counter
 /// adds to its lanes (see `Lanes::Counter`).
@@ -1812,6 +1824,9 @@ struct Folded {
 /// r11, which the rounds count in.
 #[derive(Clone, Debug)]
 struct Kernel {
+    /// what its instructions are for: the program's CPU, or one with AVX2 where the program chooses as it runs (see
+    /// `CodeGen::wider`)
+    cpu: Cpu,
     size: u8,
     /// the bytes of an array's element: `size`, or fewer where a lane takes several (see `totals`)
     held: i64,
@@ -1840,6 +1855,10 @@ struct Kernel {
     twice: bool,
     /// one round a turn, whatever it does: for the runtime's loops over bytes, which every program has
     lone: bool,
+    /// after the first round, on to where the array of store 0 is at a whole vector, some elements done twice: a list
+    /// starts 16 bytes past one as often as not, and each second vector of 32 bytes would be written across two of the
+    /// cache's lines (measured: a copy a fifth slower). Not if it's the same as one of these arrays, which are read
+    in_line: Option<Vec<usize>>,
     /// the arrays gone through from their end (see `backwards`), and the register that has the counter's negative: those have the
     /// counter's elements at `arrays[n]` - counter × `held`. Written before the last of what's read is
     from_end: Vec<bool>,
@@ -10234,6 +10253,28 @@ impl<'c, 'a> Lower<'c, 'a> {
         })
     }
 
+    /// The same of a loop that writes one array, once what `vectorized` tests before the rounds has held: that array
+    /// and any other are a round's elements or more apart, or the same. Those of them that may be the same, with which
+    /// it can't. None if it can't be known.
+    fn done_twice(&self, plan: &Plan) -> Option<Vec<usize>> {
+        let [(written, _)] = plan.stores[..] else { return None };
+        if plan.from_end(written) || plan.values.iter().any(|v| matches!(v, LanesOf::Load(a) if *a == written)) {
+            return None;
+        }
+        let mut same = Vec::new();
+        for other in (0..plan.refs.len()).filter(|other| *other != written) {
+            if self.may_overlap(plan, written, other) {
+                // (one gone through the other way is told to be apart as a whole)
+                if !plan.from_end(other) {
+                    same.push(other);
+                }
+            } else if plan.refs[other].root == plan.refs[written].root {
+                return None;
+            }
+        }
+        Some(same)
+    }
+
     fn may_overlap(&self, plan: &Plan, a: usize, b: usize) -> bool {
         let written = |n: usize| plan.stores.iter().any(|(array, _)| *array == n);
         let (x, y) = (&plan.refs[a], &plan.refs[b]);
@@ -10508,7 +10549,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let swaps = self.v(false);
         self.emit(Ins::Mov { dst: swaps, src: Op::I(0) });
         let folds = vec![Folded { how: Fold::Sum, value: 0, from: swaps, to: swaps }];
-        self.emit(Ins::Vector(Box::new(Kernel { size: 4, held: 4, real: false, lanes: 1, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![limit], arrays: vec![Addr::at(base, disp)], values: vec![Lanes::Load(0)], stores: vec![(0, 0)], folds, pass: Some(pass.cc), twice: false, lone: false, from_end: Vec::new(), back: None, halves: None })));
+        self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: 4, held: 4, real: false, lanes: 1, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![limit], arrays: vec![Addr::at(base, disp)], values: vec![Lanes::Load(0)], stores: vec![(0, 0)], folds, pass: Some(pass.cc), twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None })));
         for (name, k) in &pass.adds {
             let old = self.read(name);
             let old = self.reg(old, false);
@@ -10610,7 +10651,10 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// it (or the rounds stop before one isn't), and no array written overlaps another closer
     /// than a round's elements; then the pointers the loop uses are checked as it would. So the
     /// loop finds any error where it always would, after doing what it always did before it.
-    fn vectorized(&mut self, plan: Plan) {
+    /// (Where rounds of wider vectors come before them, `Which::After`, these do what those left, short arrays, and all
+    /// on a CPU of before 2013: they're the short kind. The wider ones, `Which::Wider`, start only if the CPU has them
+    /// and there are at least `WORTH_ASKING` of them.)
+    fn vectorized(&mut self, plan: Plan, kind: Which) {
         let start = self.vector_start.take();
         if plan.float {
             self.float_vectorized(plan);
@@ -10625,6 +10669,15 @@ impl<'c, 'a> Lower<'c, 'a> {
         // how far the rounds can go: the loop's limit, and each array whose index is checked
         // (or that could go past the last int when it's added to)
         let limit = self.expr(plan.limit);
+        if kind == Which::Wider {
+            let last = self.wide_plus(limit, i64::from(plan.inclusive) - WORTH_ASKING * lanes);
+            let last = self.operand_of(last);
+            let (many, has) = (self.block(), self.block());
+            self.compare_branch(Cc::Le, true, Op::R(at), last, many, skip);
+            self.start(many);
+            self.if_avx2(has, skip);
+            self.start(has);
+        }
         let mut lasts = vec![self.wide_plus(limit, i64::from(plan.inclusive) - lanes)];
         let mut firsts = Vec::new();
         for r in &plan.refs {
@@ -10840,7 +10893,9 @@ impl<'c, 'a> Lower<'c, 'a> {
         // (rounds from a number to a last one a whole number of rounds on: the counter is then
         // where the last round leaves it, and nothing's left for the loop itself, nor for one
         // more round)
+        let in_line = if kind == Which::Wider && folds.is_empty() && !plan.values.iter().any(|v| matches!(v, LanesOf::Counter)) { self.done_twice(&plan) } else { None };
         let ends_at = match (&lasts[..], start) {
+            _ if in_line.is_some() => None,
             ([Op::I(last)], Some(start)) if start <= *last && (last + lanes - start) % lanes == 0 => Some(last + lanes),
             _ => None,
         };
@@ -10848,7 +10903,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let from_end: Vec<bool> = (0..plan.refs.len()).map(|n| plan.from_end(n)).collect();
         let back = from_end.contains(&true).then(|| self.v(true));
         let mut given = Vec::new();
-        let mut kernel = Kernel { size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds, pass: None, twice, lone: plan.lane != 0 && runtime::is_runtime(&self.inlining[0]), from_end: from_end.clone(), back, halves: None };
+        let mut kernel = Kernel { cpu: self.cg.cpu, size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds, pass: None, twice, lone: kind == Which::After || plan.lane != 0 && runtime::is_runtime(&self.inlining[0]), in_line, from_end: from_end.clone(), back, halves: None };
         if kernel.stores.is_empty() && !kernel.folds.is_empty() && kernel.only_read().is_some() && kernel.turns(kernel.registers().1, self.f.small) >= 2 {
             // (the least of its bounds is the one)
             let least = kernel.lasts.iter().copied().reduce(|a, b| {
@@ -10901,7 +10956,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.compare_branch(Cc::Ge, false, Op::R(counter), Op::I(last + lanes), done, tail);
             self.start(tail);
             self.emit(Ins::Mov { dst: counter, src: Op::I(last) });
-            self.emit(Ins::Vector(Box::new(Kernel { size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(last)], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, from_end, back: again_back, halves: None })));
+            self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(last)], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end, back: again_back, halves: None })));
             self.jump(done);
             self.start(done);
         }
@@ -11059,7 +11114,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let rounds = self.block();
         self.jump(rounds);
         self.start(rounds);
-        self.emit(Ins::Vector(Box::new(Kernel { size: 8, held: 8, real: false, lanes, float: true, stride: step, store_at: plan.store_at.clone(), counter, counter_out: counter, lasts: vec![last], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, from_end: Vec::new(), back: None, halves: None })));
+        self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: 8, held: 8, real: false, lanes, float: true, stride: step, store_at: plan.store_at.clone(), counter, counter_out: counter, lasts: vec![last], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None })));
         self.depth -= 1;
         self.jump(skip);
         self.start(skip);
@@ -11753,13 +11808,19 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.passed(pass);
                     return kept_after;
                 }
+                let chooses = self.cg.wider && self.cg.cpu == Cpu::Sse2 && !self.f.small;
                 let written = if self.f.small { None } else { self.written_out(body, 0) };
                 let plain = written.as_deref().unwrap_or(body);
                 let valued = if self.f.small { None } else { self.values_written_out(plain) };
                 // (with the calls that give a value written out, then as they are: `s = max(s, a[i])`)
-                let plan = [valued.as_deref(), Some(plain)].into_iter().flatten().find_map(|planned| {
-                    self.real_plan(cond, planned, step).or_else(|| self.vector_plan(cond, planned, step)).or_else(|| self.total_plan(cond, planned, step)).or_else(|| self.small_plan(cond, planned, step)).or_else(|| self.long_plan(cond, planned, step))
-                });
+                let planned = |lower: &Self| {
+                    [valued.as_deref(), Some(plain)].into_iter().flatten().find_map(|body| {
+                        lower.real_plan(cond, body, step).or_else(|| lower.vector_plan(cond, body, step)).or_else(|| lower.total_plan(cond, body, step)).or_else(|| lower.small_plan(cond, body, step)).or_else(|| lower.long_plan(cond, body, step))
+                    })
+                };
+                let plan = planned(self);
+                // (and with AVX2, which the program looks for as it starts: see `CodeGen::wider`)
+                let wide = chooses.then(|| self.for_avx2(|lower| planned(lower))).flatten().filter(|plan| !plan.float);
                 if self.f.small
                     && let Some(plan) = &plan
                     && self.filled(plan, &starts)
@@ -11768,20 +11829,22 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.once = false;
                     return kept_after;
                 }
-                if let Some(plan) = plan.filter(|plan| !self.f.small || self.whole_rounds(plan, &starts) || self.summed(plan)) {
-                    let lanes = if plan.float { 2 } else { vector_bytes(self.cg.cpu) / plan.apart() };
-                    // (or, from where it starts, to a limit known to be that near: `if n <= 16 {
-                    // for i in 0..n ... }`)
-                    let near = starts.get(plan.counter).zip(self.interval(plan.limit)).is_some_and(|(first, (_, most))| most + i64::from(plan.inclusive) - first < 2 * lanes);
-                    let few = near || self.counted.iter().any(|(name, (least, most))| name == plan.counter && most - least + 1 < 2 * lanes);
-                    if !few {
-                        self.unroll = None;
-                        self.once = false;
+                let plan = plan.filter(|plan| (!self.f.small || self.whole_rounds(plan, &starts) || self.summed(plan)) && !self.few_rounds(plan, &starts, 2));
+                let wide = wide.filter(|plan| !self.for_avx2(|lower| lower.few_rounds(plan, &starts, 2 * WORTH_ASKING)));
+                if plan.is_some() || wide.is_some() {
+                    self.unroll = None;
+                    self.once = false;
+                    let kind = if wide.is_some() { Which::After } else { Which::Only };
+                    if let Some(plan) = wide {
                         self.vector_start = starts.get(plan.counter).copied();
-                        self.vectorized(plan);
-                        self.stmt(node);
-                        return kept_after;
+                        self.for_avx2(|lower| lower.vectorized(plan, Which::Wider));
                     }
+                    if let Some(plan) = plan {
+                        self.vector_start = starts.get(plan.counter).copied();
+                        self.vectorized(plan, kind);
+                    }
+                    self.stmt(node);
+                    return kept_after;
                 }
                 // (an int a loop works out from its counter as `i * k + rest`: moved with it)
                 if self.unroll.is_none()
@@ -11797,6 +11860,31 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.stmt(node);
         }
         kept_after
+    }
+
+    /// Whether the loop `plan` describes, where it starts from known now or not, is known to have fewer elements than
+    /// `rounds` rounds take: by where it starts to a limit known to be that near (`if n <= 16 { for i in 0..n ... }`),
+    /// or by its counter's range.
+    fn few_rounds(&self, plan: &Plan, starts: &HashMap<String, i64>, rounds: i64) -> bool {
+        let lanes = if plan.float { 2 } else { vector_bytes(self.cg.cpu) / plan.apart() };
+        let near = starts.get(plan.counter).zip(self.interval(plan.limit)).is_some_and(|(first, (_, most))| most + i64::from(plan.inclusive) - first < rounds * lanes);
+        near || self.counted.iter().any(|(name, (least, most))| name == plan.counter && most - least + 1 < rounds * lanes)
+    }
+
+    /// What `f` makes, for a CPU with AVX2.
+    fn for_avx2<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let cpu = std::mem::replace(&mut self.cg.cpu, Cpu::Avx2);
+        let made = f(self);
+        self.cg.cpu = cpu;
+        made
+    }
+
+    /// On to `yes` if the CPU the program runs on has AVX2 (see `CodeGen::wider`), else to `no`.
+    fn if_avx2(&mut self, yes: B, no: B) {
+        let has = self.v(false);
+        let addr = Addr::at(Base::Symbol(self.cg.d.function_symbol(crate::frontend::by_cpu::FLAG)), 0);
+        self.emit(Ins::Load { dst: has, addr, size: 4, signed: false });
+        self.compare_branch(Cc::Ne, false, Op::R(has), Op::I(0), yes, no);
     }
 
     /// What the statements right before statement `at` set variables to, as ranges: the numbers
@@ -20323,7 +20411,7 @@ impl VectorCode {
     /// Register 15 = every bit set.
     fn ones(&mut self, width: i64) {
         match self.cpu {
-            Cpu::Sse2 => self.line("pcmpeqd xmm15, xmm15".to_string()),
+            Cpu::Any | Cpu::Sse2 => self.line("pcmpeqd xmm15, xmm15".to_string()),
             Cpu::Avx2 => self.line("vpcmpeqd ymm15, ymm15, ymm15".to_string()),
             Cpu::Avx512 => self.line(format!("vpternlogd {0}, {0}, {0}, 255", Self::reg(width, 15))),
         }
@@ -20341,7 +20429,7 @@ impl VectorCode {
     /// `d` = the 32-bit register `r` in every 4-byte lane.
     fn splat(&mut self, width: i64, d: usize, r: &str) {
         match self.cpu {
-            Cpu::Sse2 => {
+            Cpu::Any | Cpu::Sse2 => {
                 self.line(format!("movd xmm{d}, {r}"));
                 self.line(format!("pshufd xmm{d}, xmm{d}, 0"));
             }
@@ -20356,7 +20444,7 @@ impl VectorCode {
     /// `d` = the 64-bit register `r` in every 8-byte lane.
     fn splat_wide(&mut self, width: i64, d: usize, r: &str) {
         match self.cpu {
-            Cpu::Sse2 => {
+            Cpu::Any | Cpu::Sse2 => {
                 self.line(format!("movq xmm{d}, {r}"));
                 self.line(format!("punpcklqdq xmm{d}, xmm{d}"));
             }
@@ -20420,7 +20508,7 @@ impl VectorCode {
                 self.line(format!("cmp{kind} xmm15, xmm{b}, {predicate}"));
                 self.copy(d, 15);
             }
-            Cpu::Sse2 => {
+            Cpu::Any | Cpu::Sse2 => {
                 self.copy(d, a);
                 self.line(format!("cmp{kind} xmm{d}, xmm{b}, {predicate}"));
             }
@@ -20919,6 +21007,59 @@ impl Emit<'_, '_, '_> {
         self.cg.place_label(&done);
     }
 
+    /// Where element 0 of array `n` of `k` is: a register, and how far from it.
+    fn kernel_array(&self, k: &Kernel, n: usize) -> (String, i64) {
+        let addr = &k.arrays[n];
+        match &addr.base {
+            Base::Reg(v) => (self.r(*v, 8).to_string(), addr.disp),
+            Base::Slot(slot) => ("rsp".to_string(), addr.disp + self.place_of(*slot)),
+            Base::Incoming(_) | Base::Symbol(_) => unreachable!("a kernel's array starts from a register or the frame"),
+        }
+    }
+
+    /// On to `there` if two arrays of `k` are the same (r11 is the counter, and is it again after).
+    fn if_same(&mut self, k: &Kernel, (a, b): (usize, usize), there: &str) {
+        let ((x, x_by), (y, y_by)) = (self.kernel_array(k, a), self.kernel_array(k, b));
+        if x_by == y_by {
+            self.emit(&format!("cmp {x}, {y}"));
+        } else {
+            self.emit(&format!("lea r11, {}", CodeGen::memory(&x, None, x_by - y_by)));
+            self.emit(&format!("cmp r11, {y}"));
+            self.emit(&format!("movsxd r11, {}", self.r(k.counter, 4)));
+        }
+        self.emit(&format!("je {there}"));
+    }
+
+    /// After the first round of a loop that writes (`Kernel::in_line`): the counter, r11, on to the first element of the
+    /// array of store 0 that a vector of `width` bytes starts at, one round on at most; to `done` if no round is left.
+    fn on_to_a_line(&mut self, k: &Kernel, width: i64, code: &mut VectorCode, done: &str) {
+        let (base, disp) = self.kernel_array(k, k.stores[0].0);
+        code.line(format!("lea r11, {}", CodeGen::memory(&base, Some(("r11", k.held)), disp + width)));
+        code.line(format!("and r11, -{width}"));
+        code.line(format!("sub r11, {base}"));
+        if disp != 0 {
+            code.line(format!("sub r11, {disp}"));
+        }
+        if k.held > 1 {
+            code.line(format!("sar r11, {}", k.held.trailing_zeros()));
+        }
+        if let Some(back) = k.back {
+            code.line(format!("mov {}, r11", self.r(back, 8)));
+            code.line(format!("neg {}", self.r(back, 8)));
+        }
+        for last in &k.lasts {
+            let last = match last {
+                Op::R(v) => self.r(*v, 8).to_string(),
+                Op::I(c) => c.to_string(),
+            };
+            code.line(format!("cmp r11, {last}"));
+            code.line(format!("jg {done}"));
+        }
+        for line in std::mem::take(&mut code.lines) {
+            self.emit(&line);
+        }
+    }
+
     /// Before the rounds of a long sum of numbers read one vector of 32 bytes after another: the first numbers one
     /// at a time (7 at most), until a vector is where one starts. A list's numbers start 16 bytes past that, and each
     /// second vector would be in two of the cache's lines (measured: 6% slower where they're in the second cache).
@@ -21023,7 +21164,7 @@ impl Emit<'_, '_, '_> {
             self.float_kernel(k);
             return;
         }
-        let cpu = self.cg.cpu;
+        let cpu = k.cpu;
         let width = vector_bytes(cpu);
         let (size, held) = (k.size, k.held);
         let syntax = self.cg.d.syntax;
@@ -21035,7 +21176,7 @@ impl Emit<'_, '_, '_> {
             _ => mem,
         };
         let moving = match (cpu, size) {
-            (Cpu::Sse2, _) => "movdqu",
+            (Cpu::Any | Cpu::Sse2, _) => "movdqu",
             (Cpu::Avx2, _) => "vmovdqu",
             (Cpu::Avx512, 1) => "vmovdqu8",
             (Cpu::Avx512, _) => "vmovdqu32",
@@ -21386,6 +21527,21 @@ impl Emit<'_, '_, '_> {
         if !alone {
             // (the shorter code too: across two of the lines instructions are read by, the loop takes
             // two cycles a round, not one: a sum twice the time)
+            if let Some(same) = &k.in_line {
+                for array in same {
+                    self.if_same(k, (k.stores[0].0, *array), &top);
+                }
+                for i in 0..k.values.len() {
+                    if rounds[i] && k.values[i] != Lanes::Counter {
+                        value(self, &mut code, i);
+                    }
+                }
+                for &(array, v) in &k.stores {
+                    code.line(format!("{moving} {}, {}", element(self, array), reg(place[v])));
+                }
+                code.read_in_place(0);
+                self.on_to_a_line(k, width, &mut code, &done);
+            }
             if self.f.small || turns == 1 {
                 self.emit("align 32");
             }

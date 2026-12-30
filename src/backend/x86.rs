@@ -232,7 +232,7 @@ pub fn generate(
     // code first: codegen interns every literal it uses, so the data section is complete afterwards
     let mut cg = CodeGen {
         opt,
-        cpu,
+        cpu: cpu.max(Cpu::Sse2),
         d: dialect,
         functions,
         types,

@@ -52,7 +52,7 @@ where every array of a loop is gone through that way, nothing has to be turned. 
 each round either: one test before the loop shows that all are in range.
 
 Loops of `f32`s and doubles are done a whole vector at a time too: 4 `f32`s or 2 doubles with SSE2, twice as many with
-`--cpu avx2`. What's worked out for each element, `sqrt` and `fabs` among it, choices (`if x > k { x = k; }`), how many
+AVX2. What's worked out for each element, `sqrt` and `fabs` among it, choices (`if x > k { x = k; }`), how many
 elements a comparison holds for, and the greatest or least of them. Every number comes out the same to the last bit as one
 at a time, so a sum of them, which would be added up in another order, isn't done this way; and where the greatest is a 0 or
 isn't a number (NaN), the loop as it's written says which.
@@ -102,9 +102,11 @@ fn fact(n: int) -> int {         sf_fact:
 > surf prog.sf --no-checks     # as C: indexes, divisors and null pointers aren't checked
 ```
 `--cpu` says which of x86's vector instructions a program may use, as gcc's `-march` does:
-`sse2`, the default, which every 64-bit processor has (16 bytes at a time); `avx2`, which Intel's
-have had since 2013 and AMD's since 2015 (32); `avx512` (64); or `native`, what the machine that
-compiles has. A program built for more than SSE2 checks the processor as it starts, and stops
+`any`, the default, runs on every 64-bit processor, and does its loops and its math functions with
+AVX2 (32 bytes at a time) where it finds, once as it starts, that the processor has it, else with
+SSE2 (16), as Microsoft's compiler does with SSE4.2; `sse2` is that alone, whatever the processor
+has; `avx2`, which Intel's have had since 2013 and AMD's since 2015; `avx512` (64 bytes); or
+`native`, what the machine that compiles has. A program built for `avx2` or `avx512` checks the processor as it starts, and stops
 with `error: this program needs a CPU with AVX2 (it was built with --cpu avx2)` if it hasn't
 them. Every `--cpu` gives the same results, as every level does.
 A program checks every index of an array against its length, every divisor against zero and

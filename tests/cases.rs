@@ -113,7 +113,7 @@ fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
         }
         if target.is_64_bit() {
             let run = if target.runs_on_host() { common::cpus() } else { Vec::new() };
-            all.extend(common::WIDER.into_iter().filter(|cpu| !run.contains(cpu)).map(|cpu| (Opt::O3, cpu)));
+            all.extend([Cpu::Sse2].into_iter().chain(common::WIDER).filter(|cpu| !run.contains(cpu)).map(|cpu| (Opt::O3, cpu)));
         }
         all
     };
@@ -137,6 +137,26 @@ fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
 
 /// A list of texts that's only added to and gone through is kept as its texts in a row (`texts.rs`), whichever language's
 /// way it's written: its answers are the same as any list's, so nothing else would say that it no longer is.
+/// A program made for any CPU does its loops with AVX2 where there is one, and prints the same on a CPU without it: each
+/// case that asks is run both ways, at `-O2`.
+#[test]
+fn loops_are_the_same_on_a_processor_without_avx2() {
+    let Some(config) = common::configs().iter().find(|c| c.target.is_64_bit() && c.target.runs_on_host()) else { return };
+    let dir = cases_dir();
+    let names = case_names(&dir);
+    let results: Vec<Option<Result<(), String>>> = common::parallel_map(&names, |name| {
+        let (asm, libs) = common::compile_surf_file_for(&surf_file(&dir, name), &[], config.backend, config.target, config.linker.input_format(), Opt::O2, Cpu::Any).ok()?;
+        let without = common::without_avx2(&asm)?;
+        let run = |way: &str, asm: &str| common::run_asm_with(&format!("no-avx2/{name}-{way}"), asm, &libs, config.target, config.backend, config.linker);
+        let (has, hasnt) = (run("as-it-is", &asm), run("without", &without));
+        Some(if has == hasnt { Ok(()) } else { Err(format!("[{name}] with AVX2: {has:?}\nwithout: {hasnt:?}")) })
+    });
+    let asked = results.iter().flatten().count();
+    let failures: Vec<String> = results.into_iter().flatten().filter_map(Result::err).collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    assert!(asked >= 60, "only {asked} cases ask what CPU they run on");
+}
+
 #[test]
 fn lists_of_texts_are_kept_in_a_row() {
     let programs = [

@@ -1271,6 +1271,30 @@ pub fn cpu_choice(d: Dialect, functions: &[(String, String, String)]) -> String 
     s
 }
 
+/// What `main`, with `params` parameters, starts with in a program some of whose loops are done with AVX2 where the CPU
+/// has it (see `x64::CodeGen::wider`): `flag` is 1 from there on if it has.
+pub fn cpu_look(d: Dialect, flag: &str, params: usize) -> String {
+    // (those of the parameters' registers that `cpuid` changes)
+    let arriving: &[&str] = if d.target.os == Os::Windows { &["rcx", "rdx"] } else { &["rdi", "rsi", "rdx", "rcx"] };
+    let mut kept: Vec<&str> = arriving.iter().take(params).copied().filter(|r| matches!(*r, "rcx" | "rdx")).collect();
+    kept.push("rbx");
+    let (cpuid, xgetbv, known) = ("db 15, 162", "db 15, 1, 208", "__sf_cpu_known");
+    let (missing, flag) = (format!("jnz {known}"), d.dword(&format!("[{flag}]")));
+    let mut lines: Vec<String> = kept.iter().map(|r| format!("push {r}")).collect();
+    lines.extend(["xor eax, eax", cpuid, "cmp eax, 7"].map(str::to_string));
+    lines.push(format!("jb {known}"));
+    // AVX and FMA, and the system saving the vector registers (OSXSAVE, then XCR0's SSE and AVX bits)
+    lines.extend(["push 1", "pop rax", cpuid, "not ecx", "test ecx, 402657280", &missing].map(str::to_string));
+    lines.extend(["xor ecx, ecx", xgetbv, "not eax", "test al, 6", &missing].map(str::to_string));
+    // AVX2
+    lines.extend(["push 7", "pop rax", "xor ecx, ecx", cpuid, "shr ebx, 5", "and ebx, 1"].map(str::to_string));
+    lines.push(format!("mov {flag}, ebx"));
+    let mut s: String = lines.iter().map(|line| format!("    {line}\n")).collect();
+    s.push_str(&format!("{known}:\n"));
+    s.extend(kept.iter().rev().map(|r| format!("    pop {r}\n")));
+    s
+}
+
 /// The code of [`CPU_CHECK`] for a program that needs level `need`, 64-bit or 32-bit.
 pub fn cpu_check(d: Dialect, need: u32) -> String {
     let wide = d.target.is_64_bit();

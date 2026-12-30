@@ -57,9 +57,10 @@ build options:
                             program (surf.dll, libsurf.so or libsurf.dylib, made if
                             it isn't there), not in the program: smaller, and programs
                             in one folder share it
-      --cpu <name>          the instruction sets the program may use: sse2 (default,
-                            every 64-bit x86 CPU), avx2, avx512, or native (this
-                            machine's); the program checks the CPU as it starts
+      --cpu <name>          the instruction sets the program may use: any (default:
+                            every 64-bit x86 CPU, and AVX2 where it has it), sse2,
+                            avx2, avx512, or native (this machine's); a program for
+                            avx2 or avx512 checks the CPU as it starts
 
 setup:
       --setup [target]      download, verify (SHA-256) and install tools, then exit;

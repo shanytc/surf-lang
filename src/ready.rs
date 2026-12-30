@@ -347,9 +347,9 @@ pub fn making() -> bool {
 /// The levels and processors they're made ahead for. (`-Os` chooses what goes in place of what by the whole program, for the
 /// fewest bytes; `-O0` makes everything as it's written; the assembler built in knows no AVX-512.)
 pub const SETTINGS: [(Opt, Cpu); 6] = [
-    (Opt::O1, Cpu::Sse2),
-    (Opt::O2, Cpu::Sse2),
-    (Opt::O3, Cpu::Sse2),
+    (Opt::O1, Cpu::Any),
+    (Opt::O2, Cpu::Any),
+    (Opt::O3, Cpu::Any),
     (Opt::O1, Cpu::Avx2),
     (Opt::O2, Cpu::Avx2),
     (Opt::O3, Cpu::Avx2),

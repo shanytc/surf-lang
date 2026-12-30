@@ -17,6 +17,10 @@ use crate::fast::{HashMap, HashSet};
 /// What the program knows of its CPU: whether it has AVX2 and FMA (`math.sf`).
 const HAS_FMA: &str = "__sf_cpu_fused";
 
+/// The same global as the code names it: the loops done with AVX2 where there is one ask it too (see
+/// `CodeGen::wider`), in programs without math as well.
+pub const FLAG: &str = "__sf_g___sf_cpu_fused";
+
 pub type Functions = HashMap<String, (Vec<(String, Type)>, Type)>;
 
 /// Whether `name`, a function of `math.sf`, is left as it is: one the code generator makes itself

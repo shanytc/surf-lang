@@ -13,9 +13,9 @@ the tables of SSE2.
 
     python3 scripts/rivals.py                    # every program
     python3 scripts/rivals.py --only intmap,sort # some of them
-    python3 scripts/rivals.py --levels O0,O1,O2,O3,Os --cpus sse2,avx2
+    python3 scripts/rivals.py --levels O0,O1,O2,O3,Os --cpus any,avx2
     python3 scripts/rivals.py --surf path/to/surf.exe --runs 3
-    python3 scripts/rivals.py --levels O2 --cpus sse2 --readme   # and put them in README.md and docs/benchmarks.md
+    python3 scripts/rivals.py --levels O2 --cpus any --readme   # and put them in README.md and docs/benchmarks.md
 
 Rivals that aren't installed are left out. Only the standard library of Python 3.8 or later.
 """
@@ -72,8 +72,11 @@ LEVELS = {
 # (FTLC's -O1 and -O2 are its -O3; Zig has one build for speed and one for size)
 # each kind of CPU: Surf's flags, gcc's, MSVC's and Rust's, and what Blood finds in its environment. (gcc would round a multiplication and an
 # addition once where the CPU can, which prints other last digits than the rest: not here)
+# (`any`: a program that runs on every 64-bit CPU, as each compiler makes one unless told otherwise. Surf's and MSVC's look at the CPU as they run,
+# and do loops with AVX2 (MSVC's with SSE4.2) where it has it; the others' use SSE2 alone. `sse2`: Surf's too)
 CPUS = {
-    "sse2": ([], [], [], [], {"BLOOD_CPU": "generic"}, ["-march=x86-64"], "x86_64"),
+    "any": ([], [], [], [], {"BLOOD_CPU": "generic"}, ["-march=x86-64"], "x86_64"),
+    "sse2": (["--cpu", "sse2"], [], [], [], {"BLOOD_CPU": "generic"}, ["-march=x86-64"], "x86_64"),
     "avx2": (["--cpu", "avx2"], ["-march=x86-64-v3", "-ffp-contract=off"], ["/arch:AVX2"], ["-Ctarget-cpu=x86-64-v3"], {}, ["-march=x86-64-v3", "-ffp-contract=off"], "x86_64_v3"),
 }
 
@@ -219,7 +222,7 @@ def main():
     parser.add_argument("--rivals", help="these rivals only (gcc,msvc,rust,ftlc,zig,blood), with commas between")
     parser.add_argument("--runs", type=int, default=7)
     parser.add_argument("--levels", default="O3,Os", help=f"of {','.join(LEVELS)}, with commas between")
-    parser.add_argument("--cpus", default="sse2,avx2", help=f"of {','.join(CPUS)}, with commas between")
+    parser.add_argument("--cpus", default="any,avx2", help=f"of {','.join(CPUS)}, with commas between")
     parser.add_argument("--core", type=int, default=CORE, help="the core each run is pinned to: a quiet one")
     parser.add_argument("--readme", action="store_true", help="write the tables into docs/benchmarks.md and what they come to into README.md (every program and rival, at one level and for one kind of CPU)")
     parser.add_argument("--saved", action="store_true", help="with --readme: the numbers of the last run, not new ones")
@@ -309,13 +312,22 @@ def compare(surf, programs, level, cpu, times_run, rivals=None):
                     table.append(row)
                 print(" | ".join(rows[0]), file=sys.stderr, flush=True)
     # (the CPU at the head of each column too: every program of a table is made for the same)
-    heading = "| Program | " + " | ".join(f"{name}, {cpu.upper()}" for name, _ in made) + " |\n|---|" + "---:|" * len(made)
+    heading = "| Program | " + " | ".join(f"{name}, {made_for(name, cpu)}" for name, _ in made) + " |\n|---|" + "---:|" * len(made)
     for title, table in (("Milliseconds", times), ("Most memory held, MB", memories), ("Executable file, KB", sizes), ("Milliseconds to build", build_times)):
-        print(f"{title}, -{level}, every program made for {cpu.upper()}:\n\n{heading}")
+        print(f"{title}, -{level}, every program made for {'any 64-bit CPU' if cpu == 'any' else cpu.upper()}:\n\n{heading}")
         print("\n".join("| " + " | ".join(row) + " |" for row in table) + "\n")
-    if cpu == "sse2" and any(name.startswith("MSVC") for name, _ in made):
-        print("(MSVC's own library looks for AVX2 as it runs, to copy memory with; the program's code is SSE2's.)\n")
+    if cpu != "avx2":
+        print(f"({LOOKS})\n")
     return [name for name, _ in made], {"time": times, "memory": memories, "size": sizes, "build": build_times}
+
+
+LOOKS = "SSE2+: the program runs on every 64-bit CPU, and looks as it runs whether it has more: Surf's loops then use AVX2, MSVC's SSE4.2, and its library AVX2. The other compilers' programs use SSE2 alone unless they're told of the CPU."
+
+
+def made_for(name, cpu):
+    """What the programs of the compiler `name` starts with use, at setting `cpu`: at the head of its column."""
+    looks = name.startswith("MSVC") and cpu != "avx2" or name.startswith("Surf") and cpu == "any"
+    return "SSE2+" if looks else {"any": "SSE2"}.get(cpu, cpu.upper())
 
 
 def number(cell):
@@ -377,7 +389,7 @@ def write_readme(measured, level, cpu, times_run):
             lines.append(f"| [{name}]({up}bench/{name}){' ' + varied[0] if varied else ''} | " + " | ".join(cells) + " |")
         return lines
 
-    how = (f"Flags: {flags}, for the same kind of CPU ({cpu.upper()}). Each number is the median of {times_run} runs on one core of the same machine (64-bit Windows); "
+    how = (f"Flags: {flags}, {'each as it makes a program for any 64-bit CPU. ' + LOOKS if cpu == 'any' else f'for the same kind of CPU ({cpu.upper()}).'} Each number is the median of {times_run} runs on one core of the same machine (64-bit Windows); "
            "build times are the quickest of three clean builds (Zig and Blood: one). Rust+ is Rust with what a Rust programmer would change for speed.")
     rows = len(tables["time"])
     front = [f"{rows // 2} programs, each with a variation on other data, so {rows} results for each compiler. Surf against the best of the others in each (a difference below 1% is a tie):", "",

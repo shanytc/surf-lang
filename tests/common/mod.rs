@@ -102,10 +102,34 @@ pub fn levels(target: Target) -> Vec<Opt> {
 /// The instruction sets above SSE2 that `-O3` programs are also checked with (see `cpus`).
 pub const WIDER: [Cpu; 2] = [Cpu::Avx2, Cpu::Avx512];
 
-/// The levels of `--cpu` the tests run programs with: the default, and each wider one this
-/// machine's CPU has (`-O3` on 64-bit targets does loops in vector registers as wide as those).
+/// The levels of `--cpu` the tests run programs with: the default, whose loops are done with AVX2 where the CPU has it,
+/// SSE2 alone, and each wider one this machine's CPU has (`-O3` on 64-bit targets does loops in vector registers as wide
+/// as those).
 pub fn cpus() -> Vec<Cpu> {
-    std::iter::once(Cpu::default()).chain(WIDER.into_iter().filter(|c| *c <= Cpu::native())).collect()
+    [Cpu::default(), Cpu::Sse2].into_iter().chain(WIDER.into_iter().filter(|c| *c <= Cpu::native())).collect()
+}
+
+/// The program `asm`, made for any CPU, as it runs on one without AVX2: what it finds out of its CPU as it starts is
+/// left out (`x64::CodeGen::wider`, `by_cpu`). None if it doesn't ask.
+pub fn without_avx2(asm: &str) -> Option<String> {
+    let mut asks = 0;
+    let mut out = String::with_capacity(asm.len());
+    for line in asm.lines() {
+        let code = line.trim_start();
+        if code.starts_with("mov ") && code.contains("__sf_cpu_fused") && code.ends_with(", ebx") {
+            asks += 1;
+            continue;
+        }
+        if code.starts_with("call") && code.contains("__sf_cpu_has_fma") {
+            asks += 1;
+            out.push_str("    xor eax, eax\n");
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    assert!(asks <= 1, "the processor is asked {asks} times");
+    (asks == 1).then_some(out)
 }
 
 /// Every configuration of `configs`, at each optimization level the tests check (see `levels`),

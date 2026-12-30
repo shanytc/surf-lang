@@ -1,0 +1,86 @@
+// Loops done with AVX2 where the CPU has it and with SSE2 where it hasn't, the same program: every number of
+// elements from none to 300, so that each count of whole rounds of both and each rest comes up.
+
+let gi: [int; 320];
+let gd: [f64; 320];
+
+fn sum8(a: *u8, n: int) -> int { let s = 0; for i in 0..n { s += a[i] as int; } return s; }
+fn most8(a: *u8, n: int) -> int { let m: u8 = 0; for i in 0..n { if a[i] > m { m = a[i]; } } return m as int; }
+fn count8(a: *u8, n: int, k: u8) -> int { let s = 0; for i in 0..n { if a[i] == k { s += 1; } } return s; }
+fn add16(a: *i16, b: *i16, c: *i16, n: int) { for i in 0..n { c[i] = a[i] + b[i]; } }
+fn dot16(a: *i16, b: *i16, n: int) -> int { let s = 0; for i in 0..n { s += a[i] as int * b[i] as int; } return s; }
+fn sum32(a: *int, n: int) -> int { let s = 0; for i in 0..n { s += a[i]; } return s; }
+fn most32(a: *int, n: int) -> int { let m = a[0]; for i in 0..n { if a[i] > m { m = a[i]; } } return m; }
+fn times32(a: *int, c: *int, n: int, k: int) { for i in 0..n { c[i] = a[i] * k + c[i]; } }
+// (called with two arrays, with the same one twice, and with two that are some elements apart)
+fn triple(a: *int, c: *int, n: int) { for i in 0..n { c[i] = a[i] * 3 + 1; } }
+fn shorts(a: *i16, c: *i16, n: int) { for i in 0..n { c[i] = a[i] * 5 as i16; } }
+fn back32(a: *int, c: *int, n: int) { for i in 0..n { c[i] = a[n - 1 - i]; } }
+fn least64(a: *i64, n: int) -> i64 { let m = a[0]; for i in 0..n { if a[i] < m { m = a[i]; } } return m; }
+fn above64(a: *i64, n: int, k: i64) -> i64 { let s: i64 = 0; for i in 0..n { if a[i] > k { s += a[i]; } } return s; }
+fn limit64(a: *i64, c: *i64, n: int, k: i64) { for i in 0..n { let x = a[i]; if x > k { x = k; } c[i] = x; } }
+fn mostf(a: *f32, n: int) -> f32 { let m = a[0]; for i in 0..n { if a[i] > m { m = a[i]; } } return m; }
+fn axpyf(a: *f32, c: *f32, n: int, k: f32) { for i in 0..n { c[i] = a[i] * k + c[i]; } }
+fn limitd(a: *f64, c: *f64, n: int, k: f64) { for i in 0..n { let x = a[i]; if x > k { x = k; } c[i] = x; } }
+fn countd(a: *f64, n: int, k: f64) -> int { let s = 0; for i in 0..n { if a[i] > k { s += 1; } } return s; }
+fn filld(c: *f64, n: int, k: f64) { for i in 0..n { c[i] = k; } }
+
+fn main() {
+    let a8: [u8; 320]; let a16: [i16; 320]; let b16: [i16; 320]; let c16: [i16; 320];
+    let a32: [int; 320]; let c32: [int; 320]; let a64: [i64; 320]; let c64: [i64; 320];
+    let af: [f32; 320]; let cf: [f32; 320]; let ad: [f64; 320]; let cd: [f64; 320];
+    let x = 12345;
+    for i in 0..320 {
+        x = (x * 1103 + 12289) % 65521;
+        a8[i] = (x % 251) as u8; a16[i] = (x - 30000) as i16; b16[i] = (x % 777 - 300) as i16; c16[i] = 0 as i16;
+        a32[i] = (x - 32000) * 30011; c32[i] = i; a64[i] = (x as i64 - 32000) * 4000000007; c64[i] = 0 as i64;
+        af[i] = (x - 32000) as f32 * 0.25; cf[i] = 1.0; ad[i] = (x - 32000) as f64 * 0.125; cd[i] = 0.0;
+        gi[i] = x; gd[i] = x as f64;
+    }
+    let h: u64 = 7;
+    let d = 0.0;
+    for n in 0..301 {
+        h = h * 31 + sum8(&a8[0], n) as u64;
+        h = h * 31 + most8(&a8[0], n) as u64;
+        h = h * 31 + count8(&a8[0], n, a8[5]) as u64;
+        add16(&a16[0], &b16[0], &c16[0], n);
+        h = h * 31 + dot16(&c16[0], &b16[0], n) as u64;
+        h = h * 31 + sum32(&a32[0], n) as u64;
+        h = h * 31 + most32(&a32[0], n) as u64;
+        times32(&a32[0], &c32[0], n, n);
+        h = h * 31 + sum32(&c32[0], 320) as u64;
+        back32(&a32[0], &c32[0], n);
+        h = h * 31 + (c32[0] ^ c32[n div 2] ^ c32[n]) as u64;
+        triple(&a32[0], &c32[0], n);
+        triple(&c32[0], &c32[0], n);
+        triple(&c32[0], &c32[1 + n % 19], n - n % 19);
+        triple(&c32[1 + n % 17], &c32[0], n - n % 17);
+        h = h * 31 + (sum32(&c32[0], 320) ^ c32[n]) as u64;
+        shorts(&a16[1], &c16[n % 3], n);
+        shorts(&c16[0], &c16[0], n);
+        shorts(&c16[0], &c16[n % 19], n);
+        h = h * 31 + dot16(&c16[0], &b16[0], 320) as u64;
+        h = h * 31 + least64(&a64[0], n) as u64;
+        h = h * 31 + above64(&a64[0], n, 1000000007 as i64) as u64;
+        limit64(&a64[0], &c64[0], n, (n as i64 - 100) * 100000000003);
+        h = h * 31 + above64(&c64[0], 320, 0 as i64) as u64;
+        d = d * 0.5 + mostf(&af[0], n) as f64;
+        axpyf(&af[0], &cf[0], n, 0.5);
+        d = d * 0.5 + mostf(&cf[0], 320) as f64;
+        limitd(&ad[0], &cd[0], n, n as f64 * 3.5 - 100.0);
+        d = d * 0.5 + cd[0] + cd[n] + countd(&cd[0], 320, 20.0) as f64;
+        filld(&cd[0], n, d);
+        d = d * 0.5 + cd[n] + countd(&cd[0], 320, d - 1.0) as f64;
+        if n % 50 == 0 { printf("%d %llu %.17g\n", n, h, d); }
+    }
+    // (lengths known as it's compiled: whole rounds, and a rest)
+    let s = 0;
+    for i in 0..64 { s += gi[i]; }
+    for i in 0..67 { s ^= gi[i]; }
+    for i in 3..300 { gi[i] = gi[i] * 3 + 1; }
+    for i in 0..320 { s += gi[i]; }
+    for i in 0..320 { if gd[i] > 60000.0 { gd[i] = 60000.0; } }
+    let m = 0.0;
+    for i in 0..320 { if gd[i] > m { m = gd[i]; } }
+    printf("%d %.17g\n", s, m);
+}

@@ -41,15 +41,13 @@ fn math_is_the_same_on_a_processor_without_fused_multiply_adds() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("math");
     let programs = [("values", "expected.txt"), ("loops", "loops_expected.txt"), ("calls", "calls_expected.txt")];
     let x64 = |target: Target| matches!(target, Target::WINDOWS_X64 | Target::LINUX_X64);
-    let configs: Vec<_> = common::every_level().iter().filter(|c| x64(c.target) && c.opt == Opt::O3 && c.cpu == Cpu::Sse2).copied().collect();
+    let configs: Vec<_> = common::every_level().iter().filter(|c| x64(c.target) && c.opt == Opt::O3 && c.cpu == Cpu::Any).copied().collect();
     let failures: Vec<String> = common::parallel_map(&configs, |c| {
         let mut wrong = Vec::new();
         for (stem, expected) in programs {
             let expected = common::normalise(&std::fs::read(dir.join(expected)).expect(expected));
             let (asm, libs) = common::compile_surf_file_for(&dir.join(format!("{stem}.sf")), &[], c.backend, c.target, c.linker.input_format(), c.opt, c.cpu).expect(stem);
-            let asks = |line: &&str| line.trim_start().starts_with("call") && line.contains("__sf_cpu_has_fma");
-            assert_eq!(asm.lines().filter(asks).count(), 1, "{stem}, {}: the processor is asked once", c.label());
-            let asm: String = asm.lines().map(|line| if asks(&line) { "    xor eax, eax\n".to_string() } else { format!("{line}\n") }).collect();
+            let asm = common::without_avx2(&asm).unwrap_or_else(|| panic!("{stem}, {}: the processor is asked", c.label()));
             let name = format!("math-{stem}-no-fma-{}", c.label().replace(['/', '+'], "-"));
             match common::run_asm_with(&name, &asm, &libs, c.target, c.backend, c.linker) {
                 Ok(out) if common::normalise(out.as_bytes()) == expected => {}

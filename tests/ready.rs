@@ -27,7 +27,7 @@ fn the_same_as_made_for_the_program() {
     let mut programs: Vec<_> = std::fs::read_dir(cases).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "sf")).collect();
     programs.sort();
     assert!(programs.len() > 200, "only {} programs", programs.len());
-    let mut settings: Vec<[&str; 3]> = ["-O1", "-O2", "-O3"].map(|level| [level, "--cpu", "sse2"]).to_vec();
+    let mut settings: Vec<[&str; 3]> = ["-O1", "-O2", "-O3"].map(|level| [level, "--cpu", "any"]).to_vec();
     if common::cpus().contains(&surf_lang::backend::Cpu::Avx2) {
         settings.extend(["-O1", "-O2", "-O3"].map(|level| [level, "--cpu", "avx2"]));
     }

@@ -598,9 +598,25 @@ fn programs_check_the_cpu_they_were_built_for() {
             }
         }
     }
+    // (one for any CPU looks once, for the loops it has with AVX2 too; one for SSE2 has neither, and no program has them
+    // that has no such loop)
+    std::fs::write(dir.join("loop.sf"), "fn total(a: list[int]) -> int { let s = 0; for x in a { s += x; } return s; }\nfn main() { let a: list[int] = []; for i in 0..1000 { a.push(i); } print(total(a)); }\n").unwrap();
+    std::fs::write(dir.join("plain.sf"), "fn main() { print(42); }\n").unwrap();
+    for target in ["windows-x64", "linux-x64"] {
+        for opt in ["-O1", "-O2", "-O3", "-Os"] {
+            for (program, cpu, asks) in [("loop", "any", opt != "-Os"), ("loop", "sse2", false), ("plain", "any", false)] {
+                let name = format!("{program}{target}{opt}{cpu}");
+                let r = surf(&[&format!("{program}.sf"), "-t", target, opt, "--cpu", cpu, "--emit", "asm", "-o", &format!("{name}.asm")], &dir);
+                assert_eq!(r.code, 0, "{name}: {}", r.stderr);
+                let asm = std::fs::read_to_string(dir.join(format!("{name}.asm"))).unwrap() + &std::fs::read_to_string(dir.join(format!("{name}.runtime.asm"))).unwrap_or_default();
+                assert_eq!(asm.contains("ymm"), asks, "{name}: a loop with AVX2");
+                assert_eq!(asm.matches("__sf_cpu_known:").count(), usize::from(asks), "{name}: the CPU looked at once");
+            }
+        }
+    }
     let r = surf(&["prog.sf", "--cpu", "avx3"], &dir);
     assert_eq!(r.code, 2);
-    assert!(r.stderr.contains("unknown cpu `avx3` (expected sse2, avx2, avx512 or native)"), "{}", r.stderr);
+    assert!(r.stderr.contains("unknown cpu `avx3` (expected any, sse2, avx2, avx512 or native)"), "{}", r.stderr);
 }
 
 /// `--no-checks`: the program runs the same (its indexes are in range, its divisors aren't 0),

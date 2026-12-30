@@ -1,6 +1,6 @@
 """The common tasks (reading numbers, JSON, sorting, CSV) in Surf, C, Rust and Blood, measured the same way.
 
-    python bench/tasks/run.py --surf PATH [--runs 5] [--core 24] [--cpus sse2,avx2] [--out FILE.json]
+    python bench/tasks/run.py --surf PATH [--runs 5] [--core 24] [--cpus any,avx2] [--out FILE.json]
 
 Each program works on text or numbers it makes itself in memory (no files, no network), does its work once untimed and then
 some times over, and prints a checksum of what came out: they must all print the same. The programs run in turns, pinned to
@@ -35,9 +35,10 @@ EXE = ".exe" if WINDOWS else ""
 def builds(surf, cpu):
     """What to build: name -> (command for tasks, command for json, environment, folder to run in); a command may be None."""
     made = {}
-    surf_cpu = {"sse2": [], "avx2": ["--cpu", "avx2"]}[cpu]
-    c_cpu = {"sse2": [], "avx2": ["-march=native"]}[cpu]
-    rust_cpu = {"sse2": [], "avx2": ["-Ctarget-cpu=native"]}[cpu]
+    # (`any`: as each compiler makes a program for every 64-bit CPU. Surf's looks whether the CPU has AVX2, as MSVC's does for SSE4.2)
+    surf_cpu = {"any": [], "sse2": ["--cpu", "sse2"], "avx2": ["--cpu", "avx2"]}[cpu]
+    c_cpu = {"any": [], "sse2": [], "avx2": ["-march=native"]}[cpu]
+    rust_cpu = {"any": [], "sse2": [], "avx2": ["-Ctarget-cpu=native"]}[cpu]
 
     def surf_build(*flags):
         return lambda p, out: [surf, "--clean", *flags, *surf_cpu, "-o", out, str(HERE / f"{p}.sf")]
@@ -149,7 +150,7 @@ def main():
     a.add_argument("--surf", required=True)
     a.add_argument("--runs", type=int, default=5)
     a.add_argument("--core", type=int, default=24)
-    a.add_argument("--cpus", default="sse2,avx2")
+    a.add_argument("--cpus", default="any,avx2")
     a.add_argument("--out")
     a = a.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
