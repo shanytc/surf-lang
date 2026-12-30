@@ -21065,6 +21065,8 @@ enum Move {
 struct VectorCode {
     cpu: Cpu,
     lines: Vec<String>,
+    /// a register no round writes, 0 before the first, for an instruction that waits for one it makes nothing of
+    quiet: Option<usize>,
 }
 
 impl VectorCode {
@@ -21135,10 +21137,24 @@ impl VectorCode {
                     && names(line) == 1 + usize::from(given)
                     && (given || users.next().is_none_or(|n| writes(&self.lines[n]) && names(&self.lines[n]) == 1))
             });
-            match used.or(ordered) {
+            // (one that swaps its halves: `vperm2i128 ymm1, ymm1, ymm1, 1`. What it reads from memory is its second number, and it
+            // waits for its first too, whichever halves it takes)
+            let mut users = (i + 1..self.lines.len()).filter(|j| names(&self.lines[*j]) > 0);
+            let swapped = users.next().filter(|j| {
+                let line = &self.lines[*j];
+                let given = writes(line);
+                self.quiet.is_some()
+                    && line.starts_with("vperm2i128 ")
+                    && line.ends_with(&format!(", {register}, {register}, 1"))
+                    && names(line) == 2 + usize::from(given)
+                    && (given || users.next().is_none_or(|n| writes(&self.lines[n]) && names(&self.lines[n]) == 1))
+            });
+            match used.or(ordered).or(swapped) {
                 Some(j) => {
                     let line = &mut self.lines[j];
-                    if line.ends_with(&register) {
+                    if let (Some(quiet), Some(to)) = (self.quiet, line.strip_suffix(&format!(", {register}, {register}, 1"))) {
+                        *line = format!("{to}, ymm{quiet}, {place}, 35");
+                    } else if line.ends_with(&register) {
                         line.truncate(line.len() - register.len());
                         line.push_str(&place);
                     } else {
@@ -22104,11 +22120,18 @@ impl Emit<'_, '_, '_> {
             if part.get() != 0 { emit.sized(part.get() as u8, &mem) } else { sized(mem) }
         };
         let reg = |n: usize| VectorCode::reg(width, n);
-        let mut code = VectorCode { cpu, lines: Vec::new() };
+        let mut code = VectorCode { cpu, lines: Vec::new(), quiet: None };
         // which values change from round to round
         let rounds = lane_rounds(&k.values);
         // (each value's register, and those after them, the folds')
         let (place, first_fold) = k.registers();
+        // (the last of those a function needn't give back as they were, if neither they nor what comes from the round before
+        // is in it)
+        let swaps = |v: &Lanes| matches!(v, Lanes::Joined("perm2i128", a, b, 1) if a == b && matches!(k.values[*a], Lanes::Load(_)));
+        if first_fold + k.turns(first_fold, self.f.small) * k.folds.len() <= 5 && k.lag.is_none() && k.values.iter().any(swaps) {
+            code.quiet = Some(5);
+            code.line("vpxor xmm5, xmm5, xmm5".to_string());
+        }
         let value = |emit: &Self, code: &mut VectorCode, v: usize| { let i = place[v]; match &k.values[v] {
             Lanes::Load(array) if part.get() != 0 => code.part_read(part.get(), i, element(emit, *array)),
             Lanes::Load(array) => code.line(format!("{moving} {}, {}", reg(i), element(emit, *array))),
@@ -22598,9 +22621,8 @@ impl Emit<'_, '_, '_> {
                 // (r11 is no further than that, or it was compared with that just now)
                 self.emit(&format!("je {ending}"));
             }
-            if self.f.small || turns == 1 {
-                self.emit("align 32");
-            }
+            // (after several rounds a turn too: with fewer than two such turns this is where they're all done)
+            self.emit("align 32");
             self.cg.place_label(&top);
             if k.stores.is_empty() {
                 folding(self, &mut code, 0);

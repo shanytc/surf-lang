@@ -1007,44 +1007,6 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
     }
 }
 
-/// `plan` with only the values something's made of.
-pub(super) fn needed(plan: &mut Plan) {
-    let mut used = vec![false; plan.values.len()];
-    for of in plan.stores.iter().map(|(_, v)| *v).chain(plan.folds.iter().map(|(.., v)| *v)).chain(plan.after.iter().filter_map(|a| a.second.map(|(_, v, _)| v))) {
-        used[of] = true;
-    }
-    for i in (0..plan.values.len()).rev().collect::<Vec<_>>() {
-        if used[i] {
-            match plan.values[i] {
-                LanesOf::Plain(_, a, b) | LanesOf::Bin(_, a, b) => {
-                    used[a] = true;
-                    used[b] = true;
-                }
-                LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Running(_, a) => used[a] = true,
-                _ => {}
-            }
-        }
-    }
-    let mut place = vec![0; used.len()];
-    let mut kept = 0;
-    for (i, used) in used.iter().enumerate() {
-        place[i] = kept;
-        kept += usize::from(*used);
-    }
-    let mut each = used.iter();
-    plan.values.retain(|_| *each.next().unwrap_or(&false));
-    for value in &mut plan.values {
-        match value {
-            LanesOf::Plain(_, a, b) | LanesOf::Bin(_, a, b) => (*a, *b) = (place[*a], place[*b]),
-            LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Running(_, a) => *a = place[*a],
-            _ => {}
-        }
-    }
-    plan.stores.iter_mut().for_each(|(_, v)| *v = place[*v]);
-    plan.folds.iter_mut().for_each(|(.., v)| *v = place[*v]);
-    plan.after.iter_mut().filter_map(|a| a.second.as_mut()).for_each(|(_, v, _)| *v = place[*v]);
-}
-
 impl Lower<'_, '_> {
     /// The loop with this condition, body and step as a kernel over bytes or 16-bit numbers (see the top of this file).
     pub(super) fn small_plan<'e>(&self, cond: &'e Option<Expr>, body: &'e [IRNode], step: &'e [IRNode]) -> Option<Plan<'e>> {
@@ -1088,7 +1050,7 @@ impl Lower<'_, '_> {
             }
             plan.held = held;
             plan.turn_round(self.cg.cpu)?;
-            needed(&mut plan);
+            plan.only_used();
             if !self.kept_apart(&plan) {
                 continue;
             }

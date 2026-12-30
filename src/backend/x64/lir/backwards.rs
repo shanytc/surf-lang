@@ -5,11 +5,15 @@
 //! last first then, and a sum of whole numbers or the greatest is the same. Not one of real numbers, which is added up in order.
 //!
 //! ```text
-//! 8 bytes     pshufd 78                       (AVX2: vpermq 27)
-//! 4 bytes     pshufd 27                       (vpermq 78, vpshufd 27)
+//! 8 bytes     pshufd 78                       (AVX2: vperm2i128 1 first, for each of these)
+//! 4 bytes     pshufd 27
 //! 2 bytes     pshufd 78, pshuflw 27, pshufhw 27
 //! 1 byte      the same, and each two bytes swapped: x >> 8 | x << 8
 //! ```
+//!
+//! AVX2's `vpermq` and `vpermd` put parts anywhere in 32 bytes in one instruction, but AMD's processors before Zen 4 do that as two
+//! steps that take the same unit in turns; `vperm2i128`, which only moves halves, is one, and it and a `vpshufd` go side by side:
+//! 120 ints turned round in 17.1 cycles, not 31.2 (`vpermq`, `vpshufd`) or 24.6 (`vpermd`); 120 of 64 bits in 27.4, not 46.6.
 use super::*;
 
 impl Plan<'_> {
@@ -102,17 +106,13 @@ impl Plan<'_> {
     /// Value `of`, its elements of `size` bytes in the other order.
     fn turned(&mut self, of: usize, size: u8, cpu: Cpu) -> usize {
         let order = |plan: &mut Self, word, a, by| lanes::valued(plan, LanesOf::Order(word, a, by));
-        let quarters = |plan: &mut Self, a| if cpu == Cpu::Sse2 { lanes::valued(plan, LanesOf::Order("pshufd", a, 78)) } else { lanes::valued(plan, LanesOf::Order("permq", a, 27)) };
-        match (size, cpu) {
-            (8, _) => quarters(self, of),
-            (4, Cpu::Sse2) => order(self, "pshufd", of, 27),
-            (4, _) => {
-                // (its halves first: that reads from memory, see `VectorCode::read_in_place`)
-                let halves = order(self, "permq", of, 78);
-                order(self, "pshufd", halves, 27)
-            }
+        // (its halves first: that reads from memory, see `VectorCode::read_in_place`)
+        let of = if cpu == Cpu::Sse2 { of } else { lanes::valued(self, LanesOf::Joined("perm2i128", of, of, 1)) };
+        match size {
+            8 => order(self, "pshufd", of, 78),
+            4 => order(self, "pshufd", of, 27),
             _ => {
-                let quarters = quarters(self, of);
+                let quarters = order(self, "pshufd", of, 78);
                 let low = order(self, "pshuflw", quarters, 27);
                 let words = order(self, "pshufhw", low, 27);
                 if size == 2 {

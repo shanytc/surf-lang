@@ -633,7 +633,7 @@ impl Lower<'_, '_> {
             return None;
         }
         plan.turn_round(self.cg.cpu)?;
-        smalls::needed(&mut plan);
+        plan.only_used();
         self.kept_apart(&plan).then_some(plan)
     }
 
