@@ -39,44 +39,49 @@ pub fn build_in(nodes: &mut [IRNode], functions: &Functions) -> Option<Functions
                 }
             }
         }
-        for node in nodes.iter_mut() {
-            let IRNode::Function { name, params, body, .. } = node else { continue };
-            if let Some(constants) = told.get(name.as_str()) {
-                let mut values: HashMap<String, Expr> = HashMap::default();
-                let mut start = Vec::new();
-                for (i, constant) in constants {
-                    let (param, ty) = &params[*i];
-                    let var = variable(name, param);
-                    let value = match constant {
-                        Constant::Value(e) => e.clone(),
-                        // (a 64-bit number is in memory here: a place of the function's own)
-                        Constant::Wide(n, changes) => {
-                            let own = format!("{var}.told");
-                            let at = Expr::Cast { expr: Part::new(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(own.clone())) }), ty: ty.clone() };
-                            start.push(IRNode::VarDecl(vec![Local { name: own.clone(), ty: Type::Array(Box::new(Type::U8), 8), init: None, data: None }]));
-                            let number = |n: i32| Expr::Literal(Literal::Int(n.into()));
-                            start.push(IRNode::Eval(match i32::try_from(*n) {
-                                Ok(n) => Expr::Call { name: "__sf_wide_from_int".to_string(), args: vec![at.clone(), number(n)] },
-                                Err(_) => Expr::Call { name: "__sf_wide_set".to_string(), args: vec![at.clone(), number(*n as i32), number((*n >> 32) as i32)] },
-                            }));
-                            if !changes {
-                                kept.insert(own, *n);
+        let wide = crate::fast::parts_mut(nodes, |part| {
+            let mut wide: Vec<(String, i64)> = Vec::new();
+            for node in part {
+                let IRNode::Function { name, params, body, .. } = node else { continue };
+                if let Some(constants) = told.get(name.as_str()) {
+                    let mut values: HashMap<String, Expr> = HashMap::default();
+                    let mut start = Vec::new();
+                    for (i, constant) in constants {
+                        let (param, ty) = &params[*i];
+                        let var = variable(name, param);
+                        let value = match constant {
+                            Constant::Value(e) => e.clone(),
+                            // (a 64-bit number is in memory here: a place of the function's own)
+                            Constant::Wide(n, changes) => {
+                                let own = format!("{var}.told");
+                                let at = Expr::Cast { expr: Part::new(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(own.clone())) }), ty: ty.clone() };
+                                start.push(IRNode::VarDecl(vec![Local { name: own.clone(), ty: Type::Array(Box::new(Type::U8), 8), init: None, data: None }]));
+                                let number = |n: i32| Expr::Literal(Literal::Int(n.into()));
+                                start.push(IRNode::Eval(match i32::try_from(*n) {
+                                    Ok(n) => Expr::Call { name: "__sf_wide_from_int".to_string(), args: vec![at.clone(), number(n)] },
+                                    Err(_) => Expr::Call { name: "__sf_wide_set".to_string(), args: vec![at.clone(), number(*n as i32), number((*n >> 32) as i32)] },
+                                }));
+                                if !changes {
+                                    wide.push((own, *n));
+                                }
+                                at
                             }
-                            at
-                        }
-                    };
-                    values.insert(var, value);
+                        };
+                        values.insert(var, value);
+                    }
+                    super::cells::exprs_mut(body, &mut |e| put(e, &values));
+                    body.splice(0..0, start);
+                    without(params, constants);
                 }
-                super::cells::exprs_mut(body, &mut |e| put(e, &values));
-                body.splice(0..0, start);
-                without(params, constants);
+                each_call_mut(body, &mut |name, args| {
+                    if let Some(constants) = told.get(name) {
+                        without(args, constants);
+                    }
+                });
             }
-            each_call_mut(body, &mut |name, args| {
-                if let Some(constants) = told.get(name) {
-                    without(args, constants);
-                }
-            });
-        }
+            wide
+        });
+        kept.extend(wide.into_iter().flatten());
     }
     now
 }
@@ -262,14 +267,15 @@ fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<String, i64>) ->
     let mut said: HashMap<&str, (&[(String, Type)], Vec<Said>)> = HashMap::default();
     // (which are 64-bit numbers, handed over by their place)
     let wide = |name: &str, i: usize, (param, ty): &(String, Type)| is_place(ty) && functions.get(&written(name)).and_then(|(all, _)| all.get(i)).is_some_and(|(p, t)| p == param && is_wide(t));
-    for n in nodes {
-        if let IRNode::Function { name, params, body, .. } = n
-            && !params.is_empty()
-            && !body.is_empty()
-            && !crate::ready::stands_in(body)
-            && may(name)
-        {
-            let changed = changed(body);
+    let changes = crate::fast::parts(nodes, |part| {
+        let changes = part.iter().map(|n| match n {
+            IRNode::Function { name, params, body, .. } if !params.is_empty() && !body.is_empty() && !crate::ready::stands_in(body) && may(name) => Some(changed(body)),
+            _ => None,
+        });
+        changes.collect::<Vec<_>>()
+    });
+    for (n, changed) in nodes.iter().zip(changes.into_iter().flatten()) {
+        if let (IRNode::Function { name, params, .. }, Some(changed)) = (n, changed) {
             said.insert(name, (params, params.iter().map(|(p, _)| if changed.contains(&variable(name, p)) { Said::More } else { Said::Nothing }).collect()));
         }
     }

@@ -88,22 +88,23 @@ impl Ctx<'_> {
 }
 
 /// Program `nodes` with the brackets of its maps made calls of their methods.
-pub fn brackets(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
+pub fn brackets(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     // (lists too, for their `==`)
     if !defs.structs.iter().any(|s| s.name.starts_with("Map<") || s.name.starts_with("Set<") || s.name.starts_with("List<") || super::tuples::size(&s.name).is_some()) && defs.says.is_empty() {
         return nodes;
     }
-    let types = Types::infer_with(&nodes, HashMap::default(), defs);
-    nodes
-        .into_iter()
-        .map(|node| match node {
-            IRNode::Function { name, params, return_type, body } => {
-                let mut ctx = Ctx { types: &types, returns: Ty::from_declared(&return_type), before: Vec::new(), function: name.clone(), made: 0 };
-                IRNode::Function { name, params, return_type, body: stmts(body, &mut ctx) }
+    let mut types = Types::infer_with(&nodes, HashMap::default(), defs);
+    types.share();
+    super::optimize::on_threads(&mut nodes, &types, |types, part| {
+        for node in part {
+            if let IRNode::Function { name, return_type, body, .. } = node {
+                let mut ctx = Ctx { types, returns: Ty::from_declared(return_type), before: Vec::new(), function: name.clone(), made: 0 };
+                *body = stmts(std::mem::take(body), &mut ctx);
             }
-            other => other,
-        })
-        .collect()
+        }
+        true
+    });
+    nodes
 }
 
 fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {

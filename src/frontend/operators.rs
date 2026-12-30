@@ -360,13 +360,21 @@ pub fn shown(method: &str) -> String {
 
 /// The program `nodes` with every operator of a struct the call of its method (see the module's
 /// documentation); as it is if no struct has one.
-pub fn expand(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
+pub fn expand(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     if !used(defs) {
         return nodes;
     }
-    let types = Types::infer_with(&nodes, HashMap::default(), defs);
-    let mut x = Expand { types: &types, defs, func: String::new(), kept: 0 };
-    nodes.iter().map(|n| x.node(n)).collect()
+    let mut types = Types::infer_with(&nodes, HashMap::default(), defs);
+    types.share();
+    super::optimize::on_threads(&mut nodes, &types, |types, part| {
+        for node in part {
+            if let IRNode::Function { name, body, .. } = node {
+                *body = Expand { types, defs, func: name.clone(), kept: 0 }.nodes(body);
+            }
+        }
+        true
+    });
+    nodes
 }
 
 struct Expand<'t> {

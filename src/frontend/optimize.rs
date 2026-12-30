@@ -224,7 +224,7 @@ pub fn optimize(mut program: Vec<IRNode>, types: &Types) -> Vec<IRNode> {
 
 /// `work` on the parts of `program` (see `fast::parts_mut`), each with types of its own that say what `types` do;
 /// whether any of them said yes.
-fn on_threads(program: &mut [IRNode], types: &Types, work: impl Fn(&Types, &mut [IRNode]) -> bool + Sync) -> bool {
+pub(super) fn on_threads(program: &mut [IRNode], types: &Types, work: impl Fn(&Types, &mut [IRNode]) -> bool + Sync) -> bool {
     let threads = crate::fast::threads(program.len(), 500);
     if threads < 2 {
         return work(types, program);
