@@ -22,6 +22,7 @@
 //! Windows and ~/.local/share/surf/tools elsewhere.
 
 use crate::backend::{library_for, Arch, Backend, Format, Os, Target};
+use crate::backend::dialect::Syntax;
 use crate::frontend::runtime::is_shared_library;
 use crate::fast::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -388,9 +389,14 @@ pub fn is_big(own: &str) -> bool {
     own.len() / PART >= 2
 }
 
-/// Whether a program with so much code and data can be: what else there is in its assembly isn't known yet.
-pub fn may_be_big(bytes: usize) -> bool {
-    bytes >= PART
+/// Whether code in this syntax for `target` is ever cut in parts.
+fn has_parts(syntax: Syntax, target: Target) -> bool {
+    target.is_64_bit() && syntax != Syntax::Fasm && target.os != Os::MacOs
+}
+
+/// Whether a program with so much code and data may be made in parts: what else there is in its assembly isn't known yet.
+pub(crate) fn may_have_parts(bytes: usize, syntax: Syntax, target: Target) -> bool {
+    bytes >= PART && has_parts(syntax, target)
 }
 
 /// A big program's own assembly in parts, each to be assembled into an object of its own, all at once: the
@@ -401,7 +407,7 @@ pub fn code_parts(backend: Backend, target: Target, own: &str) -> Vec<String> {
     let whole = || vec![own.to_string()];
     let masm = backend == Backend::MASM32;
     let n = (own.len() / PART).min(64);
-    if !is_big(own) || !target.is_64_bit() || !(masm || backend == Backend::NASM) || target.os == Os::MacOs {
+    if !is_big(own) || !has_parts(backend.syntax(), target) {
         return whole();
     }
     let sections = if masm { crate::backend::dialect::MASM_CODE } else { ["\nsection .text\n"; 2] };

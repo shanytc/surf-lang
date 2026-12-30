@@ -887,7 +887,7 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
     let split = split && !runtime_code.is_empty();
     let mut asm = dialect.file_header(&externs, &libraries);
     // (a big program's code is cut in parts, each of which names the others' functions and the data)
-    let parts = crate::toolchain::may_be_big(cg.out.len() + cg.literals.iter().map(|l| l.len() * 5).sum::<usize>());
+    let parts = crate::toolchain::may_have_parts(cg.out.len() + cg.literals.iter().map(|l| l.len() * 5).sum::<usize>(), dialect.syntax, dialect.target);
     if split || !ready_symbols.is_empty() || parts {
         asm.push_str(&dialect.imports(&runtime_symbols, &[]));
         asm.push_str(&dialect.imports(&ready_symbols, &[]));

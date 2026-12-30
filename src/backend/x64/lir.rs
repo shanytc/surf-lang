@@ -22079,8 +22079,7 @@ impl Emit<'_, '_, '_> {
         Some(match cpu {
             Cpu::Avx2 if bits >> 32 == bits & 0xFFFF_FFFF => format!("vpbroadcastd ymm{n}, {}", self.sized(4, &place)),
             Cpu::Avx2 => format!("vpbroadcastq ymm{n}, {}", self.sized(8, &place)),
-            _ if self.cg.d.syntax == Syntax::Masm => format!("movdqu xmm{n}, xmmword ptr {place}"),
-            _ => format!("movdqu xmm{n}, {place}"),
+            _ => format!("movdqu xmm{n}, {}", self.sized(16, &place)),
         })
     }
 
