@@ -665,6 +665,9 @@ struct Visits {
     hintable: bool,
 }
 
+/// How many functions are worth a thread of their own (see `fast::threads`).
+const LEAST: usize = 200;
+
 /// See `Types::outer`.
 #[derive(Debug, Default)]
 struct Outer {
@@ -691,6 +694,18 @@ impl Types {
     }
 
     fn build(nodes: &[IRNode], autos: HashMap<String, Expr>, defs: &Defs, written: bool) -> Types {
+        let optionals = defs.optionals.read().unwrap().len();
+        if let Some(t) = Types::build_at(nodes, &autos, defs, written, true) {
+            return t;
+        }
+        defs.optionals.write().unwrap().truncate(optionals);
+        Types::build_at(nodes, &autos, defs, written, false).expect("types worked out in order")
+    }
+
+    /// `build`; if `apart`, most functions on several threads, where that's worth it (`None` if one of them turns out to
+    /// say something of what others see: it's all to be done in order then).
+    fn build_at(nodes: &[IRNode], autos: &HashMap<String, Expr>, defs: &Defs, written: bool, apart: bool) -> Option<Types> {
+        let autos = autos.clone();
         // (what's been lowered has no vectors, nor operators of structs)
         let vectors = written && super::vectors::used(nodes, defs);
         let mut t = Types { autos, defs: Arc::new(defs.clone()), written, vectors: vectors || super::operators::used(defs), ..Types::default() };
@@ -749,10 +764,14 @@ impl Types {
         }
 
         (t.params, t.returns, t.fixed_returns) = (Arc::new(params_of), Arc::new(returns), Arc::new(fixed_returns));
-        if t.apart(nodes) {
-            t.finish_fields();
-            return t;
-        }
+        // (those that others may learn from, or learn from others, first: see `tied`)
+        let all = nodes;
+        let tied = if apart { t.tied(nodes) } else { None };
+        let first: Vec<&IRNode> = match &tied {
+            Some(tied) => nodes.iter().zip(tied).filter(|(n, tied)| **tied || matches!(n, IRNode::VarDecl(_))).map(|(n, _)| n).collect(),
+            None => nodes.iter().collect(),
+        };
+        let nodes = &first[..];
         for n in nodes {
             if let IRNode::Function { body, .. } = n {
                 t.declare_locals(body);
@@ -806,19 +825,52 @@ impl Types {
                 }
             }
         }
+        if let Some(tied) = &tied
+            && !t.apart(all, tied)
+        {
+            return None;
+        }
         t.finish_fields();
-        t
+        Some(t)
     }
 
-    /// The program's functions each looked at on their own, on several threads: right if none finds out anything
-    /// others can see, which is so where parameters, results and globals have their types written. If one
-    /// does, nothing is kept, and it's all to be done in order. Whether it was done.
-    fn apart(&mut self, nodes: &[IRNode]) -> bool {
-        let functions: Vec<(&String, &Vec<IRNode>)> = nodes.iter().filter_map(|n| match n { IRNode::Function { name, body, .. } => Some((name, body)), _ => None }).collect();
-        let threads = crate::fast::threads(functions.len(), 200);
-        if threads < 2 || !self.autos.is_empty() || functions.iter().any(|(name, _)| name.starts_with("__sf_lambda")) {
-            return false;
+    /// Which of the program's functions may say something of what others see, or learn it from them: lambdas and those they're
+    /// written in, which have variables in common, what the globals start with, and those with a parameter or a result whose type isn't written. The
+    /// others can be looked at each on their own, once these are done: see `apart`. `None` if that isn't worth it.
+    fn tied(&self, nodes: &[IRNode]) -> Option<Vec<bool>> {
+        let functions = nodes.iter().filter(|n| matches!(n, IRNode::Function { .. })).count();
+        if crate::fast::threads(functions, LEAST) < 2 || !self.autos.is_empty() {
+            return None;
         }
+        let lambdas = nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if name.starts_with("__sf_lambda")));
+        let tied = crate::fast::parts(nodes, |part| {
+            let tied = part.iter().map(|n| {
+                let IRNode::Function { name, params, return_type, body } = n else { return false };
+                if name.starts_with("__sf_lambda") || name == super::parser::GLOBALS_FUNCTION || return_type.has_holes() || params.iter().any(|(_, ty)| ty.has_holes()) {
+                    return true;
+                }
+                // (the runtime's own have none)
+                if !lambdas || super::runtime::written(name) {
+                    return false;
+                }
+                let found = std::cell::Cell::new(false);
+                super::optimize::visit(body, &mut |_| {}, &mut |e| {
+                    found.set(found.get() || matches!(e, Expr::Call { name, .. } if name == structs::CLOSURE || name == structs::FUNCTION) || matches!(e, Expr::Variable(v) if v.starts_with("__sf_lambda")));
+                });
+                found.get()
+            });
+            tied.collect::<Vec<bool>>()
+        });
+        Some(tied.into_iter().flatten().collect())
+    }
+
+    /// The program's functions but those `tied`, which are done, each looked at on its own, on several threads: right if none
+    /// finds out anything others can see, which is so where parameters, results and globals have their types written. If one
+    /// does, nothing is kept, and it's all to be done in order. Whether it was done.
+    fn apart(&mut self, nodes: &[IRNode], tied: &[bool]) -> bool {
+        let functions: Vec<(&String, &Vec<IRNode>)> =
+            nodes.iter().zip(tied).filter_map(|(n, tied)| match n { IRNode::Function { name, body, .. } if !tied => Some((name, body)), _ => None }).collect();
+        let threads = crate::fast::threads(functions.len(), LEAST);
         let optionals = self.defs.optionals.read().unwrap().len();
         let outer = Arc::new(Outer { vars: std::mem::take(&mut self.vars), fixed: std::mem::take(&mut self.fixed) });
         let start = |t: &Types| Types {
@@ -830,26 +882,24 @@ impl Types {
             fields: t.fields.clone(),
             written: t.written,
             vectors: t.vectors,
+            new_maps: t.new_maps.clone(),
+            new_sets: t.new_sets.clone(),
+            new_generics: t.new_generics.clone(),
             ..Types::default()
         };
-        let mut globals = start(self);
-        for hints in [false, true] {
-            globals.hints = hints;
-            nodes.iter().filter(|n| matches!(n, IRNode::VarDecl(_))).for_each(|n| globals.stmt("", n));
-        }
-        // (each thread takes the next few functions as it's done with some)
+        // (each thread takes the next few functions as it's done with some: some are a hundred times as long as others)
+        let few = (functions.len() / (threads * 32)).clamp(1, 16);
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let shared = std::sync::atomic::AtomicBool::new(globals.found_shared > 0);
+        let shared = std::sync::atomic::AtomicBool::new(false);
         let starts: Vec<Mutex<Option<Types>>> = (0..threads).map(|_| Mutex::new(Some(start(self)))).collect();
         let found = crate::fast::abreast(threads, |i| {
-            const FEW: usize = 16;
             let mut t = starts[i].lock().unwrap().take().expect("one each");
             loop {
-                let from = next.fetch_add(FEW, Ordering::Relaxed);
+                let from = next.fetch_add(few, Ordering::Relaxed);
                 if from >= functions.len() || shared.load(Ordering::Relaxed) {
                     return t;
                 }
-                for (name, body) in &functions[from..functions.len().min(from + FEW)] {
+                for (name, body) in &functions[from..functions.len().min(from + few)] {
                     t.declare_locals(body);
                     t.current = Some((*name).clone());
                     for hints in [false, true] {
@@ -894,7 +944,6 @@ impl Types {
             kept = false;
         }
         drop(made);
-        drop(globals);
         drop(starts);
         if kept {
             let mut found = found;
@@ -919,7 +968,13 @@ impl Types {
                     fixed.into_iter().for_each(|f| all.extend(f));
                 });
                 self.vars.reserve(vars.iter().map(|v| v.len()).sum());
-                vars.into_iter().for_each(|v| self.vars.extend(v));
+                for (var, ty) in vars.into_iter().flatten() {
+                    // (copies of a function have its variables' names, and find them the same: see `known::copied`)
+                    match self.vars.entry(var) {
+                        std::collections::hash_map::Entry::Occupied(before) => kept &= *before.get() == ty,
+                        std::collections::hash_map::Entry::Vacant(place) => _ = place.insert(ty),
+                    }
+                }
             });
             self.hints = true;
         } else {
@@ -2357,7 +2412,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             var.strip_prefix(current).is_some_and(|rest| rest.starts_with('_')) && !var.match_indices('_').any(|(i, _)| i > current.len() && var[i..] != *VAR_NAME_EXTENSION && self.params.contains_key(&var[..i]))
         };
         match (&self.current, var) {
-            (Some(current), Some(var)) if own(current, var) && !self.outer.as_ref().is_some_and(|_| self.params.get(current).is_some_and(|p| p.iter().any(|p| p == var))) => self.found_here = true,
+            (Some(current), Some(var)) if (own(current, var) || super::known::copied(current).is_some_and(|of| own(of, var))) && !self.outer.as_ref().is_some_and(|_| self.params.get(current).is_some_and(|p| p.iter().any(|p| p == var))) => self.found_here = true,
             _ => {
                 self.found_here = true;
                 self.found_shared += 1;

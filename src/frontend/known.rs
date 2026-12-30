@@ -85,6 +85,14 @@ fn named(e: &Expr) -> Option<Named> {
     Some(Named { function: function.clone(), lambda, sees: args.len() > 1 })
 }
 
+/// What's between a function's name and the lambda's (or the function's) that a copy of it calls itself.
+const WITH: &str = "__with_";
+
+/// The function that `name` is a copy of, if it's one (see `copies`): its variables have that one's names.
+pub fn copied(name: &str) -> Option<&str> {
+    name.split_once(WITH).map(|(of, _)| of)
+}
+
 /// `nodes` with those copies, which `functions` gets the signatures of.
 pub fn copies(mut nodes: Vec<IRNode>, functions: &mut super::lower::Functions, defs: &mut Defs, copies: Copies) -> Vec<IRNode> {
     if copies == Copies::None {
@@ -521,7 +529,7 @@ impl Made<'_, '_> {
             None => {
                 let mut copy = name.clone();
                 for what in given.iter().flatten() {
-                    copy.push_str("__with_");
+                    copy.push_str(WITH);
                     copy.push_str(&what.function);
                 }
                 all.push((given.clone(), copy.clone()));
