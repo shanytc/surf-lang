@@ -1,0 +1,83 @@
+// Lists a function made itself, their address and count in registers through a loop that also works on them in vector
+// registers: while they grow (and move), shrink, have a second name, or are another's in the next round.
+fn total(xs: list[int], n: int) -> int { let s = 0; for i in 0..n { s += xs[i]; } return s; }
+fn add(xs: list[int], by: int) { for i in 0..xs.len() { xs[i] += by; } }
+fn sum(a: list[f32], b: list[f32], n: int) -> f32 { let s: f32 = 0.0; for i in 0..n { s += a[i] * b[i]; } return s; }
+fn into(c: list[int], a: list[int], b: list[int], n: int) { for i in 0..n { c[i] = a[i] * 3 + b[i]; } }
+
+fn grows() {
+    let xs: list[int] = [];
+    let seen = 0;
+    for r in 0..200 {
+        xs.push(r * 7 % 31);
+        if r % 3 == 0 { xs.push(r); }
+        add(xs, r % 5);
+        seen = (seen * 31 + total(xs, xs.len())) % 1000003;
+    }
+    printf("%d %d\n", seen, xs.len());
+}
+
+fn shrinks() {
+    let xs: list[int] = [];
+    let ys: list[int] = [];
+    for i in 0..300 { xs.push(i * i % 97); ys.push(i); }
+    let seen = 0;
+    while xs.len() > 3 {
+        seen = (seen * 31 + total(xs, xs.len())) % 1000003;
+        let last = xs.pop();
+        ys[xs.len()] = last;
+        if xs.len() % 4 == 1 { ys.push(xs[0]); }
+        into(xs, xs, ys, xs.len());
+        for i in 0..xs.len() { xs[i] = xs[i] % 1009; }
+    }
+    printf("%d %d %d\n", seen, xs.len(), total(ys, ys.len()));
+}
+
+fn renamed() {
+    let xs: list[int] = [];
+    let zs: list[int] = [];
+    for i in 0..50 { xs.push(i); zs.push(100 - i); }
+    let same = xs;
+    let either = xs;
+    let seen = 0;
+    for r in 0..100 {
+        same.push(r);
+        either = r % 2 == 0 ? xs : zs;
+        either.push(r % 9);
+        add(either, 1);
+        seen = (seen * 31 + total(xs, xs.len()) + total(zs, zs.len()) * 3) % 1000003;
+    }
+    printf("%d %d %d %d\n", seen, xs.len(), same.len(), zs.len());
+}
+
+fn others() {
+    let xs: list[int] = [];
+    let ys: list[int] = [];
+    for i in 0..64 { xs.push(i); ys.push(i * 5 % 13); }
+    let seen = 0;
+    for r in 0..60 {
+        let zs: list[int] = [];
+        for i in 0..(r + 20) { zs.push(i ^ r); }
+        into(zs, xs, ys, r + 4);
+        let t = xs; xs = ys; ys = t;
+        seen = (seen * 31 + total(zs, zs.len()) + total(xs, 64)) % 1000003;
+        if r % 7 == 0 { xs.push(r); }
+    }
+    printf("%d %d %d\n", seen, xs.len(), ys.len());
+}
+
+fn reals() {
+    let a: list[f32] = [];
+    let b: list[f32] = [];
+    let s = 0.0;
+    for r in 0..150 {
+        a.push((r * 37 % 101) as f32 * 0.25);
+        b.push((r % 11) as f32 - 4.5);
+        s = s * 0.5 + sum(a, b, a.len()) as float;
+        if r % 10 == 9 { a.pop(); b.pop(); }
+        if r % 40 == 39 { a.clear(); b.clear(); }
+    }
+    printf("%.17g %d %d\n", s, a.len(), b.len());
+}
+
+fn main() { grows(); shrinks(); renamed(); others(); reals(); }
