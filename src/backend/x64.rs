@@ -958,6 +958,9 @@ impl Pushed {
 /// What a trap's label starts with (see `CodeGen::trap_label`).
 const TRAP: &str = "__sf_trap_";
 
+/// More functions than this are a big program's: see `CodeGen::ahead`.
+const MANY: usize = 3000;
+
 /// What a function's code depends on that isn't the same each way a program is made: the functions whose code
 /// may go in place of calls in it, and whether it does.
 #[derive(Clone, Default)]
@@ -1652,15 +1655,17 @@ impl CodeGen<'_> {
         let functions: HashMap<&str, &IRNode> = functions.filter(|(name, _)| !crate::ready::is_used() || crate::ready::get(name).is_none()).collect();
         let own = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if !runtime::is_runtime(name)));
         let threads = crate::fast::threads(own.clone().count(), 10);
-        // (few functions of its own, but many of the runtime's: those it may call are begun before what's made
-        // of `main` says it does)
-        let likely = if threads < 2 && crate::fast::threads(functions.len(), 8) > 1 {
+        // (those it may call are begun before what's made of `main` says it does, which takes about as long as all of
+        // them: but the ones that go in place of their calls. A big program has enough to begin with)
+        let likely = if functions.len() < MANY && crate::fast::threads(functions.len(), 8) > 1 {
             let from = wanted.into_iter().chain(self.called.iter().map(String::as_str)).chain(self.runtime.iter().map(String::as_str));
-            common::named_from(&functions, from, self.d.target)
+            let mut likely = common::named_from(&functions, from, self.d.target);
+            likely.retain(|name| !self.inline.contains_key(*name));
+            likely
         } else {
             Vec::new()
         };
-        let (threads, guess) = if threads < 2 { (crate::fast::threads(likely.len().saturating_sub(4), 8).min(8), true) } else { (threads, false) };
+        let threads = if threads < 2 { crate::fast::threads(likely.len().saturating_sub(4), 8).min(8) } else { threads };
         if threads < 2 {
             return HashMap::default();
         }
@@ -1685,9 +1690,7 @@ impl CodeGen<'_> {
             work.asked.insert(name);
         }
         work.left.retain(|n| !matches!(n, IRNode::Function { name, .. } if crate::incremental::has_code(name)));
-        if guess {
-            work.maybe.extend(likely.into_iter().filter(|name| !work.asked.contains(name) && !crate::incremental::has_code(name)).map(|name| (name, functions[name])));
-        }
+        work.maybe.extend(likely.into_iter().filter(|name| !work.asked.contains(name) && !crate::incremental::has_code(name)).map(|name| (name, functions[name])));
         let work = Mutex::new(work);
         let more = std::sync::Condvar::new();
         let mut types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();

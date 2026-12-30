@@ -23,9 +23,9 @@
 
 /// `asm` with its peephole clean-ups done. (`wide`: it's 64-bit code, where an address is made of 64-bit registers.)
 pub fn optimize(asm: &str, wide: bool) -> String {
-    // each function on its own (an empty line ends one), a big program's on several threads
+    // each function on its own (an empty line ends one), on several threads where there are more than a few
     let functions: Vec<&str> = asm.split_inclusive("\n\n").collect();
-    let made = crate::fast::parts(&functions, |part| {
+    let made = crate::fast::parts_of(&functions, 64, |part| {
         let mut out = String::with_capacity(part.iter().map(|f| f.len()).sum());
         part.iter().for_each(|f| one(f, wide, &mut out));
         out

@@ -38,19 +38,21 @@ fn is_name(c: char) -> bool {
 /// or by the code made ahead that's linked with it (`ahead`: the names it says).
 pub fn fold(mut asm: String, masm: bool, ahead: &[String]) -> String {
     // (first, as one gone on into with no jump isn't named; and what only one not kept named goes the next time)
-    while let Some(less) = without_unnamed(&asm, masm, ahead) {
+    if let Some(less) = without_unnamed(&asm, masm, ahead) {
         asm = less;
     }
     one_of_each(asm, masm)
 }
 
-/// `asm` without its functions and texts that nothing else in it names, nor `ahead`, if there are any.
+/// `asm` without its functions and texts that nothing else in it names, nor `ahead`, if there are any; nor those that only
+/// such ones name, and so on.
 fn without_unnamed(asm: &str, masm: bool, ahead: &[String]) -> Option<String> {
     let text = |line: &str| line.split_once(" db ").map(|(name, _)| name).filter(|n| n.strip_prefix("lit").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))).map(str::to_string);
     // (a line that says a name is in the other object, or may be used there)
     let said = |line: &str| ["public ", "extrn ", "global ", "extern "].iter().find_map(|word| line.strip_prefix(word)).map(|rest| rest.split(|c| !is_name(c)).next().unwrap_or(rest).to_string());
-    let mut named: HashMap<&str, usize> = ahead.iter().map(|name| (name.as_str(), 1)).collect();
     let mut all: Vec<(&str, usize, usize)> = Vec::new();
+    // (each name said, and which of `all` it's said in, if in any)
+    let mut said_in: Vec<(&str, Option<usize>)> = ahead.iter().map(|name| (name.as_str(), None)).collect();
     for block in asm.split("\n\n") {
         let at = block.as_ptr() as usize - asm.as_ptr() as usize;
         let skipped = block.split_once('\n').filter(|(first, _)| first.starts_with("section") || first.contains(" segment ")).map_or(0, |(first, _)| first.len() + 1);
@@ -62,15 +64,15 @@ fn without_unnamed(asm: &str, masm: bool, ahead: &[String]) -> Option<String> {
             && let Some(last) = code.trim_end().lines().last()
             && (if masm { last.strip_suffix(" endp") == Some(name) } else { is_end(last) })
         {
-            inside = Some((name, at + skipped, (at + block.len() + 2).min(asm.len())));
-            all.extend(inside);
+            inside = Some((name, all.len()));
+            all.push((name, at + skipped, (at + block.len() + 2).min(asm.len())));
         }
-        let mut in_text = None;
+        let mut in_text: Option<(&str, usize)> = None;
         for line in block.lines() {
             let start = line.as_ptr() as usize - asm.as_ptr() as usize;
             if let Some(name) = text(line) {
                 let name = &line[..name.len()];
-                in_text = Some(name);
+                in_text = Some((name, all.len()));
                 all.push((name, start, start + line.len() + 1));
             } else if in_text.is_some() && line.starts_with("    db ") {
                 all.last_mut().expect("the text's").2 = start + line.len() + 1;
@@ -81,17 +83,42 @@ fn without_unnamed(asm: &str, masm: bool, ahead: &[String]) -> Option<String> {
                 continue;
             }
             for (_, word) in words(line) {
-                if inside.is_none_or(|(name, ..)| name != word) && in_text != Some(word) {
-                    *named.entry(word).or_default() += 1;
+                if inside.is_none_or(|(name, _)| name != word) && in_text.is_none_or(|(name, _)| name != word) {
+                    said_in.push((word, in_text.or(inside).map(|(_, i)| i)));
                 }
             }
         }
     }
-    all.retain(|(name, ..)| !named.contains_key(name));
-    if all.is_empty() {
+    // (how often each is named, and which it names)
+    let mut named: HashMap<&str, usize> = all.iter().map(|(name, ..)| (*name, 0)).collect();
+    let mut names: Vec<Vec<&str>> = vec![Vec::new(); all.len()];
+    for (word, by) in said_in {
+        if let Some(n) = named.get_mut(word) {
+            *n += 1;
+            if let Some(by) = by {
+                names[by].push(word);
+            }
+        }
+    }
+    let mut places: HashMap<&str, Vec<usize>> = HashMap::default();
+    all.iter().enumerate().for_each(|(i, (name, ..))| places.entry(name).or_default().push(i));
+    let mut todo: Vec<&str> = named.iter().filter(|(_, n)| **n == 0).map(|(name, _)| *name).collect();
+    if todo.is_empty() {
         return None;
     }
-    let gone: HashSet<&str> = all.iter().map(|(name, ..)| *name).collect();
+    let mut gone: HashSet<&str> = todo.iter().copied().collect();
+    while let Some(name) = todo.pop() {
+        for i in &places[name] {
+            for other in &names[*i] {
+                let n = named.get_mut(other).expect("one of them");
+                *n -= 1;
+                if *n == 0 && gone.insert(*other) {
+                    todo.push(other);
+                }
+            }
+        }
+    }
+    all.retain(|(name, ..)| gone.contains(name));
     for line in asm.lines() {
         if let Some(name) = said(line).filter(|n| gone.contains(n.as_str())) {
             let start = line.as_ptr() as usize - asm.as_ptr() as usize;
