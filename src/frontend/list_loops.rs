@@ -64,6 +64,15 @@ struct Loops<'a> {
 /// extend its sign: see `Lower::wide`).
 pub const NATURAL: &str = "__sf_natural";
 
+/// What a variable is called that holds where a list's values start, read before a loop: two of them are the same, or
+/// what they point to has nothing in common (`items` is private to `List`).
+const WHOLE: &str = "values_whole";
+
+/// Whether variable `name` is one of those.
+pub fn whole_list(name: &str) -> bool {
+    name.ends_with("_var") && name.contains("_.values_whole")
+}
+
 /// Lowered program `nodes`, for a target whose pointers take `pointer` bytes, with its loops
 /// through lists made quick: for the shorter code (`small`), no loop is made twice, and nothing
 /// outside loops is touched.
@@ -505,7 +514,7 @@ impl Loops<'_> {
         lists.retain(|v| self.own.contains(v) && !self.taken.contains(v) && !changed.contains(v) && !held.contains_key(v));
         if !lists.is_empty() && harmless(one, self.quiet) {
             for v in lists {
-                let items = self.fresh("values", Type::Pointer(Box::new(Type::U8)));
+                let items = self.fresh(WHOLE, Type::Pointer(Box::new(Type::U8)));
                 let count = self.fresh("count", Type::Int);
                 // (a variable not given a list yet: a loop that doesn't run reads nothing of it)
                 let bytes = Type::Pointer(Box::new(Type::U8));

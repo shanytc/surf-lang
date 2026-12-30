@@ -1,0 +1,69 @@
+// Loops through two lists, which are the same list or have nothing in common; the greatest and the least of real numbers
+// where that's a zero, of either sign, or no number is among them; and blocks of memory cleared and copied
+fn onto(c: list[int], a: list[int], n: int) { for i in 0..n { c[i] = a[i] * 3 + 1; } }
+fn ahead(c: list[int], a: list[int], n: int) { for i in 0..n { c[i + 1] = a[i] * 3 + 1; } }
+fn behind(c: list[int], a: list[int], n: int) { for i in 0..n { c[i] = a[i + 2] ^ 5; } }
+fn turned(c: list[int], a: list[int], n: int) { for i in 0..n { c[i] = a[n - 1 - i] + 2; } }
+fn three(c: list[i16], a: list[i16], b: list[i16], n: int) { for i in 0..n { c[i] = a[i] + b[i]; } }
+fn onto64(c: list[i64], a: list[i64], n: int) { for i in 0..n { c[i] = a[i] + 7; } }
+fn half(c: list[f64], a: list[f64], n: int) { for i in 0..n { c[i + 1] = a[i] * 0.5; } }
+fn most(a: *f64, n: int, from: f64) -> f64 { let s = from; for i in 0..n { if a[i] > s { s = a[i]; } } return s; }
+fn least(a: *f64, n: int, from: f64) -> f64 { let s = from; for i in 0..n { if a[i] < s { s = a[i]; } } return s; }
+fn most32(a: *f32, n: int, from: f32) -> f32 { let s = from; for i in 0..n { if s < a[i] { s = a[i]; } } return s; }
+fn show(x: f64) { if x != x { printf(" none"); } else { printf(" %.17g", x); } }
+struct Block { at: [int; 100]; last: u8 }
+fn hash(xs: list[int]) -> int { let h = 7; for x in xs { h = h * 31 + x; } return h; }
+fn table(n: int) -> int { let t: [int; 256] = [0; 256]; for i in 0..n { t[i * 7 % 256] += i; } let h = n; for i in 0..256 { h = h * 31 + t[i]; } return h; }
+fn table2(n: int) -> int { let t: [u8; 301] = [0; 301]; for i in 0..n { t[i * 7 % 301] += 3 as u8; } let h = n; for i in 0..301 { h = h * 31 + t[i] as int; } return h; }
+
+fn main() {
+    let a: list[int] = []; let c: list[int] = []; let sa: list[i16] = []; let sc: list[i16] = []; let la: list[i64] = []; let lc: list[i64] = [];
+    let fa: list[f64] = []; let fc: list[f64] = [];
+    for i in 0..340 {
+        a.push(i * 7919 % 1009); c.push(i); sa.push((i * 91 % 700) as i16); sc.push(i as i16); la.push(i as i64 * 5000000011); lc.push(i as i64);
+        fa.push(i as f64 * 0.25 - 9.0); fc.push(1.0);
+    }
+    let h: u64 = 1;
+    for n in 0..150 {
+        onto(c, a, n); onto(c, c, n);
+        ahead(c, a, n); ahead(c, c, n);
+        behind(c, a, n); behind(c, c, n);
+        turned(c, a, n); turned(c, c, n);
+        three(sc, sa, sa, n); three(sc, sc, sa, n); three(sc, sa, sc, n);
+        onto64(lc, la, n); onto64(lc, lc, n);
+        half(fc, fa, n); half(fc, fc, n);
+        h = h * 31 + hash(c) as u64;
+        let s: i64 = 0; for i in 0..340 { s = s * 3 + sc[i] as i64 + lc[i] + (fc[i] * 1024.0) as i64; }
+        h = h * 31 + s as u64;
+    }
+    printf("%llu\n", h);
+    let nothing: f64 = 0.0; let less: f64 = -nothing; let huge: f64 = 1e300; let none: f64 = huge * huge - huge * huge;
+    let room: [f64; 48]; let small: [f32; 48];
+    let starts: [f64; 6]; starts[0] = nothing; starts[1] = less; starts[2] = none; starts[3] = -5.0; starts[4] = 5.0; starts[5] = -huge;
+    for way in 0..7 {
+        for i in 0..48 {
+            let x: f64 = -1.0 - i;
+            if way == 1 && i == 17 { x = nothing; }
+            if way == 1 && i == 30 { x = less; }
+            if way == 2 && i == 17 { x = less; }
+            if way == 2 && i == 30 { x = nothing; }
+            if way == 3 && i % 5 == 0 { x = none; }
+            if way == 4 { x = none; }
+            if way == 5 { x = 2.0 + i; }
+            if way == 6 { x = i % 2 == 0 ? less : nothing; }
+            room[i] = x; small[i] = x as f32;
+        }
+        for k in 0..6 {
+            for n in [0, 1, 5, 12, 40, 48] {
+                show(most(&room[0], n, starts[k])); show(1.0 / (most(&room[0], n, starts[k]) + 0.001)); show(least(&room[0], n, starts[k])); show(most32(&small[0], n, starts[k] as f32) as f64);
+            }
+        }
+        printf("\n");
+    }
+    let sum = 0;
+    for n in 0..9 { sum = sum * 31 + table(n * 40) + table2(n * 50); }
+    let one: Block; for i in 0..100 { one.at[i] = i * i; } one.last = 77 as u8;
+    let two = one; one.at[99] = 1; one.at[0] = 5; one.last = 3 as u8;
+    for i in 0..100 { sum = sum * 31 + two.at[i] - one.at[i]; }
+    printf("%d %d\n", sum, two.last as int);
+}

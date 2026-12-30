@@ -6,8 +6,10 @@
 // `cells`): assigning a list or giving it to a function gives the same list, and it's freed,
 // with its values, when nothing holds it.
 
+// (`items` is private: two lists are the same one or have nothing of their values' memory in common, which loops
+// through them go by; a program that wrote it could free it twice, too)
 struct List<T> {
-    items: *T,          // room for `room` values, of which the first `count` are the list's
+    private items: *T,  // room for `room` values, of which the first `count` are the list's
     count: int,
     room: int,
 }

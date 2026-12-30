@@ -1,0 +1,9 @@
+// where a list keeps its values is its own: written by hand, two lists would free the same memory
+fn main() {
+    let a: list[int] = [1, 2, 3];
+    let b: list[int] = [4];
+    b.items = a.items;
+    let c = List<int> { items: null, count: 0, room: 0 };
+    let p = &b[0];
+    print(a[0], b[0], c.len(), p[0]);
+}

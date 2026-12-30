@@ -300,12 +300,15 @@ impl Lower<'_, '_> {
     }
 
     /// After the rounds of `plan`, whose greatest or least are in `made` and which got to `counter`: those given to the loop's own
-    /// variables, or nothing, the loop left to do it all, where one is 0 or no number (which 0 it found first isn't known).
+    /// variables, or nothing, the loop left to do it all, where one is 0 (which 0 it found first isn't known). Unless it
+    /// was 0 before, or no number: nothing is greater than itself, so it's what it was, in every lane.
     pub(super) fn greatest_given(&mut self, made: &[(V, V)], (from, to): (V, V), skip: B) {
         let zero = self.fconst(0.0);
-        for (_, found) in made {
-            let next = self.block();
-            self.end(Term::Br { cc: Cc::E, wide: false, cmp: Cmp::Float(*found, zero), yes: skip, no: next });
+        for (was, found) in made {
+            let (doubtful, next) = (self.block(), self.block());
+            self.end(Term::Br { cc: Cc::E, wide: false, cmp: Cmp::Float(*found, zero), yes: doubtful, no: next });
+            self.start(doubtful);
+            self.end(Term::Br { cc: Cc::E, wide: false, cmp: Cmp::Float(*was, zero), yes: next, no: skip });
             self.start(next);
         }
         for (v, found) in made {

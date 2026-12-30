@@ -1,0 +1,25 @@
+error: the field `items` of `List<int>` is private
+ --> list_insides.sf:5:7
+  |
+5 |     b.items = a.items;
+  |       ^^^^^ where the list keeps its values is its own matter: it moves them as it grows, and frees them
+  |
+  = help: for a pointer to its values, good until the list changes, write `&xs[0]`
+
+error: the field `items` of `List<int>` is private
+ --> list_insides.sf:5:17
+  |
+5 |     b.items = a.items;
+  |                 ^^^^^ where the list keeps its values is its own matter: it moves them as it grows, and frees them
+  |
+  = help: for a pointer to its values, good until the list changes, write `&xs[0]`
+
+error: `items` is a private field of `List<int>`, so it can't be set here
+ --> list_insides.sf:6:32
+  |
+6 |     let c = List<int> { items: null, count: 0, room: 0 };
+  |                                ^^^^ a list keeps its values in memory of its own
+  |
+  = help: make one from its values, `[1, 2, 3]`, or from a value and how many, `vec![0; n]`
+
+error: could not compile `list_insides.sf` due to 3 previous errors

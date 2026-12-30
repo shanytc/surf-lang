@@ -7761,17 +7761,58 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.emit(Ins::Move16 { to: Addr::at(to.clone(), to_disp + at), from });
             }
         } else {
+            // (many: 32 at a time where the CPU can, a store a cycle either way, else four a turn)
+            let many = whole >= 256 && self.cg.opt >= Opt::O2 && !self.f.small;
+            let turn = if many { 64 } else { 16 };
+            let turns = whole / turn * turn;
+            let done = self.block();
+            if many && (self.cg.wider || self.cg.cpu >= Cpu::Avx2) {
+                let plain = self.block();
+                if self.cg.cpu < Cpu::Avx2 {
+                    let has = self.block();
+                    self.if_avx2(has, plain);
+                    self.start(has);
+                }
+                let place = |lower: &mut Self, base: &Base, disp: i64| match base {
+                    Base::Reg(_) | Base::Slot(_) if fits(disp + 64) => Addr::at(base.clone(), disp),
+                    base => Addr::at(Base::Reg(lower.address(base.clone(), disp)), 0),
+                };
+                let mut arrays = vec![place(self, &to, to_disp)];
+                if let Some((base, disp)) = &from {
+                    arrays.push(place(self, base, *disp));
+                }
+                let values = vec![if from.is_some() { Lanes::Load(1) } else { Lanes::Splat(Op::I(0)) }];
+                let counter = self.v(true);
+                self.emit(Ins::Mov { dst: counter, src: Op::I(0) });
+                let cpu = Cpu::Avx2;
+                self.depth += 1;
+                self.emit(Ins::Vector(Box::new(Kernel { cpu, size: 8, held: 8, real: false, lanes: 4, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(whole / 32 * 4 - 4)], arrays, values, stores: vec![(0, 0)], folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None })));
+                self.depth -= 1;
+                if whole % 32 != 0 {
+                    let from = from.as_ref().map(|(base, disp)| Addr::at(base.clone(), disp + whole - 16));
+                    self.emit(Ins::Move16 { to: Addr::at(to.clone(), to_disp + whole - 16), from });
+                }
+                self.jump(done);
+                self.start(plain);
+            }
             let i = self.variable(true);
             self.emit(Ins::Mov { dst: i, src: Op::I(0) });
             self.depth += 1;
             let (top, next) = (self.block(), self.block());
             self.start(top);
-            let from_i = from.as_ref().map(|(base, disp)| Addr { base: base.clone(), index: Some((i, 1)), disp: *disp });
-            self.emit(Ins::Move16 { to: Addr { base: to.clone(), index: Some((i, 1)), disp: to_disp }, from: from_i });
-            self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst: i, a: i, b: Op::I(16) });
-            self.compare_branch(Cc::L, true, Op::R(i), Op::I(whole), top, next);
+            for at in (0..turn).step_by(16) {
+                let from_i = from.as_ref().map(|(base, disp)| Addr { base: base.clone(), index: Some((i, 1)), disp: disp + at });
+                self.emit(Ins::Move16 { to: Addr { base: to.clone(), index: Some((i, 1)), disp: to_disp + at }, from: from_i });
+            }
+            self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst: i, a: i, b: Op::I(turn) });
+            self.compare_branch(Cc::L, true, Op::R(i), Op::I(turns), top, next);
             self.depth -= 1;
             self.start(next);
+            for at in (turns..whole).step_by(16) {
+                let from = from.as_ref().map(|(base, disp)| Addr::at(base.clone(), disp + at));
+                self.emit(Ins::Move16 { to: Addr::at(to.clone(), to_disp + at), from });
+            }
+            self.start(done);
         }
         let rest = n - whole;
         if rest > 0 && from.is_none() {
@@ -10264,8 +10305,9 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut same = Vec::new();
         for other in (0..plan.refs.len()).filter(|other| *other != written) {
             if self.may_overlap(plan, written, other) {
-                // (one gone through the other way is told to be apart as a whole)
-                if !plan.from_end(other) {
+                // (one gone through the other way is told to be apart as a whole, and so is another list's, but where the
+                // same element is reached)
+                if !plan.from_end(other) && self.two_lists(plan, written, other) != Some(false) {
                     same.push(other);
                 }
             } else if plan.refs[other].root == plan.refs[written].root {
@@ -10273,6 +10315,29 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
         }
         Some(same)
+    }
+
+    /// Arrays `a` and `b` of `plan` that are the values of two variables' lists: the same list, or none of one is in the
+    /// other. Whether the loop reaches the same element of both each round: it may then be the same list.
+    fn two_lists(&self, plan: &Plan, a: usize, b: usize) -> Option<bool> {
+        let (x, y) = (&plan.refs[a], &plan.refs[b]);
+        let whole = |r: &ArrayRef| crate::frontend::list_loops::whole_list(&r.root);
+        (whole(x) && whole(y) && x.root != y.root && x.bytes == y.bytes).then(|| x.stride == y.stride && x.by == y.by && format!("{:?}", x.plus) == format!("{:?}", y.plus))
+    }
+
+    /// Before the rounds of `plan`: nothing to test where arrays `a` and `b` are two lists' (see `two_lists`) and the
+    /// same element of both is reached, else on to `skip` if they're one list. Whether they are two lists'.
+    fn lists_apart(&mut self, plan: &Plan, a: usize, b: usize, skip: B) -> bool {
+        let Some(alike) = self.two_lists(plan, a, b) else { return false };
+        if !alike {
+            let x = self.expr(plan.refs[a].pointer);
+            let x = self.reg(x, true);
+            let y = self.expr(plan.refs[b].pointer);
+            let next = self.block();
+            self.compare_branch(Cc::E, true, Op::R(x), y, skip, next);
+            self.start(next);
+        }
+        true
     }
 
     fn may_overlap(&self, plan: &Plan, a: usize, b: usize) -> bool {
@@ -10757,7 +10822,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let reach = lanes * size;
         for a in 0..plan.refs.len() {
             for b in a + 1..plan.refs.len() {
-                if !self.may_overlap(&plan, a, b) {
+                if !self.may_overlap(&plan, a, b) || self.lists_apart(&plan, a, b, skip) {
                     continue;
                 }
                 let (x, y) = (arrays[a].clone(), arrays[b].clone());
@@ -11072,7 +11137,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         // arrays that could overlap: no element of one within an element of another's lanes
         for a in 0..plan.refs.len() {
             for b in a + 1..plan.refs.len() {
-                if !self.may_overlap(&plan, a, b) {
+                if !self.may_overlap(&plan, a, b) || self.lists_apart(&plan, a, b, skip) {
                     continue;
                 }
                 let (x, y) = (arrays[a].clone(), arrays[b].clone());

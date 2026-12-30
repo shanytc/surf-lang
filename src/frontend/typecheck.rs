@@ -2168,6 +2168,14 @@ impl Checker<'_> {
             let owner = self.defs.field_owner(strukt, &field.name).unwrap_or_else(|| strukt.to_string());
             if !hidden_set && !self.may_use(&owner, field.access, from) {
                 hidden_set = true;
+                if self.of_library(&owner) {
+                    self.more.borrow_mut().push(
+                        Diagnostic::error(format!("`{}` is a {} field of `{owner}`, so it can't be set here", field.name, field.access.word()))
+                            .label(*at, "a list keeps its values in memory of its own")
+                            .help("make one from its values, `[1, 2, 3]`, or from a value and how many, `vec![0; n]`"),
+                    );
+                    continue;
+                }
                 let has_constructor = self.defs.method(strukt, CONSTRUCTOR).is_some();
                 self.more.borrow_mut().push(
                     Diagnostic::error(format!("`{}` is a {} field of `{owner}`, so it can't be set here", field.name, field.access.word()))
@@ -2372,10 +2380,18 @@ impl Checker<'_> {
         param.is_none_or(|p| !matches!(self.types.var(&p), Ty::View(_)))
     }
 
+    /// Whether struct `owner` is one of the library's (`List<int>`).
+    fn of_library(&self, owner: &str) -> bool {
+        super::preprocess::library_struct(owner.split('<').next().unwrap_or(owner))
+    }
+
     /// Whether a member of `owner` with `access` may be used in function `from`: a public one
     /// anywhere, a private one in `owner`'s methods, a protected one also in those of structs
-    /// made from it.
+    /// made from it. (What's private in the library's own structs is for all of the library.)
     fn may_use(&self, owner: &str, access: Access, from: &str) -> bool {
+        if access != Access::Public && self.of_library(owner) && (super::runtime::is_runtime(from) || super::preprocess::library_code(from)) {
+            return true;
+        }
         let from_owner = structs::method_parts(from).map(|(o, _)| o);
         match access {
             Access::Public => true,
@@ -2395,6 +2411,14 @@ impl Checker<'_> {
         };
         if self.may_use(&owner, access, from) {
             return None;
+        }
+        // (where it's declared is no file of the program's)
+        if self.of_library(&owner) {
+            return Some(
+                Diagnostic::error(format!("the {what} `{name}` of `{owner}` is {}", access.word()))
+                    .label(span, "where the list keeps its values is its own matter: it moves them as it grows, and frees them")
+                    .help("for a pointer to its values, good until the list changes, write `&xs[0]`"),
+            );
         }
         let who = match access {
             Access::Protected => format!("`{owner}`'s methods and those of the classes made from it"),
