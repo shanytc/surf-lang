@@ -1,0 +1,17 @@
+// 64-bit numbers printed with nothing but %lld, %d, %s and %%: the least, the greatest, and every length between.
+fn main() {
+    let least: i64 = -9223372036854775807 - 1;
+    printf("%lld %lld %lld\n", least, 9223372036854775807, 0 as i64);
+    let x: i64 = 1;
+    for i in 0..19 {
+        printf("%d%%: %lld %lld|%lld %s\n", i, x, -x, x - 1, i % 2 == 0 ? "even" : "odd");
+        if i < 18 { x = x * 10 + i % 9; }
+    }
+    let y: i64 = 88172645463325252;
+    for i in 0..200 {
+        y ^= y << 13; y ^= y >> 7; y ^= y << 17;
+        printf("%lld%lld,", y, y >> (i % 63));
+        if i % 8 == 7 { printf("\n"); }
+    }
+    printf("%lldd %d\n", y, -5);
+}

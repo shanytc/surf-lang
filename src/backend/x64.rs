@@ -844,7 +844,8 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
             _ if functions.contains_key(FLOATS) => Some(WHOLE),
             _ if functions.contains_key(UNKNOWN_FORMAT) => Some(EVERY_FORM),
             Forms::Every => Some(EVERY_FORM),
-            Forms::System => Some(if cg.opt == Opt::Os { SYSTEM_FORMS } else { EVERY_FORM }),
+            Forms::Long if dialect.target.os != Os::Windows => Some(crate::small_c::LONG_FORMS),
+            Forms::Long | Forms::System => Some(if cg.opt == Opt::Os { SYSTEM_FORMS } else { EVERY_FORM }),
             Forms::Plain => None,
         };
         libraries.extend(library.map(str::to_string));

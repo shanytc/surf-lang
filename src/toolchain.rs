@@ -573,7 +573,7 @@ pub fn link_objects<O: AsRef<[u8]> + Sync>(objects: &[O], libs: &[String], exe: 
 fn small_c(libs: &[String]) -> Option<crate::small_c::Forms> {
     use crate::small_c::{EVERY_FORM, Forms, SYSTEM_FORMS, WHOLE};
     let has = |library: &str| libs.iter().any(|lib| lib == library);
-    let forms = if has(EVERY_FORM) { Forms::Every } else if has(SYSTEM_FORMS) { Forms::System } else { Forms::Plain };
+    let forms = if has(EVERY_FORM) { Forms::Every } else if has(SYSTEM_FORMS) { Forms::System } else if has(crate::small_c::LONG_FORMS) { Forms::Long } else { Forms::Plain };
     (!has(WHOLE) && !libs.iter().any(|lib| is_shared_library(lib))).then_some(forms)
 }
 
@@ -647,7 +647,7 @@ fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
                 cmd.args(implibs?);
             }
             // (the shared runtime's import library is made here, with the others)
-            cmd.args(libs.iter().filter(|lib| !is_shared_library(lib) && ![crate::small_c::WHOLE, crate::small_c::EVERY_FORM, crate::small_c::SYSTEM_FORMS].contains(&lib.as_str())).map(|lib| lib_dir.join(lib)));
+            cmd.args(libs.iter().filter(|lib| !is_shared_library(lib) && ![crate::small_c::WHOLE, crate::small_c::EVERY_FORM, crate::small_c::SYSTEM_FORMS, crate::small_c::LONG_FORMS].contains(&lib.as_str())).map(|lib| lib_dir.join(lib)));
             entry_options(&mut cmd, exports);
             cmd.arg(format!("/OUT:{}", exe.display()));
         }

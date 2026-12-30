@@ -316,7 +316,7 @@ sprintf proc
 sprintf endp
 
 ;; __sf_c_format: words __sf_c_room __sf_c_text strlen format_text_end format_int format_end
-; (the plain one knows %d, %s and %%: the whole one is for programs with others)
+; (the plain one knows %d, %s and %%, the long one %lld too: the whole one is for programs with others)
 ; rsi: the format; rbx: the next value; rdi: where the next byte goes, up to r12; rdi + rbp: how many characters
 ; so far; r13 up to r14: a value's text; r15: how many spaces come after it
 __sf_c_format proc
@@ -418,6 +418,38 @@ __sf_p_each_digit:
 ;; format_plain_spec:
 __sf_p_spec:
     jmp __sf_p_put
+
+;; format_long_spec:
+    ; %lld: as %d, 14757395258967641293 / 2^67 being a tenth
+__sf_p_spec:
+    cmp al, 108
+    jne __sf_p_put
+    add rsi, 2
+    mov rax, qword ptr [rbx]
+    add rbx, 8
+    test rax, rax
+    jns __sf_p_long
+    mov byte ptr [rdi], 45
+    inc rdi
+    neg rax
+__sf_p_long:
+    lea r14, [rsp+64]
+    mov r13, r14
+    mov r9, 14757395258967641293
+__sf_p_long_digit:
+    mov rcx, rax
+    mul r9
+    shr rdx, 3
+    lea eax, [rdx+rdx*4]
+    add eax, eax
+    sub ecx, eax
+    add cl, 48
+    dec r13
+    mov byte ptr [r13], cl
+    mov rax, rdx
+    test rax, rax
+    jnz __sf_p_long_digit
+    jmp __sf_p_each_digit
 
 ;; format_whole_spec: format_whole_after format_whole_fill
     ; any other: r8d its flags (each at its character's place after the space), 20 set where it has a precision,

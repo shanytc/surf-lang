@@ -34,11 +34,16 @@ pub const EVERY_FORM: &str = "whole-printf";
 /// its code is to be short.
 pub const SYSTEM_FORMS: &str = "system-printf";
 
+/// The mark of a program for Linux whose `printf` has to know `%lld` besides the plain ones.
+pub const LONG_FORMS: &str = "long-printf";
+
 /// What a program's `printf` has to know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Forms {
     /// `%d`, `%s` and `%%`
     Plain,
+    /// `%lld` as well
+    Long,
     /// others, all of which Windows' own `_vsnprintf` makes as C does
     System,
     /// any
@@ -54,6 +59,10 @@ pub fn forms(literals: &[String]) -> Forms {
             left = &left[at + 1..];
             if let Some(next) = left.strip_prefix(['d', 's', '%']) {
                 left = next;
+                continue;
+            }
+            if let Some(next) = left.strip_prefix("lld") {
+                (most, left) = (most.max(Forms::Long), next);
                 continue;
             }
             // (a sign that's no form is printed as it is: `%@`. But the text may end there, or go on in numbers)
@@ -146,7 +155,11 @@ fn linux_text(functions: &[&str], forms: Forms) -> Option<String> {
         wanted.push("exit_flush");
     }
     if has("printf") || has("sprintf") {
-        wanted.push(if forms == Forms::Plain { "format_plain_spec" } else { "format_whole_spec" });
+        wanted.push(match forms {
+            Forms::Plain => "format_plain_spec",
+            Forms::Long => "format_long_spec",
+            Forms::System | Forms::Every => "format_whole_spec",
+        });
     }
     Some(with_needs(&all, wanted).map(|(.., text)| *text).collect())
 }
@@ -189,7 +202,8 @@ fn text(functions: &[&str], forms: Forms, threads: bool) -> Option<String> {
     if has(&wanted, "printf") || has(&wanted, "puts") {
         wanted.extend(match forms {
             Forms::Plain => ["printf_text", "printf_plain_after", "printf_plain_spec"].as_slice(),
-            Forms::System => &["printf_text", "printf_plain_after", "printf_system_spec"],
+            // (only a program for Linux is said to have the first)
+            Forms::Long | Forms::System => &["printf_text", "printf_plain_after", "printf_system_spec"],
             Forms::Every => &["printf_text", "printf_whole_limit", "printf_whole_after", "printf_whole_spec", "printf_whole_fill"],
         });
     }
@@ -240,7 +254,7 @@ mod tests {
     #[test]
     fn each_function_is_whole_on_linux() {
         for f in LINUX {
-            for forms in [Forms::Plain, Forms::Every] {
+            for forms in [Forms::Plain, Forms::Long, Forms::Every] {
                 let text = linux_text(&[f], forms).expect("it has it");
                 let object = crate::assembler::assemble(&text).unwrap_or_else(|e| panic!("{f}, {forms:?}: {e:?}"));
                 crate::linker::link_linux(&[object, crate::assembler::assemble(".code\npublic main\nmain proc\n    ret\nmain endp\nend\n").unwrap()], None).unwrap_or_else(|e| panic!("{f}, {forms:?}: {e}"));
@@ -281,6 +295,7 @@ mod tests {
         let of = |text: &str| forms(&["\"%d\"".to_string(), text.to_string()]);
         for (wanted, texts) in [
             (Forms::Plain, ["\"%d of %s: 100%%\",10", "\"\"", "\" .:-=+*#%@\"", "\"%%hhd\"", "\"%%%d\""]),
+            (Forms::Long, ["\"%lld\"", "\"%d %lld%%\",10", "\"%lldd\"", "\"%@ %lld\"", "\"%s%lld%s\""]),
             (Forms::System, ["\"%5d\"", "\"%s%c\"", "\"%%%x\"", "\"%-*.3lld|\"", "\"%hd %zu\""]),
             (Forms::System, ["\"%\",10", "\"%\"", "\"%5@\"", "\"%5.\",10", "\"%@ %u\""]),
             (Forms::Every, ["\"%hhd\"", "\"%5d %02hhx\"", "\"%.*hhu\"", "\"%s%hhd\"", "\"%@%-3hhi\""]),
