@@ -22062,6 +22062,27 @@ impl Emit<'_, '_, '_> {
         self.emit(&format!("vmovd {}, xmm2", self.r(fold.to, 4)));
     }
 
+    /// Vector register `n` = `bits` in each 8 bytes of it, by one instruction: from memory, or every bit set. (Made in a register
+    /// and copied to every lane from there it takes three, and as many bytes; one is less in the shortest code, where there's no
+    /// AVX2 loop beside the SSE2 one that has the same number.)
+    fn known_lanes(&mut self, cpu: Cpu, n: usize, bits: u64) -> Option<String> {
+        if self.f.small || cpu == Cpu::Avx512 || bits == 0 {
+            return None;
+        }
+        if bits == u64::MAX {
+            return Some(if cpu == Cpu::Avx2 { format!("vpcmpeqd ymm{n}, ymm{n}, ymm{n}") } else { format!("pcmpeqd xmm{n}, xmm{n}") });
+        }
+        // (the same 16 bytes for both, in a program that has both)
+        let place = if self.cg.cpu == Cpu::Avx2 { self.cg.numbers(&[bits]) } else { self.cg.numbers(&[bits, bits]) };
+        let place = format!("[{place}]");
+        Some(match cpu {
+            Cpu::Avx2 if bits >> 32 == bits & 0xFFFF_FFFF => format!("vpbroadcastd ymm{n}, {}", self.sized(4, &place)),
+            Cpu::Avx2 => format!("vpbroadcastq ymm{n}, {}", self.sized(8, &place)),
+            _ if self.cg.d.syntax == Syntax::Masm => format!("movdqu xmm{n}, xmmword ptr {place}"),
+            _ => format!("movdqu xmm{n}, {place}"),
+        })
+    }
+
     fn kernel(&mut self, k: &Kernel) {
         if let Some(cc) = k.pass {
             self.pass_kernel(k, cc);
@@ -22132,7 +22153,12 @@ impl Emit<'_, '_, '_> {
             code.quiet = Some(5);
             code.line("vpxor xmm5, xmm5, xmm5".to_string());
         }
+        // (numbers known here)
+        let four = |c: i64| u64::from(if size == 1 { (c & 255) * 0x0101_0101 } else { c } as u32) * 0x1_0000_0001;
+        let known: Vec<Option<String>> = k.values.iter().enumerate().map(|(n, v)| if let Lanes::Splat(Op::I(c)) = v { self.known_lanes(cpu, place[n], if size == 8 { *c as u64 } else { four(*c) }) } else { None }).collect();
+        let starts: Vec<Option<String>> = k.folds.iter().enumerate().map(|(n, fold)| if let Fold::Most(most) = fold.how { self.known_lanes(cpu, first_fold + n, u64::from(most.start as u32) * 0x1_0000_0001) } else { None }).collect();
         let value = |emit: &Self, code: &mut VectorCode, v: usize| { let i = place[v]; match &k.values[v] {
+            _ if known[v].is_some() => code.lines.extend(known[v].clone()),
             Lanes::Load(array) if part.get() != 0 => code.part_read(part.get(), i, element(emit, *array)),
             Lanes::Load(array) => code.line(format!("{moving} {}, {}", reg(i), element(emit, *array))),
             Lanes::Splat(Op::I(0)) => code.zero(i),
@@ -22306,6 +22332,7 @@ impl Emit<'_, '_, '_> {
                 // (counted in lanes of doubles: an int still)
                 Fold::Count if k.real => code.line(format!("{} xmm{acc}, {}", if cpu == Cpu::Sse2 { "movd" } else { "vmovd" }, self.r(fold.from, 4))),
                 Fold::Most(most) if most.start == 0 => code.zero(acc),
+                Fold::Most(_) if starts[n].is_some() => code.lines.extend(starts[n].clone()),
                 Fold::Most(most) => {
                     code.line(format!("mov r11d, {}", most.start));
                     code.splat(width, acc, "r11d");
