@@ -374,7 +374,7 @@ impl IRTranslator {
         dialect.unicode = crate::incremental::settle_flag("unicode", crate::backend::common::prints_unicode(nodes));
         dialect.library = !functions.contains_key("main");
         dialect.shared = if dialect.library { shared } else { None };
-        let peephole = |asm: String| if opt >= Opt::O1 { crate::backend::peephole::optimize(&asm) } else { asm };
+        let peephole = |asm: String| if opt >= Opt::O1 { crate::backend::peephole::optimize(&asm, target.is_64_bit()) } else { asm };
         if !target.is_64_bit() {
             let (asm, libs) = x86::generate(nodes, functions, dialect, opt, cpu, &types);
             return Some((peephole(asm), libs));

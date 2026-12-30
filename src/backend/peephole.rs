@@ -21,10 +21,8 @@
 //! - `jmp L` with `L:` next (labels between only): nothing; a jump to a label that only jumps on
 //!   goes straight there
 
-/// `asm` with its peephole clean-ups done.
-pub fn optimize(asm: &str) -> String {
-    // (64-bit code names rsp; an address is made of 64-bit registers there)
-    let wide = asm.contains("rsp");
+/// `asm` with its peephole clean-ups done. (`wide`: it's 64-bit code, where an address is made of 64-bit registers.)
+pub fn optimize(asm: &str, wide: bool) -> String {
     // each function on its own (an empty line ends one), a big program's on several threads
     let functions: Vec<&str> = asm.split_inclusive("\n\n").collect();
     let made = crate::fast::parts(&functions, |part| {
@@ -910,7 +908,7 @@ mod tests {
 
     fn clean(lines: &[&str]) -> Vec<String> {
         let asm: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        optimize(&asm).lines().map(str::to_string).collect()
+        optimize(&asm, !asm.contains("esp")).lines().map(str::to_string).collect()
     }
 
     #[test]
@@ -1004,7 +1002,8 @@ mod tests {
     fn multiplies() {
         assert_eq!(clean(&["    imul eax, eax, 8", "    ret"]), vec!["    shl eax, 3", "    ret"]);
         assert_eq!(clean(&["    imul rax, rax, 4", "    ret"]), vec!["    shl rax, 2", "    ret"]);
-        // (64-bit code, which names rsp: an address is made of 64-bit registers)
+        // (64-bit code: an address is made of 64-bit registers, whether or not the code names rsp)
+        assert_eq!(clean(&["    imul eax, eax, 3", "    ret"]), vec!["    lea eax, [rax+rax*2]", "    ret"]);
         assert_eq!(clean(&["    sub rsp, 8", "    imul eax, eax, 5", "    ret"]), vec!["    sub rsp, 8", "    lea eax, [rax+rax*4]", "    ret"]);
         assert_eq!(clean(&["    sub rsp, 8", "    imul ebx, ebx, 9", "    ret"]), vec!["    sub rsp, 8", "    lea ebx, [rbx+rbx*8]", "    ret"]);
         // (32-bit code)

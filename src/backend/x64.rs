@@ -560,7 +560,7 @@ pub fn make_ready(nodes: &[IRNode], functions: &Functions, dialect: Dialect, opt
     let mut made: Vec<(New, BTreeSet<String>)> = Vec::new();
     for (name, params, return_type, body) in &all {
         cg.function(name, params, return_type, body);
-        let code = crate::backend::peephole::optimize(&std::mem::take(&mut cg.out));
+        let code = crate::backend::peephole::optimize(&std::mem::take(&mut cg.out), true);
         let (literals, tables) = (std::mem::take(&mut cg.literals), cg.globals.split_off(globals.len()));
         cg.literal_ids.clear();
         let looked = cg.looked.take();
