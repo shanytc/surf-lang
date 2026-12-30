@@ -1803,6 +1803,9 @@ enum Fold {
     Flip,
     /// the greatest or the least of 64-bit numbers (AVX2, see `longs`)
     Long(longs::Longest),
+    /// a sum of real numbers, whose lanes are added (or `taken` away) one after another, as the loop would: the sum's every
+    /// bit goes by the order
+    Row { taken: bool },
 }
 
 /// A variable that a kernel folds a value into: read before the rounds (`from`), written after
@@ -1920,7 +1923,7 @@ impl Kernel {
     fn turns(&self, first_fold: usize, small: bool) -> usize {
         let turns = if self.twice {
             4
-        } else if self.lone || self.back.is_some() {
+        } else if self.lone || self.back.is_some() || self.folds.iter().any(|f| matches!(f.how, Fold::Row { .. })) {
             1
         } else if !small && self.stores.is_empty() && !self.folds.is_empty() && !self.values.contains(&Lanes::Counter) {
             ((KERNEL_REGISTERS - first_fold) / self.folds.len()).min(4)
@@ -10890,6 +10893,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut globals = Vec::new();
         let mut any = Vec::new();
         let mut greatest = Vec::new();
+        let mut rows = Vec::new();
         let mut most = Vec::new();
         let (mut longest, mut counted) = (Vec::new(), Vec::new());
         for (name, how, value) in &plan.folds {
@@ -10911,6 +10915,12 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let to = self.fv();
                 folds.push(Folded { how: *how, value: *value, from: v, to });
                 greatest.push((v, to));
+                continue;
+            }
+            if let Fold::Row { .. } = how {
+                let to = self.fv();
+                folds.push(Folded { how: *how, value: *value, from: v, to });
+                rows.push((v, to));
                 continue;
             }
             if let Fold::Most(kind) = how {
@@ -10999,6 +11009,9 @@ impl<'c, 'a> Lower<'c, 'a> {
             for (v, to) in given {
                 self.emit(Ins::Mov { dst: v, src: Op::R(to) });
             }
+        }
+        for (v, to) in rows {
+            self.fmov(v, to);
         }
         for (v, set, number) in any {
             let given = self.v(false);
@@ -20776,7 +20789,7 @@ fn fold_op(how: Fold) -> VBin {
         Fold::Min => VBin::Min,
         Fold::Any(_) => VBin::Or,
         Fold::Flip => VBin::Xor,
-        Fold::Most(_) | Fold::Long(_) => unreachable!("put together by its own instruction"),
+        Fold::Most(_) | Fold::Long(_) | Fold::Row { .. } => unreachable!("put together by its own instruction"),
     }
 }
 
@@ -21379,7 +21392,7 @@ impl Emit<'_, '_, '_> {
         // (a sum starts from the variable's value in its first lane)
         if k.real {
             // (what's in vector registers already: to where the rounds have it, all at once)
-            let greatest = |f: &Folded| matches!(f.how, Fold::Max | Fold::Min);
+            let greatest = |f: &Folded| matches!(f.how, Fold::Max | Fold::Min | Fold::Row { .. });
             let given = k.values.iter().enumerate().filter_map(|(i, v)| if let Lanes::Splat(Op::R(v)) = v { Some((place[i], *v)) } else { None });
             let given: Vec<(usize, V)> = given.chain(k.folds.iter().enumerate().filter(|(_, f)| greatest(f)).map(|(n, f)| (first_fold + n, f.from))).collect();
             self.float_moves(given.iter().map(|(i, v)| (XMM + *i as u8, self.reg[*v])).collect());
@@ -21410,6 +21423,8 @@ impl Emit<'_, '_, '_> {
                 }
                 Fold::Long(_) => code.splat_wide(width, acc, self.r(fold.from, 8)),
                 Fold::Sum | Fold::Bytes | Fold::Count | Fold::Flip => code.line(format!("{move_word} xmm{acc}, {}", self.r(fold.from, lane))),
+                // (in its first lane, where it stays)
+                Fold::Row { .. } => {}
                 Fold::Max | Fold::Min if k.real => code.spread(size, width, acc),
                 Fold::Max | Fold::Min => code.splat(width, acc, self.r(fold.from, 4)),
                 Fold::Any(_) => code.bin(VBin::Xor, 4, width, acc, acc, acc),
@@ -21433,6 +21448,10 @@ impl Emit<'_, '_, '_> {
                 let acc = first_fold + turn * k.folds.len() + n;
                 if let Fold::Most(most) = fold.how {
                     code.plain(most.word, width, acc, acc, place[fold.value]);
+                    continue;
+                }
+                if let Fold::Row { taken } = fold.how {
+                    code.in_a_row(taken, size, width, acc, place[fold.value]);
                     continue;
                 }
                 if let Fold::Long(kind) = fold.how {
@@ -21634,6 +21653,10 @@ impl Emit<'_, '_, '_> {
                         code.plain(most.word, width, acc, acc, place[fold.value]);
                         continue;
                     }
+                    if let Fold::Row { taken } = fold.how {
+                        code.in_a_row(taken, size, width, acc, place[fold.value]);
+                        continue;
+                    }
                     if let Fold::Long(kind) = fold.how {
                         code.longer(kind.greatest, width, acc, place[fold.value]);
                         continue;
@@ -21694,6 +21717,10 @@ impl Emit<'_, '_, '_> {
             if let Fold::Long(kind) = fold.how {
                 code.longest_across(kind.greatest, acc);
                 code.line(format!("{move_word} {}, xmm{acc}", self.r(fold.to, 8)));
+                continue;
+            }
+            if let Fold::Row { .. } = fold.how {
+                found.push((fold.to, acc));
                 continue;
             }
             code.across(fold_op(fold.how), (lane, k.real && matches!(fold.how, Fold::Max | Fold::Min)), width, acc);

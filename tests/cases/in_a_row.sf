@@ -1,0 +1,155 @@
+// Sums of real numbers worked out in vector registers: added in the loop's own order, so to the last bit what C makes of
+// them. The numbers are of very different sizes, some are no numbers, and the lists of every length up to 70.
+fn dot_f32(a: list[f32], b: list[f32], c: list[f32], n: int, from: f32) -> f32 {
+    let s: f32 = from; let t: f32 = 0.5; let m = 0;
+    for i in 0..n { s += a[i] * b[i]; }
+    return s + t * m as f32;
+}
+fn less_f32(a: list[f32], b: list[f32], c: list[f32], n: int, from: f32) -> f32 {
+    let s: f32 = from; let t: f32 = 0.5; let m = 0;
+    for i in 0..n { s -= a[i] * b[i] + a[i]; }
+    return s + t * m as f32;
+}
+fn turned_f32(a: list[f32], b: list[f32], c: list[f32], n: int, from: f32) -> f32 {
+    let s: f32 = from; let t: f32 = 0.5; let m = 0;
+    for i in 0..n { s = a[i] * b[i] * a[i] + s; }
+    return s + t * m as f32;
+}
+fn apart_f32(a: list[f32], b: list[f32], c: list[f32], n: int, from: f32) -> f32 {
+    let s: f32 = from; let t: f32 = 0.5; let m = 0;
+    for i in 0..n { let d = a[i] - b[i]; s += d < 0.0 ? -d : d; }
+    return s + t * m as f32;
+}
+fn signs_f32(a: list[f32], b: list[f32], c: list[f32], n: int, from: f32) -> f32 {
+    let s: f32 = from; let t: f32 = 0.5; let m = 0;
+    for i in 0..n { let d = a[i] - b[i]; s += d < 0.0 ? d : -d; }
+    return s + t * m as f32;
+}
+fn above_f32(a: list[f32], b: list[f32], c: list[f32], n: int, from: f32) -> f32 {
+    let s: f32 = from; let t: f32 = 0.5; let m = 0;
+    for i in 0..n { let d = a[i] * b[i]; if d > 1.0 { s += d; } }
+    return s + t * m as f32;
+}
+fn over_f32(a: list[f32], b: list[f32], c: list[f32], n: int, from: f32) -> f32 {
+    let s: f32 = from; let t: f32 = 0.5; let m = 0;
+    for i in 0..n { s += (a[i] - b[i]) * (a[i] - b[i]) / 3.0; }
+    return s + t * m as f32;
+}
+fn two_f32(a: list[f32], b: list[f32], c: list[f32], n: int, from: f32) -> f32 {
+    let s: f32 = from; let t: f32 = 0.5;
+    for i in 0..n { s += a[i] * b[i] * b[i]; t += (a[i] + b[i]) * a[i]; }
+    return s + t * t;
+}
+fn most_f32(a: list[f32], b: list[f32], c: list[f32], n: int, from: f32) -> f32 {
+    let s: f32 = from; let t: f32 = 0.5;
+    for i in 0..n { let d = a[i] * b[i] - a[i]; s += d; if d > t { t = d; } }
+    return s + t * t;
+}
+fn many_f32(a: list[f32], b: list[f32], c: list[f32], n: int, from: f32) -> f32 {
+    let s: f32 = from; let t: f32 = 0.5; let m = 0;
+    for i in 0..n { let d = a[i] * b[i] - a[i]; s += d; if d > 2.0 { m += 1; } }
+    return s + t * m as f32;
+}
+fn back_f32(a: list[f32], b: list[f32], c: list[f32], n: int, from: f32) -> f32 {
+    let s: f32 = from; let t: f32 = 0.5; let m = 0;
+    for i in 0..n { s += a[n - 1 - i] * b[i] - b[i]; }
+    return s + t * m as f32;
+}
+fn kept_f32(a: list[f32], b: list[f32], c: list[f32], n: int, from: f32) -> f32 {
+    let s: f32 = from; let t: f32 = 0.5; let m = 0;
+    for i in 0..n { c[i] = a[i] * b[i] - b[i]; s += a[i] * b[i] - b[i]; }
+    return s + t * m as f32 + c[0];
+}
+fn dot_f64(a: list[float], b: list[float], c: list[float], n: int, from: float) -> float {
+    let s: float = from; let t: float = 0.5; let m = 0;
+    for i in 0..n { s += a[i] * b[i]; }
+    return s + t * m as float;
+}
+fn less_f64(a: list[float], b: list[float], c: list[float], n: int, from: float) -> float {
+    let s: float = from; let t: float = 0.5; let m = 0;
+    for i in 0..n { s -= a[i] * b[i] + a[i]; }
+    return s + t * m as float;
+}
+fn turned_f64(a: list[float], b: list[float], c: list[float], n: int, from: float) -> float {
+    let s: float = from; let t: float = 0.5; let m = 0;
+    for i in 0..n { s = a[i] * b[i] * a[i] + s; }
+    return s + t * m as float;
+}
+fn apart_f64(a: list[float], b: list[float], c: list[float], n: int, from: float) -> float {
+    let s: float = from; let t: float = 0.5; let m = 0;
+    for i in 0..n { let d = a[i] - b[i]; s += d < 0.0 ? -d : d; }
+    return s + t * m as float;
+}
+fn signs_f64(a: list[float], b: list[float], c: list[float], n: int, from: float) -> float {
+    let s: float = from; let t: float = 0.5; let m = 0;
+    for i in 0..n { let d = a[i] - b[i]; s += d < 0.0 ? d : -d; }
+    return s + t * m as float;
+}
+fn above_f64(a: list[float], b: list[float], c: list[float], n: int, from: float) -> float {
+    let s: float = from; let t: float = 0.5; let m = 0;
+    for i in 0..n { let d = a[i] * b[i]; if d > 1.0 { s += d; } }
+    return s + t * m as float;
+}
+fn over_f64(a: list[float], b: list[float], c: list[float], n: int, from: float) -> float {
+    let s: float = from; let t: float = 0.5; let m = 0;
+    for i in 0..n { s += (a[i] - b[i]) * (a[i] - b[i]) / 3.0; }
+    return s + t * m as float;
+}
+fn two_f64(a: list[float], b: list[float], c: list[float], n: int, from: float) -> float {
+    let s: float = from; let t: float = 0.5;
+    for i in 0..n { s += a[i] * b[i] * b[i]; t += (a[i] + b[i]) * a[i]; }
+    return s + t * t;
+}
+fn most_f64(a: list[float], b: list[float], c: list[float], n: int, from: float) -> float {
+    let s: float = from; let t: float = 0.5;
+    for i in 0..n { let d = a[i] * b[i] - a[i]; s += d; if d > t { t = d; } }
+    return s + t * t;
+}
+fn many_f64(a: list[float], b: list[float], c: list[float], n: int, from: float) -> float {
+    let s: float = from; let t: float = 0.5; let m = 0;
+    for i in 0..n { let d = a[i] * b[i] - a[i]; s += d; if d > 2.0 { m += 1; } }
+    return s + t * m as float;
+}
+fn back_f64(a: list[float], b: list[float], c: list[float], n: int, from: float) -> float {
+    let s: float = from; let t: float = 0.5; let m = 0;
+    for i in 0..n { s += a[n - 1 - i] * b[i] - b[i]; }
+    return s + t * m as float;
+}
+fn kept_f64(a: list[float], b: list[float], c: list[float], n: int, from: float) -> float {
+    let s: float = from; let t: float = 0.5; let m = 0;
+    for i in 0..n { c[i] = a[i] * b[i] - b[i]; s += a[i] * b[i] - b[i]; }
+    return s + t * m as float + c[0];
+}
+
+fn key(x: float) -> float { return x != x ? 12345.0 : x; }
+
+fn main() {
+    let a_f32: list[f32] = []; let b_f32: list[f32] = []; let c_f32: list[f32] = [];
+    let size_f32 = 1.0;
+    for i in 0..70 {
+        a_f32.push(((i * 7919 % 1000) as float * 0.0731 * size_f32 - 20.0) as f32);
+        b_f32.push(((i * 31 % 17) as float * 0.37 / size_f32 - 1.5) as f32);
+        c_f32.push(0.0);
+        size_f32 = i % 5 == 4 ? 1.0 : size_f32 * 37.0;
+    }
+    let a_f64: list[float] = []; let b_f64: list[float] = []; let c_f64: list[float] = [];
+    let size_f64 = 1.0;
+    for i in 0..70 {
+        a_f64.push(((i * 7919 % 1000) as float * 0.0731 * size_f64 - 20.0) as float);
+        b_f64.push(((i * 31 % 17) as float * 0.37 / size_f64 - 1.5) as float);
+        c_f64.push(0.0);
+        size_f64 = i % 5 == 4 ? 1.0 : size_f64 * 37.0;
+    }
+    for n in 0..71 { printf("%d %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", n, key(dot_f32(a_f32, b_f32, c_f32, n, 0.0)), key(less_f32(a_f32, b_f32, c_f32, n, 0.0)), key(turned_f32(a_f32, b_f32, c_f32, n, 0.0)), key(apart_f32(a_f32, b_f32, c_f32, n, 0.0)), key(signs_f32(a_f32, b_f32, c_f32, n, 0.0)), key(above_f32(a_f32, b_f32, c_f32, n, 0.0)), key(over_f32(a_f32, b_f32, c_f32, n, 0.0)), key(two_f32(a_f32, b_f32, c_f32, n, 0.0)), key(most_f32(a_f32, b_f32, c_f32, n, 0.0)), key(many_f32(a_f32, b_f32, c_f32, n, 0.0)), key(back_f32(a_f32, b_f32, c_f32, n, 0.0)), key(kept_f32(a_f32, b_f32, c_f32, n, 0.0))); }
+    for i in 0..70 { a_f32[i] = -0.0; }
+    for n in 0..20 { printf("%d %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", n, key(dot_f32(a_f32, b_f32, c_f32, n, -0.0)), key(less_f32(a_f32, b_f32, c_f32, n, -0.0)), key(turned_f32(a_f32, b_f32, c_f32, n, -0.0)), key(apart_f32(a_f32, b_f32, c_f32, n, -0.0)), key(signs_f32(a_f32, b_f32, c_f32, n, -0.0)), key(above_f32(a_f32, b_f32, c_f32, n, -0.0)), key(over_f32(a_f32, b_f32, c_f32, n, -0.0)), key(two_f32(a_f32, b_f32, c_f32, n, -0.0)), key(most_f32(a_f32, b_f32, c_f32, n, -0.0)), key(many_f32(a_f32, b_f32, c_f32, n, -0.0)), key(back_f32(a_f32, b_f32, c_f32, n, -0.0)), key(kept_f32(a_f32, b_f32, c_f32, n, -0.0))); }
+    let big_f32: f32 = 1e30; for i in 0..12 { big_f32 = big_f32 * big_f32; }
+    a_f32[21] = big_f32; a_f32[43] = big_f32 - big_f32;
+    for n in 16..60 { printf("%d %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", n, key(dot_f32(a_f32, b_f32, c_f32, n, 1.0)), key(less_f32(a_f32, b_f32, c_f32, n, 1.0)), key(turned_f32(a_f32, b_f32, c_f32, n, 1.0)), key(apart_f32(a_f32, b_f32, c_f32, n, 1.0)), key(signs_f32(a_f32, b_f32, c_f32, n, 1.0)), key(above_f32(a_f32, b_f32, c_f32, n, 1.0)), key(over_f32(a_f32, b_f32, c_f32, n, 1.0)), key(two_f32(a_f32, b_f32, c_f32, n, 1.0)), key(most_f32(a_f32, b_f32, c_f32, n, 1.0)), key(many_f32(a_f32, b_f32, c_f32, n, 1.0)), key(back_f32(a_f32, b_f32, c_f32, n, 1.0)), key(kept_f32(a_f32, b_f32, c_f32, n, 1.0))); }
+    for n in 0..71 { printf("%d %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", n, key(dot_f64(a_f64, b_f64, c_f64, n, 0.0)), key(less_f64(a_f64, b_f64, c_f64, n, 0.0)), key(turned_f64(a_f64, b_f64, c_f64, n, 0.0)), key(apart_f64(a_f64, b_f64, c_f64, n, 0.0)), key(signs_f64(a_f64, b_f64, c_f64, n, 0.0)), key(above_f64(a_f64, b_f64, c_f64, n, 0.0)), key(over_f64(a_f64, b_f64, c_f64, n, 0.0)), key(two_f64(a_f64, b_f64, c_f64, n, 0.0)), key(most_f64(a_f64, b_f64, c_f64, n, 0.0)), key(many_f64(a_f64, b_f64, c_f64, n, 0.0)), key(back_f64(a_f64, b_f64, c_f64, n, 0.0)), key(kept_f64(a_f64, b_f64, c_f64, n, 0.0))); }
+    for i in 0..70 { a_f64[i] = -0.0; }
+    for n in 0..20 { printf("%d %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", n, key(dot_f64(a_f64, b_f64, c_f64, n, -0.0)), key(less_f64(a_f64, b_f64, c_f64, n, -0.0)), key(turned_f64(a_f64, b_f64, c_f64, n, -0.0)), key(apart_f64(a_f64, b_f64, c_f64, n, -0.0)), key(signs_f64(a_f64, b_f64, c_f64, n, -0.0)), key(above_f64(a_f64, b_f64, c_f64, n, -0.0)), key(over_f64(a_f64, b_f64, c_f64, n, -0.0)), key(two_f64(a_f64, b_f64, c_f64, n, -0.0)), key(most_f64(a_f64, b_f64, c_f64, n, -0.0)), key(many_f64(a_f64, b_f64, c_f64, n, -0.0)), key(back_f64(a_f64, b_f64, c_f64, n, -0.0)), key(kept_f64(a_f64, b_f64, c_f64, n, -0.0))); }
+    let big_f64: float = 1e30; for i in 0..12 { big_f64 = big_f64 * big_f64; }
+    a_f64[21] = big_f64; a_f64[43] = big_f64 - big_f64;
+    for n in 16..60 { printf("%d %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", n, key(dot_f64(a_f64, b_f64, c_f64, n, 1.0)), key(less_f64(a_f64, b_f64, c_f64, n, 1.0)), key(turned_f64(a_f64, b_f64, c_f64, n, 1.0)), key(apart_f64(a_f64, b_f64, c_f64, n, 1.0)), key(signs_f64(a_f64, b_f64, c_f64, n, 1.0)), key(above_f64(a_f64, b_f64, c_f64, n, 1.0)), key(over_f64(a_f64, b_f64, c_f64, n, 1.0)), key(two_f64(a_f64, b_f64, c_f64, n, 1.0)), key(most_f64(a_f64, b_f64, c_f64, n, 1.0)), key(many_f64(a_f64, b_f64, c_f64, n, 1.0)), key(back_f64(a_f64, b_f64, c_f64, n, 1.0)), key(kept_f64(a_f64, b_f64, c_f64, n, 1.0))); }
+}

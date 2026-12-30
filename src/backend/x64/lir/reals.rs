@@ -1,8 +1,9 @@
 //! Loops of `f32`s or doubles done a whole vector at a time: 4 `f32`s with SSE2, 8 with AVX2, 16 with AVX-512 (2, 4, 8
 //! doubles).
 //!
-//! Each lane does what the loop does with its element, in the same order, so the numbers are the same to the last bit; a sum
-//! of them, which would be added in another order, is left to the loop. The greatest or least of them isn't:
+//! Each lane does what the loop does with its element, in the same order, so the numbers are the same to the last bit. A sum
+//! of them would be another number in another order: what's added is worked out in all lanes at once, and then added one
+//! lane after another (`Fold::Row`), where there's enough to work out. The greatest or least of them can be in lanes too:
 //!
 //! ```text
 //! for i in 0..n { if a[i] > m { m = a[i]; } }      maxps x, m     x where it's greater, else m: as the loop has it,
@@ -102,6 +103,22 @@ impl Lower<'_, '_> {
                         None => plan.temps.push((name.as_str(), value)),
                     }
                 }
+                // `s += a[i] * b[i];`
+                IRNode::Assign { name, value } => {
+                    let mut sum = value;
+                    while let Expr::Cast { expr, ty: Type::F32 } | Expr::At { expr, .. } = sum {
+                        sum = expr;
+                    }
+                    let Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } = sum else { return None };
+                    let is_it = |e: &Expr| matches!(e, Expr::Variable(v) if v == name);
+                    let added = match () {
+                        _ if is_it(left) => right,
+                        _ if is_it(right) && *op == Token::Plus => left,
+                        _ => return None,
+                    };
+                    let value = self.real_lanes(added, false, &mut plan, &changed)?;
+                    fold(&mut plan, name, &real, Fold::Row { taken: *op == Token::Minus }, value)?;
+                }
                 IRNode::Store { dst: Expr::Unary { op: Token::Star, expr }, value } if stored(self.cg.types, expr) == real => {
                     let value = self.real_lanes(value, true, &mut plan, &changed)?;
                     let array = self.array_of(expr, size, false, &mut plan, &changed)?;
@@ -141,6 +158,13 @@ impl Lower<'_, '_> {
         }
         if plan.refs.is_empty() || plan.stores.is_empty() && plan.folds.is_empty() {
             return None;
+        }
+        // (a sum's lanes are taken out one by one: worth it for what's worked out before, not for numbers just read)
+        if plan.folds.iter().any(|(_, how, _)| matches!(how, Fold::Row { .. })) {
+            let worked_out = plan.values.iter().filter(|v| matches!(v, LanesOf::Bin(..) | LanesOf::Root(_) | LanesOf::Mask { .. })).count();
+            if worked_out < if vector_bytes(self.cg.cpu) / i64::from(size) >= 4 { 1 } else { 2 } {
+                return None;
+            }
         }
         plan.turn_round(self.cg.cpu)?;
         self.kept_apart(&plan).then_some(plan)
@@ -263,6 +287,20 @@ impl Lower<'_, '_> {
                 return lanes::valued(plan, LanesOf::Bin(other, b, a));
             }
         }
+        // (`x < 0 ? -x : x`: the sign turned round where the mask is)
+        let signs = if plan.size == 4 { i64::from(i32::MIN) } else { i64::MIN };
+        let turned = |plan: &Plan, v: usize, of: usize| match plan.values[v] {
+            LanesOf::Bin(VBin::Xor, a, b) if a == of && matches!(plan.values[b], LanesOf::Splat(e) if lane_bits(e, plan.size) == Some(signs)) => Some(b),
+            _ => None,
+        };
+        if let Some(signs) = turned(plan, then, otherwise) {
+            let these = lanes::valued(plan, LanesOf::Bin(VBin::And, mask, signs));
+            return lanes::valued(plan, LanesOf::Bin(VBin::Xor, otherwise, these));
+        }
+        if let Some(signs) = turned(plan, otherwise, then) {
+            let these = lanes::valued(plan, LanesOf::Bin(VBin::AndNot, mask, signs));
+            return lanes::valued(plan, LanesOf::Bin(VBin::Xor, then, these));
+        }
         let zero = |plan: &Plan, v: usize| matches!(plan.values[v], LanesOf::Splat(e) if lane_bits(e, plan.size) == Some(0));
         if zero(plan, otherwise) {
             return lanes::valued(plan, LanesOf::Bin(VBin::And, mask, then));
@@ -315,5 +353,45 @@ impl Lower<'_, '_> {
             self.fmov(*v, *found);
         }
         self.emit(Ins::Mov { dst: to, src: Op::R(from) });
+    }
+}
+
+impl VectorCode {
+    /// The first lane of `acc` plus (or less) each lane of `a`, `f32`s or doubles, one after another.
+    pub(super) fn in_a_row(&mut self, taken: bool, size: u8, width: i64, acc: usize, a: usize) {
+        let word = format!("{}{}", if taken { "sub" } else { "add" }, if size == 4 { "ss" } else { "sd" });
+        for quarter in 0..width / 16 {
+            // (each 16 bytes in a register's lower part)
+            let from = match quarter {
+                0 => a,
+                1 | 3 => {
+                    self.line(format!("vextracti128 xmm13, ymm{}, 1", if quarter == 1 { a } else { 13 }));
+                    13
+                }
+                _ => {
+                    self.line(format!("vextracti64x4 ymm13, zmm{a}, 1"));
+                    13
+                }
+            };
+            for lane in 0..16 / i64::from(size) {
+                // (lane by lane: the order of 4, or of the two halves)
+                let order = if size == 4 { lane * 0b0101_0101 } else { 0xEE };
+                let one = if lane == 0 { from } else { 15 };
+                match self.cpu {
+                    Cpu::Any | Cpu::Sse2 => {
+                        if lane != 0 {
+                            self.line(format!("pshufd xmm15, xmm{from}, {order}"));
+                        }
+                        self.line(format!("{word} xmm{acc}, xmm{one}"));
+                    }
+                    _ => {
+                        if lane != 0 {
+                            self.line(format!("vpshufd xmm15, xmm{from}, {order}"));
+                        }
+                        self.line(format!("v{word} xmm{acc}, xmm{acc}, xmm{one}"));
+                    }
+                }
+            }
+        }
     }
 }
