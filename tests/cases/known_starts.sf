@@ -1,0 +1,80 @@
+// Where a loop's counter starts is known though other variables are given something in between, and isn't
+// where the counter itself is: a counter that can be below 0 is divided as a number with a sign.
+fn plain(xs: list[int], n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n { total = total * 3 + xs[r % 10 + 1] as i64; }
+    return total;
+}
+
+fn given_after(xs: list[int], n: int, from: int) -> i64 {
+    let total: i64 = 0;
+    let r = 0;
+    let other = from * 3;
+    r = other;
+    while r < n { total = total * 3 + (r % 7) as i64 + xs[(r % 7 + 7) % 7] as i64 + (r >> 1) as i64; r += 1; }
+    return total;
+}
+
+fn given_in_a_branch(xs: list[int], n: int, from: int) -> i64 {
+    let total: i64 = 0;
+    let r = 0;
+    if from < 0 { r = from; }
+    while r < n { total = total * 3 + (r % 6) as i64 + xs[(r % 6 + 6) % 6] as i64; r += 1; }
+    return total;
+}
+
+fn copied(xs: list[int], n: int, from: int) -> i64 {
+    let total: i64 = 0;
+    let start = 0;
+    let r = start;
+    start = from;
+    while r < n { total = total * 5 + (r % 9) as i64 + xs[r % 9] as i64 + start as i64; r += 1; }
+    r = start;
+    while r < n { total = total * 5 + (r % 9) as i64 + xs[(r % 9 + 9) % 9] as i64; r += 1; }
+    return total;
+}
+
+fn from_memory(xs: list[int], n: int) -> i64 {
+    let total: i64 = 0;
+    let r = 0;
+    let first = xs[2];
+    let second = xs[3] - 50;
+    while r < n { total = total * 3 + (r % 5) as i64 + xs[r % 5] as i64 + first as i64 + second as i64; r += 1; }
+    r = second;
+    let third = xs[4];
+    while r < n { total = total * 3 + (r % 5) as i64 + third as i64; r += 1; }
+    return total;
+}
+
+fn nested(xs: list[int], n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        xs[11 - (r & 1)] = xs[r % 10 + 1];
+        for j in 0..xs[r & 3] { total = total * 3 + (j % 4) as i64 + (r % 12) as i64; }
+    }
+    return total;
+}
+
+fn down(xs: list[int], n: int) -> i64 {
+    let total: i64 = 0;
+    let least = xs[0] - 9;
+    let r = 11;
+    while r >= least { total = total * 3 + (r % 4) as i64 + xs[(r % 4 + 4) % 4] as i64; r -= 1; }
+    return total + n as i64;
+}
+
+fn main() {
+    let xs: list[int] = [];
+    for i in 0..12 { xs.push(i * 7 % 5 + 1); }
+    for n in 0..30 {
+        let a = plain(xs, n);
+        let b = given_after(xs, n, n - 9);
+        let c = given_in_a_branch(xs, n, 3 - n);
+        let d = copied(xs, n, 2 - n);
+        printf("%lld %lld %lld %lld\n", a, b, c, d);
+        a = from_memory(xs, n);
+        b = nested(xs, n);
+        c = down(xs, n);
+        printf("%lld %lld %lld\n", a, b, c);
+    }
+}

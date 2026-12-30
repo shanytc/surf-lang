@@ -673,8 +673,9 @@ enum Ins {
     /// that carry: `cmp` / `adc dst, 0` (`sbb dst, -1`)
     Adc { dst: V, a: V, cmp: Cmp, wide: bool, sub: bool },
     Bin { op: BinOp, wide: bool, dst: V, a: V, b: Op },
-    /// `dst` = `a op` what's at the address
-    BinMem { op: BinOp, wide: bool, dst: V, a: V, addr: Addr },
+    /// `dst` = `a op` what's at the address: as many bytes as it has, or (`low`) one or two, which change only the lowest of
+    /// `a` (`h ^= byte`: `xor bl, byte ptr [rsi+rax]`, where C compilers read the byte into a register first)
+    BinMem { op: BinOp, wide: bool, dst: V, a: V, addr: Addr, low: Option<u8> },
     /// the `size` bytes at the address = themselves `op src`
     MemBin { op: BinOp, size: u8, addr: Addr, src: Op },
     /// `dst` = `-a` (`neg`) or `~a`, 32 bits
@@ -3714,6 +3715,20 @@ fn of_two(cond: &Expr) -> bool {
     }
 }
 
+/// How much of `size` is loops through lists made with their checks beside the same without them: they run only where a check
+/// is about to fail (see `list_loops`), and cost a call nothing.
+fn with_checks(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool) -> usize {
+    nodes
+        .iter()
+        .map(|node| match node {
+            IRNode::If { then_branch, else_branch: Some(slow), .. } if matches!(then_branch.first(), Some(IRNode::Assign { name, value: Expr::Variable(_) }) if name.contains(crate::frontend::list_loops::NATURAL)) => size(slow, unused) + with_checks(then_branch, unused),
+            IRNode::If { then_branch, else_branch, .. } => with_checks(then_branch, unused) + with_checks(else_branch.as_deref().unwrap_or_default(), unused),
+            IRNode::Loop { body, .. } => with_checks(body, unused),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// How much there is in `nodes`: its statements and the parts of their expressions (but for
 /// the arguments `unused(function, i)` says are never worked out: see `Lower::inline`).
 fn size(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool) -> usize {
@@ -4085,7 +4100,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             let rooted = cg.opt != Opt::Os && size <= ROOTED && nested_roots(body, 0);
             // (nor does one made ahead: the others that call it aren't seen)
             let ready = crate::ready::is_used() && runtime::written(name) && crate::ready::get(name).is_some();
-            let once = callers.len() == 1 && !ready && cg.lir.contains(callers[0]) && ((cg.opt == Opt::Os && size <= cg.once_limit) || size <= ONCE || rooted) && !library && !wrapped;
+            let once = callers.len() == 1 && !ready && cg.lir.contains(callers[0]) && ((cg.opt == Opt::Os && size <= cg.once_limit) || size <= ONCE || rooted || cg.opt != Opt::Os && size - with_checks(body, &unused) <= ONCE) && !library && !wrapped;
             // (for the shorter code, no bigger function in place of calls in loops)
             // (for the shorter code: where the function's code, once for each of its `k` calls,
             // takes no more than the function and its calls do)
@@ -4532,6 +4547,8 @@ struct Lower<'c, 'a> {
     after_all: Option<B>,
     /// whether the rounds made last leave nothing to those that come after them
     did_all: bool,
+    /// how many rounds with AVX2 are worth asking for: `WORTH_ASKING`, or one where no others come after them
+    worth_asking: i64,
     /// that loop is a block of one, as long as what it reads is behind what it writes (see `blocks`)
     within: bool,
     /// the block the function ends in, and the register its result is in there
@@ -4629,7 +4646,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             free_choices: false,
             heap_child: None,
             innermost: Vec::new(),
-            vector_start: None, after_all: None, did_all: false,
+            vector_start: None, after_all: None, did_all: false, worth_asking: WORTH_ASKING,
             within: false,
             exit: 0,
             result: 0,
@@ -7299,7 +7316,8 @@ impl<'c, 'a> Lower<'c, 'a> {
     }
 
     /// The numbers the statements right before `nodes[at]` give variables: each assigns a number
-    /// or declares variables (which start as their number, or 0).
+    /// or declares variables (which start as their number, or 0). What's in between may give others
+    /// something not known here (where a list's values are, see `list_loops`: `r = 0; values = ...; while r < n`).
     fn starts(&self, nodes: &[IRNode], at: usize) -> HashMap<String, i64> {
         let mut starts = HashMap::default();
         // (in a loop made once for each round, its counter is a number: `j = i + 1`)
@@ -7316,11 +7334,27 @@ impl<'c, 'a> Lower<'c, 'a> {
         };
         // (`j = start`, with `start` given its number before that)
         let mut same: Vec<(&String, &String)> = Vec::new();
-        for node in nodes[..at].iter().rev() {
+        // (what's given something else after its number)
+        let mut unknown: HashSet<&String> = HashSet::default();
+        fn forget<'n>(name: &'n String, same: &mut Vec<(&'n String, &'n String)>, unknown: &mut HashSet<&'n String>) {
+            unknown.insert(name);
+            unknown.extend(same.iter().filter(|(_, from)| *from == name).map(|(to, _)| *to));
+            same.retain(|(_, from)| *from != name);
+        }
+        // (worked out without a call: it gives no variable anything)
+        fn quiet(e: &Expr) -> bool {
+            match e {
+                Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => true,
+                Expr::Binary { .. } | Expr::Unary { .. } | Expr::Cast { .. } | Expr::At { .. } => children(e).into_iter().all(quiet),
+                _ => false,
+            }
+        }
+        const FAR: usize = 24;
+        for node in nodes[..at].iter().rev().take(FAR) {
             match node {
                 IRNode::Assign { name, value } => match (number(value), value) {
                     (Some(c), _) => {
-                        if !starts.contains_key(name) && !same.iter().any(|(to, _)| *to == name) {
+                        if !starts.contains_key(name) && !unknown.contains(name) && !same.iter().any(|(to, _)| *to == name) {
                             starts.insert(name.clone(), c);
                         }
                         for (to, _) in same.iter().filter(|(_, from)| *from == name) {
@@ -7328,7 +7362,8 @@ impl<'c, 'a> Lower<'c, 'a> {
                         }
                         same.retain(|(_, from)| *from != name);
                     }
-                    (None, Expr::Variable(from)) if !self.fixed.is_empty() && !starts.contains_key(name) && !same.iter().any(|(to, from)| *to == name || *from == name) => same.push((name, from)),
+                    (None, Expr::Variable(from)) if !self.fixed.is_empty() && !starts.contains_key(name) && !unknown.contains(name) && !same.iter().any(|(to, from)| *to == name || *from == name) => same.push((name, from)),
+                    (None, value) if quiet(value) => forget(name, &mut same, &mut unknown),
                     _ => break,
                 },
                 IRNode::VarDecl(locals) => {
@@ -7341,13 +7376,20 @@ impl<'c, 'a> Lower<'c, 'a> {
                         };
                         // (one assigned right after isn't set where it's declared: that
                         // assignment was seen first, or isn't a number)
-                        if !self.at_once.contains(&local.name) {
+                        if !self.at_once.contains(&local.name) && !unknown.contains(&local.name) {
                             starts.entry(local.name.clone()).or_insert(first);
                         }
                     }
                 }
                 // (what a loop hands on from round to round, before the first: nothing else is given a value there)
                 IRNode::If { then_branch, else_branch: None, .. } if then_branch.iter().all(|n| matches!(n, IRNode::Eval(_)) || matches!(n, IRNode::Assign { name, .. } if crate::frontend::carried::is_kept(name))) => {}
+                IRNode::If { cond, then_branch, else_branch: None } if quiet(cond) && then_branch.iter().all(|n| marker(n) || matches!(n, IRNode::Assign { value, .. } if quiet(value))) => {
+                    for n in then_branch {
+                        if let IRNode::Assign { name, .. } = n {
+                            forget(name, &mut same, &mut unknown);
+                        }
+                    }
+                }
                 _ => break,
             }
         }
@@ -7834,6 +7876,45 @@ impl<'c, 'a> Lower<'c, 'a> {
         Op::R(dst)
     }
 
+    /// `bytes` (256 or more, whole sixteens) from `at` on set to 0 with AVX2: the first 32 and the last wherever they are, those between
+    /// at whole multiples of 32, four writes a turn. (A turn of one write is as fast, but for its end: the processor remembers how the
+    /// last few dozen jumps went, and so where 8 turns end, not 32. 1024 bytes: 45 -> 35 cycles.)
+    fn cleared(&mut self, at: V, bytes: i64) {
+        let [any, zero] = [self.fv(), self.fv()];
+        let store = |lower: &mut Self, base: V, disp: i64| lower.emit(Ins::Wide(Box::new(Wide::Store { addr: Addr::at(Base::Reg(base), disp), src: zero })));
+        self.emit(Ins::FConst { dst: any, bits: 0 });
+        self.emit(Ins::Wide(Box::new(Wide::Op { op: "vxorpd", dst: zero, a: any, b: Wides::Reg(any), half: true })));
+        store(self, at, 0);
+        store(self, at, bytes - 32);
+        // (what's between them isn't whole thirty-twos: up to 15 bytes could be left)
+        if bytes % 32 != 0 {
+            store(self, at, bytes - 48);
+        }
+        let next = self.variable(true);
+        self.emit(Ins::Lea { dst: next, addr: Addr::at(Base::Reg(at), 32) });
+        self.emit(Ins::Bin { op: BinOp::And, wide: true, dst: next, a: next, b: Op::I(-32) });
+        // (from there on it's 32 bytes or fewer to where the last ones start, whatever `at` is)
+        let writes = bytes / 32 - 1;
+        let turns = writes / 4;
+        let left = self.variable(false);
+        self.emit(Ins::Mov { dst: left, src: Op::I(turns) });
+        self.depth += 1;
+        let (top, out) = (self.block(), self.block());
+        self.start(top);
+        for n in 0..4 {
+            store(self, next, n * 32);
+        }
+        self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst: next, a: next, b: Op::I(128) });
+        self.emit(Ins::Bin { op: BinOp::Add, wide: false, dst: left, a: left, b: Op::I(-1) });
+        self.compare_branch(Cc::Ne, false, Op::R(left), Op::I(0), top, out);
+        self.depth -= 1;
+        self.start(out);
+        for n in 0..writes % 4 {
+            store(self, next, n * 32);
+        }
+        self.emit(Ins::Wide(Box::new(Wide::Done)));
+    }
+
     /// `n` bytes at `to` set to 0 or (`from`) copied from there, 16 at a time: three moves at
     /// most one after the other, else a loop. Gives `to`, if that's `used`.
     fn block_bytes(&mut self, n: i64, to: &Expr, from: Option<&Expr>, used: bool) -> Op {
@@ -7875,24 +7956,29 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.if_avx2(has, plain);
                     self.start(has);
                 }
-                let place = |lower: &mut Self, base: &Base, disp: i64| match base {
-                    Base::Reg(_) | Base::Slot(_) if fits(disp + 64) => Addr::at(base.clone(), disp),
-                    base => Addr::at(Base::Reg(lower.address(base.clone(), disp)), 0),
-                };
-                let mut arrays = vec![place(self, &to, to_disp)];
-                if let Some((base, disp)) = &from {
-                    arrays.push(place(self, base, *disp));
-                }
-                let values = vec![if from.is_some() { Lanes::Load(1) } else { Lanes::Splat(Op::I(0)) }];
-                let counter = self.v(true);
-                self.emit(Ins::Mov { dst: counter, src: Op::I(0) });
-                let cpu = Cpu::Avx2;
-                self.depth += 1;
-                self.emit(Ins::Vector(Box::new(Kernel { cpu, size: 8, held: 8, real: false, lanes: 4, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(whole / 32 * 4 - 4)], arrays, values, stores: vec![(0, 0)], folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None, lag: None, parts: Vec::new(), to_end: None, start: None })));
-                self.depth -= 1;
-                if whole % 32 != 0 {
-                    let from = from.as_ref().map(|(base, disp)| Addr::at(base.clone(), disp + whole - 16));
-                    self.emit(Ins::Move16 { to: Addr::at(to.clone(), to_disp + whole - 16), from });
+                if from.is_none() {
+                    let at = self.address(to.clone(), to_disp);
+                    self.cleared(at, whole);
+                } else {
+                    let place = |lower: &mut Self, base: &Base, disp: i64| match base {
+                        Base::Reg(_) | Base::Slot(_) if fits(disp + 64) => Addr::at(base.clone(), disp),
+                        base => Addr::at(Base::Reg(lower.address(base.clone(), disp)), 0),
+                    };
+                    let mut arrays = vec![place(self, &to, to_disp)];
+                    if let Some((base, disp)) = &from {
+                        arrays.push(place(self, base, *disp));
+                    }
+                    let values = vec![if from.is_some() { Lanes::Load(1) } else { Lanes::Splat(Op::I(0)) }];
+                    let counter = self.v(true);
+                    self.emit(Ins::Mov { dst: counter, src: Op::I(0) });
+                    let cpu = Cpu::Avx2;
+                    self.depth += 1;
+                    self.emit(Ins::Vector(Box::new(Kernel { cpu, size: 8, held: 8, real: false, lanes: 4, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(whole / 32 * 4 - 4)], arrays, values, stores: vec![(0, 0)], folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None, lag: None, parts: Vec::new(), to_end: None, start: None })));
+                    self.depth -= 1;
+                    if whole % 32 != 0 {
+                        let from = from.as_ref().map(|(base, disp)| Addr::at(base.clone(), disp + whole - 16));
+                        self.emit(Ins::Move16 { to: Addr::at(to.clone(), to_disp + whole - 16), from });
+                    }
                 }
                 self.jump(done);
                 self.start(plain);
@@ -10945,7 +11031,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// loop finds any error where it always would, after doing what it always did before it.
     /// (Where rounds of wider vectors come before them, `Which::After`, these do what those left, short arrays, and all
     /// on a CPU of before 2013: they're the short kind. The wider ones, `Which::Wider`, start only if the CPU has them
-    /// and there are at least `WORTH_ASKING` of them.) Says whether the counter may be left anywhere, not only a whole
+    /// and there are at least `worth_asking` of them.) Says whether the counter may be left anywhere, not only a whole
     /// number of rounds on from where it was (`Kernel::in_line`): what comes after can't go by where the loop started.
     fn vectorized(&mut self, plan: Plan, kind: Which) -> bool {
         let start = self.vector_start.take();
@@ -10963,7 +11049,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         // (or that could go past the last int when it's added to)
         let limit = self.expr(plan.limit);
         if kind == Which::Wider {
-            let less = i64::from(plan.inclusive) - WORTH_ASKING * lanes;
+            let less = i64::from(plan.inclusive) - self.worth_asking * lanes;
             let (many, has) = (self.block(), self.block());
             match (&start, self.wide(limit)) {
                 // (from a number on: the limit is so many or more)
@@ -12294,7 +12380,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                     return kept_after;
                 }
                 let mut plan = plan.filter(|plan| (!self.f.small || self.whole_rounds(plan, &starts) || self.summed(plan)) && (block || !self.few_rounds(plan, &starts, 2)));
-                let mut wide = wide.filter(|plan| !self.for_avx2(|lower| lower.few_rounds(plan, &starts, 2 * WORTH_ASKING)));
+                // (where there are no rounds with SSE2, the loop itself does all that's left)
+                self.worth_asking = if plan.is_some() { WORTH_ASKING } else { 1 };
+                let worth = self.worth_asking;
+                let mut wide = wide.filter(|plan| !self.for_avx2(|lower| lower.few_rounds(plan, &starts, 2 * worth)));
                 if down.is_none()
                     && !block
                     && !self.f.small
@@ -19412,6 +19501,7 @@ fn extended_loads(f: &mut Func) {
 }
 
 fn fuse(f: &mut Func) {
+    let small = f.small;
     let (reads, writes) = counts(f);
     let once = |v: V| reads[v] == 1 && writes[v] == 1;
     // (an address and an index times 2, 4 or 8, added up only to read or write there: `[rcx+rax*4]`, for which the
@@ -19557,11 +19647,17 @@ fn fuse(f: &mut Func) {
                             };
                             match with {
                                 Some(a) => {
-                                    *ins = Ins::BinMem { op: *op, wide: *wide_op, dst: *dst, a, addr: addr.clone() };
+                                    *ins = Ins::BinMem { op: *op, wide: *wide_op, dst: *dst, a, addr: addr.clone(), low: None };
                                     true
                                 }
                                 None => false,
                             }
+                        }
+                        // (a byte or two that change only so much of it: shorter, and no faster)
+                        Ins::Bin { op: op @ (BinOp::Xor | BinOp::Or), wide, dst, a, b: Op::R(b) } if small && matches!(size, 1 | 2) && !signed && *a != *b && (*b == value || *a == value) => {
+                            let a = if *b == value { *a } else { *b };
+                            *ins = Ins::BinMem { op: *op, wide: *wide, dst: *dst, a, addr: addr.clone(), low: Some(size) };
+                            true
                         }
                         Ins::Set { cc, wide, cmp, .. } => fuse_compare(*cc, *wide, cmp, value, &addr, size, signed, &short),
                         // (`if prime[i] { total += i }` made without a jump)
@@ -22881,7 +22977,24 @@ impl Emit<'_, '_, '_> {
                 self.emit(&format!("movups {}, xmm0", sized(self.mem(to))));
                 self.xmm0_zero = from.is_none();
             }
-            Ins::BinMem { op, wide, dst, a, addr } => {
+            Ins::BinMem { op, wide, dst, a, addr, low: Some(low) } => {
+                let size = if *wide { 8 } else { 4 };
+                let mem = self.sized(*low, &self.mem(addr));
+                let mut made_of = Few::new();
+                addr.uses(&mut made_of);
+                if self.reg[*dst] == self.reg[*a] || made_of.iter().all(|v| self.reg[*v] != self.reg[*dst]) {
+                    if self.reg[*dst] != self.reg[*a] {
+                        self.emit(&format!("mov {}, {}", self.r(*dst, size), self.r(*a, size)));
+                    }
+                    self.emit(&format!("{} {}, {mem}", op.word(), self.r(*dst, *low)));
+                } else {
+                    // (dst's register is part of the address: what's there is read first)
+                    self.emit(&format!("movzx r11d, {mem}"));
+                    self.emit(&format!("mov {}, {}", self.r(*dst, size), self.r(*a, size)));
+                    self.emit(&format!("{} {}, {}", op.word(), self.r(*dst, size), name(R11, size)));
+                }
+            }
+            Ins::BinMem { op, wide, dst, a, addr, low: None } => {
                 let size = if *wide { 8 } else { 4 };
                 let mem = self.sized(size, &self.mem(addr));
                 let (d, word) = (self.r(*dst, size), op.word());
@@ -24140,6 +24253,10 @@ impl Emit<'_, '_, '_> {
                     self.compared = floats;
                     if Some(*yes) == next {
                         self.emit(&format!("j{} {}", cc.negated().letters(), labels[*no].as_ref().expect("a block jumped to has a label")));
+                    } else if Some(*no) != next && !matches!(self.f.blocks[*no].term, Term::Ret(_)) && (self.f.blocks[*no].weight > self.f.blocks[*yes].weight || at[no] <= i && at[yes] > i) {
+                        // (neither comes next: one jump for the usual way, or around a loop, not one that isn't taken and another)
+                        self.emit(&format!("j{} {}", cc.negated().letters(), labels[*no].as_ref().expect("a block jumped to has a label")));
+                        go(self, *yes);
                     } else {
                         self.emit(&format!("j{} {}", cc.letters(), labels[*yes].as_ref().expect("a block jumped to has a label")));
                         go(self, *no);
@@ -25075,6 +25192,40 @@ fn pair_rounds(f: &mut Func, head: B, usual: Usual) {
     }
 }
 
+/// Jumps to a block that does nothing but jump on, its copies being between variables that got the same register: straight on to
+/// where that goes. (A round's last test, `if i < count` around to the loop's first block, is one jump then, not two.)
+fn straight_on(f: &mut Func, reg: &[u8]) {
+    let mut on: Vec<Option<B>> = vec![None; f.blocks.len()];
+    for &b in &f.order[1..] {
+        let block = &f.blocks[b];
+        if let Term::Jmp(to) = block.term
+            && to != b
+            && block.ins.iter().all(|ins| matches!(ins, Ins::Mov { dst, src: Op::R(src) } | Ins::FMov { dst, src } if reg[*dst] == reg[*src]))
+        {
+            on[b] = Some(to);
+        }
+    }
+    for b in f.order.clone() {
+        for old in f.blocks[b].term.targets() {
+            let mut to = old;
+            // (blocks that only go round among themselves are left)
+            for _ in 0..8 {
+                let Some(next) = on[to] else { break };
+                to = next;
+            }
+            if to != old && on[to].is_none() {
+                retarget(&mut f.blocks[b].term, old, to);
+            }
+        }
+        // (the same place either way: nothing to test)
+        if let Term::Br { yes, no, .. } = f.blocks[b].term
+            && yes == no
+        {
+            f.blocks[b].term = Term::Jmp(yes);
+        }
+    }
+}
+
 /// Which registers are read after block `b`.
 fn has_live(f: &Func, b: B) -> Vec<bool> {
     let live = liveness(f);
@@ -25554,6 +25705,7 @@ fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: boo
     }
     rare_last(&mut f);
     let unclean = unclean(&f);
+    straight_on(&mut f, &reg);
     let natural = not_negative(&f);
     let bytes = if f.small { byte_only(&f) } else { vec![false; f.wide.len()] };
     Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, compared: None, windows, tail, in_tail: false, xmm0_zero: false, bytes }.body();

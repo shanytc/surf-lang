@@ -1,0 +1,322 @@
+// An array on the stack set to 0 in every round: all of it, and nothing beside it. Then what a few numbers come to: hashes
+// (each round waits for the one before) and 64-bit sums of products, of 0 to 40 of them.
+fn clear0(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [u8; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as u8; }
+        let a: [u8; 256] = [0; 256];
+        let after: [u8; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as u8; }
+        for i in 0..256 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..256 { a[i] = (i % 100 + r) as u8; }
+        total = total * 3 + a[r % 256] as i64 + a[255] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear1(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [u8; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as u8; }
+        let a: [u8; 272] = [0; 272];
+        let after: [u8; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as u8; }
+        for i in 0..272 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..272 { a[i] = (i % 100 + r) as u8; }
+        total = total * 3 + a[r % 272] as i64 + a[271] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear2(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [u8; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as u8; }
+        let a: [u8; 288] = [0; 288];
+        let after: [u8; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as u8; }
+        for i in 0..288 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..288 { a[i] = (i % 100 + r) as u8; }
+        total = total * 3 + a[r % 288] as i64 + a[287] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear3(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [u8; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as u8; }
+        let a: [u8; 300] = [0; 300];
+        let after: [u8; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as u8; }
+        for i in 0..300 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..300 { a[i] = (i % 100 + r) as u8; }
+        total = total * 3 + a[r % 300] as i64 + a[299] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear4(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [u8; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as u8; }
+        let a: [u8; 319] = [0; 319];
+        let after: [u8; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as u8; }
+        for i in 0..319 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..319 { a[i] = (i % 100 + r) as u8; }
+        total = total * 3 + a[r % 319] as i64 + a[318] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear5(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [int; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as int; }
+        let a: [int; 64] = [0; 64];
+        let after: [int; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as int; }
+        for i in 0..64 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..64 { a[i] = (i % 100 + r) as int; }
+        total = total * 3 + a[r % 64] as i64 + a[63] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear6(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [int; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as int; }
+        let a: [int; 68] = [0; 68];
+        let after: [int; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as int; }
+        for i in 0..68 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..68 { a[i] = (i % 100 + r) as int; }
+        total = total * 3 + a[r % 68] as i64 + a[67] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear7(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [int; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as int; }
+        let a: [int; 77] = [0; 77];
+        let after: [int; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as int; }
+        for i in 0..77 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..77 { a[i] = (i % 100 + r) as int; }
+        total = total * 3 + a[r % 77] as i64 + a[76] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear8(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [int; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as int; }
+        let a: [int; 256] = [0; 256];
+        let after: [int; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as int; }
+        for i in 0..256 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..256 { a[i] = (i % 100 + r) as int; }
+        total = total * 3 + a[r % 256] as i64 + a[255] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear9(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [i64; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as i64; }
+        let a: [i64; 33] = [0; 33];
+        let after: [i64; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as i64; }
+        for i in 0..33 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..33 { a[i] = (i % 100 + r) as i64; }
+        total = total * 3 + a[r % 33] as i64 + a[32] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear10(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [i64; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as i64; }
+        let a: [i64; 128] = [0; 128];
+        let after: [i64; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as i64; }
+        for i in 0..128 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..128 { a[i] = (i % 100 + r) as i64; }
+        total = total * 3 + a[r % 128] as i64 + a[127] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear11(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [i64; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as i64; }
+        let a: [i64; 130] = [0; 130];
+        let after: [i64; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as i64; }
+        for i in 0..130 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..130 { a[i] = (i % 100 + r) as i64; }
+        total = total * 3 + a[r % 130] as i64 + a[129] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear12(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [f64; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as f64; }
+        let a: [f64; 34] = [0; 34];
+        let after: [f64; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as f64; }
+        for i in 0..34 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..34 { a[i] = (i % 100 + r) as f64; }
+        total = total * 3 + a[r % 34] as i64 + a[33] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear13(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [f64; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as f64; }
+        let a: [f64; 513] = [0; 513];
+        let after: [f64; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as f64; }
+        for i in 0..513 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..513 { a[i] = (i % 100 + r) as f64; }
+        total = total * 3 + a[r % 513] as i64 + a[512] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn clear14(n: int) -> i64 {
+    let total: i64 = 0;
+    for r in 0..n {
+        let before: [u16; 6] = [0; 6];
+        for i in 0..6 { before[i] = (i + r) as u16; }
+        let a: [u16; 1000] = [0; 1000];
+        let after: [u16; 6] = [0; 6];
+        for i in 0..6 { after[i] = (i * 2 + r) as u16; }
+        for i in 0..1000 { total += a[i] as i64 * (i + 1) as i64; }
+        for i in 0..1000 { a[i] = (i % 100 + r) as u16; }
+        total = total * 3 + a[r % 1000] as i64 + a[999] as i64;
+        for i in 0..6 { total = total * 3 + before[i] as i64 + after[i] as i64; }
+    }
+    return total;
+}
+
+fn hash0(a: list[u8], n: int) -> u32 {
+    let h: u32 = 2166136261;
+    for i in 0..n { h = (h ^ a[i] as u32) * 16777619; }
+    return h;
+}
+
+fn hash1(a: list[u16], n: int) -> u32 {
+    let h: u32 = 2166136261;
+    for i in 0..n { h = (h ^ a[i] as u32) * 16777619; }
+    return h;
+}
+
+fn hash2(a: list[u8], n: int) -> u32 {
+    let h: u32 = 2166136261;
+    for i in 0..n { h = (h | a[i] as u32) * 16777619; }
+    return h;
+}
+
+fn hash3(a: list[u16], n: int) -> u32 {
+    let h: u32 = 2166136261;
+    for i in 0..n { h = (h | a[i] as u32) * 16777619; }
+    return h;
+}
+
+fn hash4(a: list[u8], n: int) -> u64 {
+    let h: u64 = 2166136261;
+    for i in 0..n { h = (h ^ a[i] as u64) * 1099511628211; }
+    return h;
+}
+
+fn hash5(a: list[u8], n: int) -> u32 {
+    let h: u32 = 2166136261;
+    for i in 0..n { h = (h + a[i] as u32) * 16777619; }
+    return h;
+}
+
+fn hash6(a: list[int], n: int) -> u32 {
+    let h: u32 = 2166136261;
+    for i in 0..n { h = (h ^ a[i] as u32) * 16777619; }
+    return h;
+}
+
+fn wide_product(a: list[int], b: list[int], n: int) -> i64 {
+    let s: i64 = 0;
+    for i in 0..n { s += a[i] as i64 * b[i] as i64; }
+    return s;
+}
+
+fn main() {
+    let rounds = 9;
+    printf("%lld\n", clear0(rounds));
+    printf("%lld\n", clear1(rounds));
+    printf("%lld\n", clear2(rounds));
+    printf("%lld\n", clear3(rounds));
+    printf("%lld\n", clear4(rounds));
+    printf("%lld\n", clear5(rounds));
+    printf("%lld\n", clear6(rounds));
+    printf("%lld\n", clear7(rounds));
+    printf("%lld\n", clear8(rounds));
+    printf("%lld\n", clear9(rounds));
+    printf("%lld\n", clear10(rounds));
+    printf("%lld\n", clear11(rounds));
+    printf("%lld\n", clear12(rounds));
+    printf("%lld\n", clear13(rounds));
+    printf("%lld\n", clear14(rounds));
+    let bytes: list[u8] = [];
+    let shorts: list[u16] = [];
+    let ints: list[int] = [];
+    let more: list[int] = [];
+    for i in 0..40 {
+        bytes.push((i * 7919 % 251) as u8);
+        shorts.push((i * 7919 % 65521) as u16);
+        ints.push(i * 7919 * 541 - 90000000);
+        more.push(2000000000 - i * 104729 * 311);
+    }
+    for n in 0..=40 {
+        printf("%u %u %u %u\n", hash0(bytes, n), hash1(shorts, n), hash2(bytes, n), hash3(shorts, n));
+        printf("%llu %u %u %lld\n", hash4(bytes, n), hash5(bytes, n), hash6(ints, n), wide_product(ints, more, n));
+    }
+}

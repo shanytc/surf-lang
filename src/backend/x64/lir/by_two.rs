@@ -15,6 +15,7 @@
 //!
 //! ```text
 //! s += a[i]; c[i] = s;    40 real numbers: 53 -> 47 ms, 3,000,000 times
+//! h = (h ^ a[i]) * P      12 bytes: 19.4 -> 17.5 cycles
 //! ```
 use super::*;
 
@@ -123,7 +124,9 @@ fn found(f: &Func, b: B, (reads, writes): (&[u32], &[u32]), left: &HashSet<V>) -
     }
     // (but one of real numbers: see above. Nor is what it wrote read a round or a few later, from memory: that would be slower)
     let reals = !f.of_runtime && block.ins.iter().any(|ins| ins.defs().iter().any(|d| f.float[*d]));
-    if done[1].saturating_sub(done[0]) > WAITING && !(reals && apart(block)) {
+    // (and one that only reads, to work out a number from all there is, one after another: a hash)
+    let reads_only = !f.of_runtime && block.ins.iter().any(|ins| matches!(ins, Ins::Load { .. })) && !block.ins.iter().any(|ins| matches!(ins, Ins::Store { .. } | Ins::FStore { .. } | Ins::MemBin { .. }));
+    if done[1].saturating_sub(done[0]) > WAITING && !(reals && apart(block) || reads_only) {
         return None;
     }
     // (what the counter starts from each time the loop is entered: a number it's given on the only way there)
