@@ -29,11 +29,14 @@
 //! sign-extended; floats go as doubles, in the registers each system's convention says.
 
 mod backwards;
+mod beside;
+mod blocks;
 mod by_two;
 mod longs;
 mod abreast;
 mod ahead;
 mod choices;
+mod downward;
 mod sums;
 mod held;
 mod lanes;
@@ -1648,7 +1651,7 @@ fn lane_rounds<S>(values: &[LanesOf<S>]) -> Vec<bool> {
             LanesOf::Load(_) | LanesOf::Counter => true,
             LanesOf::Splat(_) | LanesOf::Number(_) => false,
             LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Ones { a, b, .. } => rounds[*a] || rounds[*b],
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(a) => rounds[*a],
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => rounds[*a],
         };
     }
     rounds
@@ -1730,6 +1733,12 @@ pub const LANE_NUMBERS: &str = "__sf_lanes";
 /// counter's lanes and room for what an operation needs along the way.
 const KERNEL_REGISTERS: usize = 13;
 
+/// How many bytes behind what a loop writes it can read, `reach` bytes at a time, without waiting: what's written a few rounds
+/// before is still on its way to memory, and a read that's partly in each of two such writes waits till both are there.
+fn straddled(reach: i64) -> i64 {
+    4 * reach
+}
+
 /// An operation on every lane of two vectors.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum VBin {
@@ -1769,7 +1778,7 @@ enum LanesOf<S> {
     Root(usize),
     /// a variable's sum as it is after each lane's part of this value is added, one lane after another (`s += a[i]; c[i] = s;`): of
     /// the fold that has this value, which keeps the sum so far in every lane
-    Running(usize),
+    Running(VBin, usize),
     /// an instruction by its name (SSE2's), of two values, for lanes narrower than `size` (see `smalls`)
     Plain(&'static str, usize, usize),
     /// one that shifts by a number of bits
@@ -1783,6 +1792,18 @@ enum LanesOf<S> {
     /// (bytes) 1 in the lanes where the comparison holds (of unsigned bytes), 0 in the others;
     /// `one` is the value with 1 in each
     Ones { cc: Cc, a: usize, b: usize, one: usize },
+}
+
+impl<S> LanesOf<S> {
+    /// `f` with each value this one is made of.
+    fn of_mut(&mut self, f: &mut dyn FnMut(&mut usize)) {
+        match self {
+            LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } => [a, b].into_iter().for_each(f),
+            LanesOf::Ones { a, b, one, .. } => [a, b, one].into_iter().for_each(f),
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => f(a),
+            LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Counter | LanesOf::Number(_) => {}
+        }
+    }
 }
 
 type Lanes = LanesOf<Op>;
@@ -3629,14 +3650,24 @@ fn halves(cond: &Expr, then: &Expr, otherwise: &Expr) -> bool {
 /// in the code, and each choice is a variable, a number or one step from a variable to work out: such a
 /// comparison is as good as chance more often than not, and both choices cost less than one wrong guess.
 fn by_order(cond: &Expr, then: &Expr, otherwise: &Expr) -> bool {
-    fn at_hand(e: &Expr) -> bool {
-        match bare(e) {
-            Expr::Variable(_) | Expr::Literal(Literal::Int(_)) => true,
-            Expr::Binary { left, op: Token::Plus | Token::Minus, right } => matches!(bare(left), Expr::Variable(_)) && CodeGen::constant(right).is_some(),
-            _ => false,
-        }
-    }
     of_two(cond) && at_hand(then) && at_hand(otherwise)
+}
+
+/// Whether `e` is a variable, a number or one step from a variable.
+fn at_hand(e: &Expr) -> bool {
+    match bare(e) {
+        Expr::Variable(_) | Expr::Literal(Literal::Int(_)) => true,
+        Expr::Binary { left, op: Token::Plus | Token::Minus, right } => matches!(bare(left), Expr::Variable(_)) && CodeGen::constant(right).is_some(),
+        _ => false,
+    }
+}
+
+/// Whether `cond ? then : otherwise`, in a loop, is by a number read there (`a[i] > 50 ? s + 1 : 0`): data, which
+/// no processor can tell beforehand, and both choices cost less than one wrong guess.
+fn by_data(cond: &Expr, then: &Expr, otherwise: &Expr) -> bool {
+    let read = |e: &Expr| matches!(bare(e), Expr::Unary { op: Token::Star, .. });
+    let told = |e: &Expr| read(e) || matches!(bare(e), Expr::Variable(_)) || CodeGen::constant(e).is_some();
+    matches!(cond, Expr::Binary { left, op, right } if is_comparison(op) && (read(left) && told(right) || read(right) && told(left))) && at_hand(then) && at_hand(otherwise)
 }
 
 /// Whether `cond` is which of two values comes first, neither a number written in the code (of 64 bits too,
@@ -4467,6 +4498,8 @@ struct Lower<'c, 'a> {
     /// the number the counter of the loop about to be done several elements at a time starts
     /// from, if it's one (see `vectorized`)
     vector_start: Option<i64>,
+    /// that loop is a block of one, as long as what it reads is behind what it writes (see `blocks`)
+    within: bool,
     /// the block the function ends in, and the register its result is in there
     exit: B,
     result: V,
@@ -4563,6 +4596,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             heap_child: None,
             innermost: Vec::new(),
             vector_start: None,
+            within: false,
             exit: 0,
             result: 0,
             returns: return_type.clone(),
@@ -7278,6 +7312,8 @@ impl<'c, 'a> Lower<'c, 'a> {
                         }
                     }
                 }
+                // (what a loop hands on from round to round, before the first: nothing else is given a value there)
+                IRNode::If { then_branch, else_branch: None, .. } if then_branch.iter().all(|n| matches!(n, IRNode::Eval(_)) || matches!(n, IRNode::Assign { name, .. } if crate::frontend::carried::is_kept(name))) => {}
                 _ => break,
             }
         }
@@ -7496,7 +7532,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             // `cmov` picks one, with no jumps; and at every level a search by halves' next place,
             // which no processor can foresee, see `halves`)
             Expr::Ternary { cond, then, otherwise }
-                if (self.f.small || halves(cond, then, otherwise) || by_order(cond, then, otherwise))
+                if (self.f.small || halves(cond, then, otherwise) || by_order(cond, then, otherwise) || self.depth > 0 && by_data(cond, then, otherwise))
                     && harmless(then)
                     && harmless(otherwise)
                     && !self.is_float(e)
@@ -10187,6 +10223,31 @@ impl<'c, 'a> Lower<'c, 'a> {
                             let value = self.lanes(other, &mut plan, &changed)?;
                             fold(&mut plan, name, if callee(self.cg, called).contains("max") { Fold::Max } else { Fold::Min }, value)
                         }
+                        // (`m = m > x ? m : x`)
+                        Expr::Ternary { cond, then, otherwise } if plan.size != 1 && self.min_max(value, cond, then, otherwise) && (is_it(then) || is_it(otherwise)) => {
+                            let Expr::Binary { left, op, .. } = &**cond else { unreachable!("a comparison") };
+                            let same = |a: &Expr, b: &Expr| without_places(&format!("{a:?}")) == without_places(&format!("{b:?}"));
+                            let greater = matches!(op, Token::Greater | Token::GreaterEqual) == same(then, left);
+                            let other = if is_it(then) { otherwise } else { then };
+                            if self.cg.types.of(other).resolved() != Ty::Int || !matches!(op, Token::Greater | Token::GreaterEqual | Token::Less | Token::LessEqual) {
+                                return None;
+                            }
+                            let value = self.lanes(other, &mut plan, &changed)?;
+                            fold(&mut plan, name, if greater { Fold::Max } else { Fold::Min }, value)
+                        }
+                        // (where a count began: here or, further back, where it was. See `streaks`)
+                        Expr::Ternary { cond, then, otherwise } if plan.size != 1 && self.cg.cpu == Cpu::Avx2 && crate::frontend::streaks::is_start(name) && (is_it(then) || is_it(otherwise)) => {
+                            let mask = self.mask(cond, &mut plan, &changed)?;
+                            let (from, nulls) = (plan.values.len(), plan.nulls.len());
+                            let here = self.lanes(if is_it(then) { otherwise } else { then }, &mut plan, &changed)?;
+                            if !Self::harmless(&plan, from) || plan.nulls.len() != nulls || plan.size != 4 {
+                                return None;
+                            }
+                            let least = lanes::valued(&mut plan, LanesOf::Number(i64::from(i32::MIN)));
+                            let (a, b) = if is_it(then) { (least, here) } else { (here, least) };
+                            let value = self.picked(&mut plan, mask, a, b);
+                            fold(&mut plan, name, Fold::Max, value)
+                        }
                         _ => false,
                     }
                 }
@@ -10299,6 +10360,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             return Some(plan);
         }
+        plan.only_used();
         plan.turn_round(self.cg.cpu)?;
         self.kept_apart(&plan).then_some(plan)
     }
@@ -10326,15 +10388,16 @@ impl<'c, 'a> Lower<'c, 'a> {
                 if !written.contains(&i) && !written.contains(&j) {
                     continue;
                 }
-                // (one of them gone through from its end, or both but from different ones)
-                if a.root == b.root && (a.stride == -1 || b.stride == -1) {
+                // (one of them gone through from its end)
+                if a.root == b.root && a.stride != b.stride {
                     return false;
                 }
                 if a.root == b.root && format!("{:?}", a.plus) == format!("{:?}", b.plus) {
                     let apart = (a.bytes + a.by * i64::from(plan.size)) - (b.bytes + b.by * i64::from(plan.size));
                     // (elements further on than those written, only read: `s[i] = s[i + 1] ^ ..` reads them
-                    // before any is written, one at a time or several)
-                    let ahead = apart > 0 && !written.contains(&i) || apart < 0 && !written.contains(&j);
+                    // before any is written, one at a time or several; from the end, those further down)
+                    let on = apart * a.stride;
+                    let ahead = on > 0 && !written.contains(&i) || on < 0 && !written.contains(&j);
                     if apart != 0 && apart.abs() < reach && !ahead {
                         return false;
                     }
@@ -10863,7 +10926,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     }
                     continue;
                 }
-                None if r.by != 0 || r.plus.is_some() => (i64::from(i32::MIN), i64::from(i32::MAX)),
+                None if (r.by != 0 || r.plus.is_some()) && !plan.counter.contains(crate::frontend::list_loops::NATURAL) => (i64::from(i32::MIN), i64::from(i32::MAX)),
                 None => continue,
             };
             if !beyond(&|q, r| q > r) {
@@ -10945,7 +11008,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let reach = lanes * size;
         for a in 0..plan.refs.len() {
             for b in a + 1..plan.refs.len() {
-                if !self.may_overlap(&plan, a, b) || self.lists_apart(&plan, a, b, skip) {
+                if self.within || !self.may_overlap(&plan, a, b) || self.lists_apart(&plan, a, b, skip) {
                     continue;
                 }
                 let unlike = plan.unlike(a, b);
@@ -10955,6 +11018,45 @@ impl<'c, 'a> Lower<'c, 'a> {
                 if plan.from_end(a) != plan.from_end(b) {
                     let top = self.wide_plus(limit, i64::from(plan.inclusive));
                     self.far_apart(if plan.from_end(a) { (y, x) } else { (x, y) }, (at, top), (lanes, size), skip);
+                    continue;
+                }
+                // (one of them only read, and no element done twice: just where it's not read less than a round's bytes
+                // behind what's written, what the rounds before wrote. Further on, any distance will do)
+                let read = |n: usize| !plan.stores.iter().any(|(array, _)| *array == n);
+                if (read(a) || read(b)) && (plan.from_end(a) || self.done_twice(&plan).is_none() && !self.rewritable(&plan)) {
+                    let (from, less) = if read(a) != plan.from_end(a) { (y, x) } else { (x, y) };
+                    let behind = self.v(true);
+                    self.emit(Ins::Bin { op: BinOp::Sub, wide: true, dst: behind, a: from, b: Op::R(less) });
+                    // (the same place is behind too, where it's read after it's written)
+                    let least = i64::from(!unlike);
+                    let behind = if least == 0 {
+                        behind
+                    } else {
+                        let dst = self.v(true);
+                        self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst, a: behind, b: Op::I(-1) });
+                        dst
+                    };
+                    // (no whole number of rounds behind: each read's in two places just written, and waits for both. One
+                    // element at a time is faster than that until those are long done)
+                    if size >= 4 {
+                        let (near, some) = (self.block(), self.block());
+                        self.compare_branch(Cc::B, true, Op::R(behind), Op::I(straddled(reach) - least), near, some);
+                        self.start(near);
+                        if unlike {
+                            let next = self.block();
+                            self.compare_branch(Cc::E, true, Op::R(behind), Op::I(0), skip, next);
+                            self.start(next);
+                        }
+                        let over = self.v(true);
+                        self.emit(Ins::Bin { op: BinOp::And, wide: true, dst: over, a: behind, b: Op::I(reach - 1) });
+                        // (`behind` is one less than it is, where it can be the same place)
+                        self.compare_branch(Cc::E, true, Op::R(over), Op::I(if unlike { 0 } else { reach - 1 }), some, skip);
+                        self.start(some);
+                        continue;
+                    }
+                    let next = self.block();
+                    self.compare_branch(Cc::B, true, Op::R(behind), Op::I(reach - least), skip, next);
+                    self.start(next);
                     continue;
                 }
                 let apart = self.v(true);
@@ -11006,7 +11108,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 LanesOf::Shift { way, a, by } => Lanes::Shift { way: *way, a: *a, by: *by },
                 LanesOf::Not(a) => Lanes::Not(*a),
                 LanesOf::Root(a) => Lanes::Root(*a),
-                LanesOf::Running(a) => Lanes::Running(*a),
+                LanesOf::Running(op, a) => Lanes::Running(*op, *a),
                 LanesOf::Mask { cc, a, b } => Lanes::Mask { cc: *cc, a: *a, b: *b },
                 LanesOf::Ones { cc, a, b, one } => Lanes::Ones { cc: *cc, a: *a, b: *b, one: *one },
             });
@@ -12014,7 +12116,21 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.passed(pass);
                     return kept_after;
                 }
-                let chooses = self.cg.wider && self.cg.cpu == Cpu::Sse2 && !self.f.small;
+                // (a block of a loop, as long as what it reads is behind what it writes: see `blocks`)
+                let block = blocks::is_block(cond) && self.cg.cpu != Cpu::Avx512;
+                let chooses = self.cg.wider && self.cg.cpu == Cpu::Sse2 && !self.f.small && !block;
+                // (one that counts down, looked at as one that counts up: see `downward`)
+                let down = if self.f.small { None } else { self.upward(cond, body, step, &starts) };
+                let as_written = (cond, body, step);
+                let (cond, body, step) = down.as_ref().map_or((cond, body, step), |d| (&d.cond, &d.body[..], &d.step[..]));
+                let mut starts = starts;
+                if let Some(down) = &down {
+                    starts.insert(down.up.clone(), 0);
+                    self.counted.push((down.up.clone(), (0, i64::from(i32::MAX) - 1)));
+                }
+                // (`c[i - w]` as `c[i + (0 - w)]`: see `beside`)
+                let added = if down.is_none() { self.added_to(cond, body, step) } else { None };
+                let body = added.as_deref().unwrap_or(body);
                 let written = if self.f.small { None } else { self.written_out(body, 0) };
                 let plain = written.as_deref().unwrap_or(body);
                 let valued = if self.f.small { None } else { self.values_written_out(plain) };
@@ -12027,9 +12143,9 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let plan = planned(self);
                 // (32-bit sums whose every step is of use, and not much else: four lanes at a time are as fast as eight, whose
                 // halves wait for each other)
-                let steps = |plan: &Plan| plan.size == 4 && plan.values.len() <= 8 && plan.folds.iter().any(|(_, how, _)| *how == Fold::Running);
+                let steps = |plan: &Plan| plan.size == 4 && plan.values.len() <= 8 && plan.values.iter().any(|v| matches!(v, LanesOf::Running(VBin::Add, _)));
                 let cpu = self.cg.cpu;
-                let plan = if cpu == Cpu::Avx2 && plan.as_ref().is_some_and(steps) {
+                let plan = if cpu == Cpu::Avx2 && (block || plan.as_ref().is_some_and(steps)) {
                     self.cg.cpu = Cpu::Sse2;
                     planned(self)
                 } else {
@@ -12045,13 +12161,45 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.once = false;
                     return kept_after;
                 }
-                let plan = plan.filter(|plan| (!self.f.small || self.whole_rounds(plan, &starts) || self.summed(plan)) && !self.few_rounds(plan, &starts, 2));
-                let wide = wide.filter(|plan| !self.for_avx2(|lower| lower.few_rounds(plan, &starts, 2 * WORTH_ASKING)));
+                let mut plan = plan.filter(|plan| (!self.f.small || self.whole_rounds(plan, &starts) || self.summed(plan)) && (block || !self.few_rounds(plan, &starts, 2)));
+                let mut wide = wide.filter(|plan| !self.for_avx2(|lower| lower.few_rounds(plan, &starts, 2 * WORTH_ASKING)));
+                if down.is_none()
+                    && !block
+                    && !self.f.small
+                    && cpu != Cpu::Avx512
+                    && let Some(whole) = &plan
+                    && let Some(behind) = self.behind(whole)
+                {
+                    let size = whole.apart();
+                    let counter = whole.counter.to_string();
+                    let ranges = self.counted.clone();
+                    let kept = std::mem::replace(&mut self.cg.cpu, cpu);
+                    let made = self.unroll.is_none() && self.in_blocks(&behind, size, as_written);
+                    self.cg.cpu = kept;
+                    self.counted = ranges;
+                    let told = matches!(behind, blocks::Behind::Told(_));
+                    if made {
+                        self.once = false;
+                        starts.remove(&counter);
+                    }
+                    if made && !told || behind.straddles(size, vector_bytes(kept)) {
+                        plan = None;
+                        wide = None;
+                    } else if behind.straddles(size, 32) {
+                        wide = None;
+                    }
+                }
                 if plan.is_some() || wide.is_some() {
                     self.unroll = None;
                     self.once = false;
                     let kind = if wide.is_some() { Which::After } else { Which::Only };
                     let mut anywhere = false;
+                    let none = down.as_ref().map(|down| {
+                        let none = self.block();
+                        self.from_the_top(down, none);
+                        none
+                    });
+                    self.within = block;
                     if let Some(plan) = wide {
                         self.vector_start = starts.get(plan.counter).copied();
                         anywhere = self.for_avx2(|lower| lower.vectorized(plan, Which::Wider));
@@ -12060,12 +12208,19 @@ impl<'c, 'a> Lower<'c, 'a> {
                         self.vector_start = starts.get(plan.counter).copied().filter(|_| !anywhere);
                         self.vectorized(plan, kind);
                     }
+                    self.within = false;
+                    if let (Some(down), Some(none)) = (&down, none) {
+                        self.to_where_they_got(down);
+                        self.jump(none);
+                        self.start(none);
+                    }
                     self.cg.cpu = cpu;
-                    self.stmt(node);
+                    self.one_at_a_time(node);
                     return kept_after;
                 }
                 self.cg.cpu = cpu;
                 // (an int a loop works out from its counter as `i * k + rest`: moved with it)
+                let (cond, body, step) = as_written;
                 if self.unroll.is_none()
                     && let Some((before, reduced)) = self.reduced(cond, (whole_body, whole_step), (body, step), &start_ranges)
                 {
@@ -12075,6 +12230,8 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.stmt(&reduced);
                     return kept_after;
                 }
+                self.one_at_a_time(node);
+                return kept_after;
             }
             self.stmt(node);
         }
@@ -13571,6 +13728,14 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                     *op = Op::I(shift.map_or(*c, |bits| c & bits));
                     changed = true;
                 }
+            }
+            // (`x > 0 ? x : 0` is `x >= 0 ? x : 0`, for which `x`'s sign is all that's asked: see `peephole::sign_tests`)
+            if let Ins::Cmov { cc: cc @ (Cc::Le | Cc::G), wide: compared, cmp: Cmp::Regs(a, Op::I(0)), yes, no, long, .. } = ins
+                && compared == long
+                && (*yes == *a && known.get(no) == Some(&0) || *no == *a && known.get(yes) == Some(&0))
+            {
+                *cc = if *cc == Cc::Le { Cc::L } else { Cc::Ge };
+                changed = true;
             }
             // (one of two values, where which is known; a number taken from 0: made negative)
             let simpler = match &*ins {
@@ -20529,11 +20694,25 @@ impl VectorCode {
                     && names(line) == 1 + usize::from(given)
                     && (given || users.next().is_none_or(|n| writes(&self.lines[n]) && names(&self.lines[n]) == 1))
             });
-            match used {
+            // (one that puts its parts in another order: `vpermq ymm1, ymm1, 78`)
+            let mut users = (i + 1..self.lines.len()).filter(|j| names(&self.lines[*j]) > 0);
+            let ordered = users.next().filter(|j| {
+                let line = &self.lines[*j];
+                let given = writes(line);
+                ["vpermq ", "vpshufd ", "vpshuflw "].iter().any(|w| line.starts_with(w))
+                    && line.contains(&format!(", {register}, "))
+                    && names(line) == 1 + usize::from(given)
+                    && (given || users.next().is_none_or(|n| writes(&self.lines[n]) && names(&self.lines[n]) == 1))
+            });
+            match used.or(ordered) {
                 Some(j) => {
                     let line = &mut self.lines[j];
-                    line.truncate(line.len() - register.len());
-                    line.push_str(&place);
+                    if line.ends_with(&register) {
+                        line.truncate(line.len() - register.len());
+                        line.push_str(&place);
+                    } else {
+                        *line = line.replace(&format!(", {register}, "), &format!(", {place}, "));
+                    }
                     self.lines.remove(i);
                 }
                 None => i += 1,
@@ -20695,6 +20874,26 @@ impl VectorCode {
         }
         add(self, d, d, sum);
         add(self, sum, sum, 15);
+    }
+
+    /// `d` = the greatest (or the least) so far in each of the eight lanes of `a`, from the first on and what's in every lane of
+    /// `most`, which is that of them all then.
+    ///
+    /// Each lane with the one before it, each two with the two before, the last of the lower four with the upper: by copies of
+    /// lanes, so what's compared twice changes nothing. What the next round waits for is one comparison.
+    fn most_so_far(&mut self, op: VBin, d: usize, a: usize, most: usize) {
+        let most_of = |this: &mut Self, d: usize, a: usize, b: usize| this.bin(op, 4, 32, d, a, b);
+        self.line(format!("vpshufd ymm15, ymm{a}, 144"));
+        most_of(self, d, a, 15);
+        self.line(format!("vpshufd ymm15, ymm{d}, 68"));
+        most_of(self, d, d, 15);
+        self.line(format!("vpshufd ymm15, ymm{d}, 255"));
+        self.line(format!("vperm2i128 ymm14, ymm{most}, ymm15, 32"));
+        most_of(self, d, d, 14);
+        most_of(self, d, d, most);
+        self.line("vperm2i128 ymm14, ymm15, ymm15, 1".to_string());
+        most_of(self, 15, 15, 14);
+        most_of(self, most, most, 15);
     }
 
     /// `d` = the 64-bit register `r` in every 8-byte lane.
@@ -21553,9 +21752,13 @@ impl Emit<'_, '_, '_> {
             },
             Lanes::Order(word, a, by) => code.line(format!("{}{word} {}, {}, {by}", if cpu == Cpu::Sse2 { "" } else { "v" }, reg(i), reg(place[*a]))),
             Lanes::Number(_) => unreachable!("a number is the same in every lane"),
-            Lanes::Running(a) => {
+            Lanes::Running(op, a) => {
                 let fold = k.folds.iter().position(|f| f.how == Fold::Running && f.value == v).expect("a running sum is a fold's");
-                code.running(size, width, i, place[*a], first_fold + fold);
+                if *op == VBin::Add {
+                    code.running(size, width, i, place[*a], first_fold + fold);
+                } else {
+                    code.most_so_far(*op, i, place[*a], first_fold + fold);
+                }
             }
             Lanes::Not(a) => {
                 code.ones(width);
@@ -24714,11 +24917,12 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     if cg.opt < Opt::O1 {
         constants(&mut f, &cg.tables);
         f.clean();
-        singles::singles(&mut f);
         narrowed_twice(&mut f);
         merge_copies(&mut f);
         direct_places(&mut f);
         reuse(&mut f);
+        // (after that: what's read twice is one register's then, an `f32` or a double)
+        singles::singles(&mut f);
         // (addresses kept in the frame for nobody, and an index's upper half cleared: in every read of a list or a queue)
         write_only(&mut f);
         zeros_by_itself(&mut f);

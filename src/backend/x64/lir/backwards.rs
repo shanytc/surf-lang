@@ -1,13 +1,13 @@
 //! Arrays that a loop done a vector at a time goes through from their end (`to[i] = from[n - 1 - i]`).
 //!
-//! A round's elements are next to each other there too, the last first: read as they are, their lanes turned round. Where every array
-//! of the loop is gone through that way nothing's turned: a sum or the greatest is the same, and what's written goes where
-//! what was read was.
+//! A round's elements are next to each other there too, the last first: read as they are, their lanes turned round. Where most of
+//! what the loop reads and writes goes that way (or all of it) it's the rest that's turned: the lanes hold the round's elements the
+//! last first then, and a sum of whole numbers or the greatest is the same. Not one of real numbers, which is added up in order.
 //!
 //! ```text
 //! 8 bytes     pshufd 78                       (AVX2: vpermq 27)
-//! 4 bytes     pshufd 27                       (vpshufd 177, vpermq 27)
-//! 2 bytes     pshuflw 27, pshufhw 27, pshufd 78
+//! 4 bytes     pshufd 27                       (vpermq 78, vpshufd 27)
+//! 2 bytes     pshufd 78, pshuflw 27, pshufhw 27
 //! 1 byte      the same, and each two bytes swapped: x >> 8 | x << 8
 //! ```
 use super::*;
@@ -18,11 +18,53 @@ impl Plan<'_> {
         self.refs[n].stride == -1
     }
 
+    /// `f` with each value folded or looked at after the rounds (not those written).
+    fn used_mut(&mut self, f: &mut dyn FnMut(&mut usize)) {
+        self.folds.iter_mut().for_each(|(.., of)| f(of));
+        self.stops.iter_mut().for_each(&mut *f);
+        self.after.iter_mut().filter_map(|a| a.second.as_mut()).for_each(|(_, of, _)| f(of));
+    }
+
+    /// Without the values nothing's made of: which of two is the greater, where that's all that was asked for.
+    pub(super) fn only_used(&mut self) {
+        let n = self.values.len();
+        let mut used = vec![false; n];
+        self.used_mut(&mut |of| used[*of] = true);
+        self.stores.iter().for_each(|(_, of)| used[*of] = true);
+        // (each is made of ones before it)
+        for i in (0..n).rev() {
+            if used[i] {
+                self.values[i].of_mut(&mut |of| used[*of] = true);
+            }
+        }
+        if !used.contains(&false) {
+            return;
+        }
+        let mut place = vec![0; n];
+        for (i, mut value) in std::mem::take(&mut self.values).into_iter().enumerate().filter(|(i, _)| used[*i]) {
+            value.of_mut(&mut |a| *a = place[*a]);
+            place[i] = self.values.len();
+            self.values.push(value);
+        }
+        self.used_mut(&mut |of| *of = place[*of]);
+        self.stores.iter_mut().for_each(|(_, of)| *of = place[*of]);
+        self.temps.clear();
+        self.store_at.clear();
+    }
+
     /// The lanes of what's read from such arrays, and of what's written to them, turned round. Nothing if the CPU level hasn't what
     /// that takes.
     pub(super) fn turn_round(&mut self, cpu: Cpu) -> Option<()> {
-        let all = (0..self.refs.len()).filter(|n| self.from_end(*n)).count();
-        if all == 0 || all == self.refs.len() && !self.values.iter().any(|v| matches!(v, LanesOf::Counter | LanesOf::Running(_))) {
+        if !(0..self.refs.len()).any(|n| self.from_end(n)) {
+            return Some(());
+        }
+        // (how much goes each way: what's read, what's written, the counter, which goes up)
+        let read = self.values.iter().filter_map(|v| if let LanesOf::Load(n) = v { Some(*n) } else { None });
+        let (back, forth): (Vec<usize>, Vec<usize>) = read.chain(self.stores.iter().map(|(n, _)| *n)).partition(|n| self.from_end(*n));
+        let forth = forth.len() + usize::from(self.values.iter().any(|v| matches!(v, LanesOf::Counter)));
+        let in_order = self.values.iter().any(|v| matches!(v, LanesOf::Running(..))) || self.folds.iter().any(|(_, how, _)| matches!(how, Fold::Row { .. } | Fold::Running));
+        let last_first = !in_order && forth < back.len();
+        if if last_first { forth == 0 } else { back.is_empty() } {
             return Some(());
         }
         if cpu == Cpu::Avx512 || self.float {
@@ -31,29 +73,20 @@ impl Plan<'_> {
         let size = if self.held != 0 { self.held } else { self.size };
         let mut place = Vec::with_capacity(self.values.len());
         for mut value in std::mem::take(&mut self.values) {
-            match &mut value {
-                LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } => (*a, *b) = (place[*a], place[*b]),
-                LanesOf::Ones { a, b, one, .. } => (*a, *b, *one) = (place[*a], place[*b], place[*one]),
-                LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(a) => *a = place[*a],
-                LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Counter | LanesOf::Number(_) => {}
-            }
-            let read = if let LanesOf::Load(n) = value { Some(n) } else { None };
+            value.of_mut(&mut |a| *a = place[*a]);
+            let turned = match value {
+                LanesOf::Load(n) => self.from_end(n) != last_first,
+                LanesOf::Counter => last_first,
+                _ => false,
+            };
             self.values.push(value);
             let mut at = self.values.len() - 1;
-            if read.is_some_and(|n| self.from_end(n)) {
+            if turned {
                 at = self.turned(at, size, cpu);
             }
             place.push(at);
         }
-        for (.., of) in &mut self.folds {
-            *of = place[*of];
-        }
-        for of in &mut self.stops {
-            *of = place[*of];
-        }
-        for (_, of, _) in self.after.iter_mut().filter_map(|a| a.second.as_mut()) {
-            *of = place[*of];
-        }
+        self.used_mut(&mut |of| *of = place[*of]);
         self.temps.clear();
         self.store_at.clear();
         for n in 0..self.stores.len() {
@@ -61,7 +94,7 @@ impl Plan<'_> {
             let of = place[of];
             // (the same in every lane: as good either way round)
             let same = !lane_rounds(&self.values)[of];
-            self.stores[n].1 = if self.from_end(array) && !same { self.turned(of, size, cpu) } else { of };
+            self.stores[n].1 = if self.from_end(array) != last_first && !same { self.turned(of, size, cpu) } else { of };
         }
         Some(())
     }
@@ -74,13 +107,14 @@ impl Plan<'_> {
             (8, _) => quarters(self, of),
             (4, Cpu::Sse2) => order(self, "pshufd", of, 27),
             (4, _) => {
-                let swapped = order(self, "pshufd", of, 177);
-                quarters(self, swapped)
+                // (its halves first: that reads from memory, see `VectorCode::read_in_place`)
+                let halves = order(self, "permq", of, 78);
+                order(self, "pshufd", halves, 27)
             }
             _ => {
-                let low = order(self, "pshuflw", of, 27);
-                let both = order(self, "pshufhw", low, 27);
-                let words = quarters(self, both);
+                let quarters = quarters(self, of);
+                let low = order(self, "pshuflw", quarters, 27);
+                let words = order(self, "pshufhw", low, 27);
                 if size == 2 {
                     return words;
                 }

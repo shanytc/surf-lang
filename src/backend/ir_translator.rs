@@ -303,6 +303,14 @@ impl IRTranslator {
         }
         // (its loops through lists made quick: see `list_loops`)
         let mut chosen = if opt >= Opt::O1 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
+        // (what a round writes and the next one reads kept in a variable: see `carried`)
+        if opt >= Opt::O1 && target.is_64_bit() {
+            crate::frontend::carried::carried(&mut chosen);
+            // (and how long something has held, by where it began: see `streaks`)
+            if opt != Opt::Os {
+                crate::frontend::streaks::streaks(&mut chosen);
+            }
+        }
         // (and what they strike out in big arrays, a piece at a time: see `strikes`)
         crate::frontend::strikes::strikes(&mut chosen);
         // (what every caller of a function tells it the same built into it: see `told`)

@@ -68,6 +68,7 @@ fn one(asm: &str, wide: bool, out: &mut String) {
         }
         if has(&lines, "test") {
             lines = logic_tests(lines);
+            lines = sign_tests(lines);
         }
         if has(&lines, "lea") {
             lines = addresses_into_arguments(lines);
@@ -310,6 +311,53 @@ fn logic_tests<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
         out.push(line);
     }
     out
+}
+
+/// `test R, R` right after an addition or a subtraction into R, where all that's asked is R's sign or whether it's 0: the flags
+/// say both already, so the `test` goes, and `l` (which asks for the overflow too, 0 after a `test`) is `s`, `ge` is `ns`.
+fn sign_tests<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
+    let mut out = lines;
+    let mut i = 1;
+    while i < out.len() {
+        let tested = instr(&out[i]).map(parts).filter(|(name, o)| *name == "test" && o.len() == 2 && o[0] == o[1] && register(o[0])).map(|(_, o)| o[0].to_string());
+        let summed = |reg: &String| instr(&out[i - 1]).map(parts).is_some_and(|(name, o)| matches!(name, "add" | "sub" | "inc" | "dec" | "neg") && o.first() == Some(&&reg[..]));
+        if tested.as_ref().is_some_and(summed)
+            && let Some(readers) = by_sign(&out, i + 1)
+        {
+            for (at, line) in readers {
+                out[at] = line.into();
+            }
+            out.remove(i);
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The instructions from line `from` on that read the flags, asking for the sign alone (and where they are), if each may and
+/// nothing reads the flags after them.
+fn by_sign(lines: &[Line], from: usize) -> Option<Vec<(usize, String)>> {
+    let mut readers = Vec::new();
+    let mut at = from;
+    while !flags_dead(lines, at) {
+        let line = instr(lines.get(at)?)?;
+        if reads_flags(line) {
+            let (name, rest) = line.split_once(' ')?;
+            let (kind, cc) = ["cmov", "set", "j"].iter().find_map(|kind| name.strip_prefix(kind).map(|cc| (*kind, cc)))?;
+            let cc = match cc {
+                "e" | "ne" | "s" | "ns" => cc,
+                "l" => "s",
+                "ge" => "ns",
+                _ => return None,
+            };
+            readers.push((at, format!("    {kind}{cc} {rest}")));
+        } else if !matches!(line.split(' ').next(), Some("mov" | "movzx" | "movsx" | "movsxd" | "lea")) {
+            return None;
+        }
+        at += 1;
+    }
+    (!readers.is_empty()).then_some(readers)
 }
 
 /// Two instructions side by side, simplified.
@@ -992,6 +1040,25 @@ mod tests {
             vec!["    or eax, esi", "    test ecx, ecx", "    je a"],
             vec!["    or eax, esi", "b:", "    test eax, eax", "    je a"],
             vec!["    add eax, esi", "    test eax, eax", "    jl a"],
+        ] {
+            assert_eq!(clean(&kept), kept);
+        }
+    }
+
+    #[test]
+    fn tests_after_sums() {
+        let after = ["    cmp esi, ebx", "    cmovle esi, ebx", "    ret"];
+        let with = |lines: &[&'static str]| [lines, &after[..]].concat();
+        assert_eq!(clean(&with(&["    add ebx, esi", "    test ebx, ebx", "    cmovl ebx, edx"])), with(&["    add ebx, esi", "    cmovs ebx, edx"]));
+        assert_eq!(clean(&with(&["    sub ebx, esi", "    test ebx, ebx", "    jge a"])), with(&["    sub ebx, esi", "    jns a"]));
+        assert_eq!(clean(&with(&["    add ebx, esi", "    test ebx, ebx", "    mov eax, 1", "    cmove ebx, eax"])), with(&["    add ebx, esi", "    mov eax, 1", "    cmove ebx, eax"]));
+        // greater than 0 (which asks for the overflow), another size, a value moved, the flags read further on: kept
+        for kept in [
+            with(&["    add ebx, esi", "    test ebx, ebx", "    cmovle ebx, edx"]),
+            with(&["    add ebx, esi", "    test rbx, rbx", "    cmovl rbx, rdx"]),
+            with(&["    add ebx, esi", "    lea ebx, [rbx+4]", "    test ebx, ebx", "    cmovl ebx, edx"]),
+            with(&["    add ebx, esi", "    test ebx, ebx", "    jl a", "    jg b"]),
+            vec!["    add ebx, esi", "    test ebx, ebx", "    jl a", "b:", "    ret"],
         ] {
             assert_eq!(clean(&kept), kept);
         }

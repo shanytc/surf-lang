@@ -40,7 +40,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
                 last[*b] = i;
                 last[*one] = i;
             }
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(a) => last[*a] = i,
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => last[*a] = i,
             LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Number(_) | LanesOf::Counter => {}
         }
     }
@@ -74,7 +74,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
             // (greater: compared as it stands; less: with the sides swapped)
             LanesOf::Mask { cc: Cc::E | Cc::Ne | Cc::G | Cc::Le, a, .. } => Some(*a).filter(|a| done(*a)),
             LanesOf::Mask { b, .. } => Some(*b).filter(|b| done(*b)),
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(a) => Some(*a).filter(|a| done(*a)),
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => Some(*a).filter(|a| done(*a)),
             _ => None,
         };
         reg[i] = match given {
@@ -91,7 +91,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
                 over(*a);
                 over(*b);
             }
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(a) => over(*a),
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => over(*a),
             _ => {}
         }
         // (one nothing uses)
@@ -310,7 +310,7 @@ impl Lower<'_, '_> {
             _ => return None,
         };
         let Some(sum) = self.running(plan, fold) else { return Some(None) };
-        let LanesOf::Running(added) = plan.values[sum] else { return Some(None) };
+        let LanesOf::Running(_, added) = plan.values[sum] else { return Some(None) };
         Some(Some(if ahead.is_some() { valued(plan, LanesOf::Bin(VBin::Sub, sum, added)) } else { sum }))
     }
 
@@ -324,10 +324,17 @@ impl Lower<'_, '_> {
         match how {
             Fold::Running => Some(value),
             Fold::Sum if whole && fits && !few && !self.f.small && self.cg.cpu != Cpu::Avx512 && plan.lane == 0 && plan.held == 0 && !plan.real && !plan.float => {
-                plan.values.push(LanesOf::Running(value));
+                plan.values.push(LanesOf::Running(VBin::Add, value));
                 let sum = plan.values.len() - 1;
                 plan.folds[n] = (name, Fold::Running, sum);
                 Some(sum)
+            }
+            // (the greatest so far: with what compares eight ints at once)
+            Fold::Max | Fold::Min if whole && plan.size == 4 && self.cg.cpu == Cpu::Avx2 && !self.f.small && plan.lane == 0 && plan.held == 0 && !plan.real && !plan.float => {
+                plan.values.push(LanesOf::Running(if how == Fold::Max { VBin::Max } else { VBin::Min }, value));
+                let most = plan.values.len() - 1;
+                plan.folds[n] = (name, Fold::Running, most);
+                Some(most)
             }
             _ => None,
         }
