@@ -40,7 +40,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
                 last[*b] = i;
                 last[*one] = i;
             }
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => last[*a] = i,
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(a) => last[*a] = i,
             LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Number(_) | LanesOf::Counter => {}
         }
     }
@@ -74,7 +74,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
             // (greater: compared as it stands; less: with the sides swapped)
             LanesOf::Mask { cc: Cc::E | Cc::Ne | Cc::G | Cc::Le, a, .. } => Some(*a).filter(|a| done(*a)),
             LanesOf::Mask { b, .. } => Some(*b).filter(|b| done(*b)),
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => Some(*a).filter(|a| done(*a)),
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(a) => Some(*a).filter(|a| done(*a)),
             _ => None,
         };
         reg[i] = match given {
@@ -91,7 +91,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
                 over(*a);
                 over(*b);
             }
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => over(*a),
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(a) => over(*a),
             _ => {}
         }
         // (one nothing uses)
@@ -255,6 +255,82 @@ impl Lower<'_, '_> {
         })
     }
 
+    /// The sums in `body`, a loop's: of variables given nothing else there, and of what's known as soon as they may be read.
+    pub(super) fn sums_ahead<'e>(&self, body: &'e [IRNode], counter: &str, changed: &HashSet<String>) -> Vec<Ahead<'e>> {
+        fn given(nodes: &[IRNode], name: &str) -> usize {
+            let times = |n: &IRNode| match n {
+                IRNode::Assign { name: to, .. } => usize::from(to == name),
+                IRNode::If { then_branch, else_branch, .. } => given(then_branch, name) + given(else_branch.as_deref().unwrap_or_default(), name),
+                IRNode::Loop { body, step, .. } => given(body, name) + given(step, name),
+                _ => 0,
+            };
+            nodes.iter().map(times).sum()
+        }
+        let (mut all, mut stores) = (Vec::new(), 0);
+        for node in body {
+            match node {
+                IRNode::Store { .. } => stores += 1,
+                IRNode::Assign { name, value: Expr::Binary { left, op: Token::Plus, right } } if name != counter && matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int))) => {
+                    let is_it = |e: &Expr| matches!(e, Expr::Variable(v) if v == name);
+                    let of = match (is_it(left), is_it(right)) {
+                        (true, false) => &**right,
+                        (false, true) => &**left,
+                        _ => continue,
+                    };
+                    let mut once = given(body, name) == 1;
+                    crate::backend::common::walk_expr(of, &mut |e| {
+                        if let Expr::Variable(v) = e {
+                            once &= v == counter || !changed.contains(v) || v != name && given(body, v) == 1;
+                        }
+                    });
+                    if once {
+                        all.push(Ahead { name, of, stores, passed: false });
+                    }
+                }
+                _ => {}
+            }
+        }
+        all
+    }
+
+    /// Variable `v` in every lane of a round that adds to it, if it's one: what it is where the plan has got to, before or after that.
+    pub(super) fn sum_so_far<'e>(&self, v: &str, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<Option<usize>> {
+        let ahead = plan.ahead.iter().position(|a| a.name == v && !a.passed);
+        let fold = match (plan.folds.iter().position(|(name, ..)| *name == v), ahead) {
+            (Some(n), _) => n,
+            (None, Some(n)) => {
+                // (what's added is read after what's written before it, wherever that's worked out)
+                let Ahead { name, of, stores, .. } = plan.ahead[n];
+                let from = plan.late.len();
+                let Some(value) = self.lanes(of, plan, changed) else { return Some(None) };
+                plan.late[from..].iter_mut().for_each(|(_, after)| *after = stores.max(*after));
+                plan.folds.push((name, Fold::Sum, value));
+                plan.folds.len() - 1
+            }
+            _ => return None,
+        };
+        let Some(sum) = self.running(plan, fold) else { return Some(None) };
+        let LanesOf::Running(added) = plan.values[sum] else { return Some(None) };
+        Some(Some(if ahead.is_some() { valued(plan, LanesOf::Bin(VBin::Sub, sum, added)) } else { sum }))
+    }
+
+    /// The `n`th variable `plan` adds to, after each lane's part is added.
+    pub(super) fn running(&self, plan: &mut Plan, n: usize) -> Option<usize> {
+        let (name, how, value) = plan.folds[n];
+        let whole = plan.after.get(n).is_none_or(|a| a.second.is_none() && a.more.is_none());
+        let fits = plan.size == 4 || plan.size == 8 && self.cg.cpu == Cpu::Avx2;
+        match how {
+            Fold::Running => Some(value),
+            Fold::Sum if whole && fits && !self.f.small && self.cg.cpu != Cpu::Avx512 && plan.lane == 0 && plan.held == 0 && !plan.real && !plan.float => {
+                plan.values.push(LanesOf::Running(value));
+                let sum = plan.values.len() - 1;
+                plan.folds[n] = (name, Fold::Running, sum);
+                Some(sum)
+            }
+            _ => None,
+        }
+    }
+
     /// The same of the right side of `&&` or `||`, the values from `from` on and the pointers checked from `nulls` on: the program
     /// works it out only where the left one says so, and there may be nothing to read elsewhere (`p[i] != 0 && a[i] == 3`).
     pub(super) fn may_ask(plan: &Plan, (from, nulls): (usize, usize)) -> bool {
@@ -295,6 +371,28 @@ impl Lower<'_, '_> {
             plan.temps[n].1 = if a == *was && b == *was { *was } else { self.picked(plan, mask, a, b) };
         }
         Some(())
+    }
+}
+
+/// `s += of` in a loop's body, after `stores` stores: `s` may be read before it (`starts[i] = s; s += counts[i];`).
+pub(super) struct Ahead<'e> {
+    name: &'e str,
+    of: &'e Expr,
+    stores: usize,
+    passed: bool,
+}
+
+impl Plan<'_> {
+    /// Whether one of arrays `a` and `b` is read in a round after the other is written: they can't be the same then.
+    pub(super) fn unlike(&self, a: usize, b: usize) -> bool {
+        self.late.iter().any(|&(read, before)| (read == a || read == b) && self.stores[..before].iter().any(|&(array, _)| array == a + b - read))
+    }
+
+    /// At `name += ..`: whether that's added already, for what read it before.
+    pub(super) fn goes_by(&mut self, name: &str) -> bool {
+        let Some(ahead) = self.ahead.iter_mut().find(|a| a.name == name && !a.passed) else { return false };
+        ahead.passed = true;
+        self.folds.iter().any(|(f, ..)| *f == name)
     }
 }
 

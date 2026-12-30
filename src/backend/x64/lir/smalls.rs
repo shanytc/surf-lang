@@ -1020,7 +1020,7 @@ pub(super) fn needed(plan: &mut Plan) {
                     used[a] = true;
                     used[b] = true;
                 }
-                LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) => used[a] = true,
+                LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Running(a) => used[a] = true,
                 _ => {}
             }
         }
@@ -1036,7 +1036,7 @@ pub(super) fn needed(plan: &mut Plan) {
     for value in &mut plan.values {
         match value {
             LanesOf::Plain(_, a, b) | LanesOf::Bin(_, a, b) => (*a, *b) = (place[*a], place[*b]),
-            LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) => *a = place[*a],
+            LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Running(a) => *a = place[*a],
             _ => {}
         }
     }

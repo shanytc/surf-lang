@@ -22,7 +22,7 @@ impl Plan<'_> {
     /// that takes.
     pub(super) fn turn_round(&mut self, cpu: Cpu) -> Option<()> {
         let all = (0..self.refs.len()).filter(|n| self.from_end(*n)).count();
-        if all == 0 || all == self.refs.len() && !self.values.iter().any(|v| matches!(v, LanesOf::Counter)) {
+        if all == 0 || all == self.refs.len() && !self.values.iter().any(|v| matches!(v, LanesOf::Counter | LanesOf::Running(_))) {
             return Some(());
         }
         if cpu == Cpu::Avx512 || self.float {
@@ -34,7 +34,7 @@ impl Plan<'_> {
             match &mut value {
                 LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } => (*a, *b) = (place[*a], place[*b]),
                 LanesOf::Ones { a, b, one, .. } => (*a, *b, *one) = (place[*a], place[*b], place[*one]),
-                LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) => *a = place[*a],
+                LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(a) => *a = place[*a],
                 LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Counter | LanesOf::Number(_) => {}
             }
             let read = if let LanesOf::Load(n) = value { Some(n) } else { None };

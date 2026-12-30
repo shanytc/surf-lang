@@ -1,0 +1,69 @@
+// Sums whose every step is of use (`s += a[i]; c[i] = s;`), done in vector registers with the lanes added one after another: what's
+// read before the sum and after it, arrays that may be the same one, sums that go round, and loops of every length
+fn sums(c: *int, a: *int, n: int, from: int) -> int { let s = from; for i in 0..n { s += a[i]; c[i] = s; } return s; }
+fn starts(c: *int, a: *int, n: int) -> int { let s = 0; for i in 0..n { c[i] = s; s += a[i]; } return s; }
+fn both(c: *int, d: *int, a: *int, n: int) -> int { let s = 5; for i in 0..n { c[i] = s; s += a[i] * 3; d[i] = s; } return s; }
+fn in_place(a: *int, n: int) -> int { let s = 0; for i in 0..n { let t = a[i]; a[i] = s; s += t; } return s; }
+fn over(a: *int, n: int) -> int { let s = 0; for i in 0..n { s += a[i]; a[i] = s; } return s; }
+fn with_more(c: *int, a: *int, b: *int, n: int, k: int) -> int { let s = k; for i in 0..n { s += a[i] - b[i]; c[i] = s * 2 + (b[i] > k ? s : i); } return s; }
+fn two(c: *int, d: *int, a: *int, b: *int, n: int) -> int { let s = 0; let t = 1; for i in 0..n { s += a[i]; t += b[i]; c[i] = s ^ t; d[i] = s - t; } return s + t; }
+fn some(c: *int, a: *int, n: int, k: int) -> int { let s = 0; for i in 0..n { if a[i] > k { s += a[i]; } c[i] = s; } return s; }
+fn counted(c: *int, a: *int, n: int, k: int) -> int { let s = 0; for i in 0..n { if a[i] > k { s += 1; } c[i] = s; } return s; }
+fn asked(a: *int, n: int, k: int) -> int { let s = 0; let m = 0; for i in 0..n { s += a[i]; if s > k { m += 1; } } return m * 1000 + s % 1000; }
+fn of_counter(c: *int, n: int) -> int { let s = 0; for i in 0..n { s += i; c[i] = s; } return s; }
+fn less(c: *int, a: *int, n: int) -> int { let s = 0; for i in 0..n { s -= a[i]; c[i] = s; } return s; }
+fn from_end(c: *int, a: *int, n: int) -> int { let s = 0; for i in 0..n { s += a[n - 1 - i]; c[n - 1 - i] = s; } return s; }
+fn back(c: *int, a: *int, n: int) -> int { let s = 0; for (int i = n - 1; i >= 0; i--) { s += a[i]; c[i] = s; } return s; }
+fn wide(c: *i64, a: *i64, n: int, from: i64) -> i64 { let s = from; for i in 0..n { s += a[i]; c[i] = s; } return s; }
+fn wide_starts(c: *i64, a: *i64, n: int) -> i64 { let s: i64 = 0; for i in 0..n { c[i] = s; s += a[i]; } return s; }
+fn wide_two(c: *i64, a: *i64, b: *i64, n: int) -> i64 { let s: i64 = 0; for i in 0..n { s += a[i] ^ b[i]; c[i] = s - a[i]; } return s; }
+fn after_write(c: *int, a: *int, n: int, k: int) -> int { let s = 0; for i in 0..n { c[i] = k; s += a[i]; } return s; }
+fn lists(c: list[int], a: list[int]) -> int { let s = 0; for i in 0..len(a) { c[i] = s; s += a[i]; } return s; }
+fn lists_sums(c: list[int], a: list[int]) -> int { let s = 0; for i in 0..len(a) { s += a[i]; c[i] = s; } return s; }
+fn shown(c: *int, n: int) { let s = 0; for i in 0..n { s = s * 31 + c[i]; c[i] = 0; } printf("%d ", s); }
+fn wide_shown(c: *i64, n: int) { let s: i64 = 0; for i in 0..n { s = s * 31 + c[i]; c[i] = 0; } printf("%lld ", s); }
+
+fn main() {
+    let a: [int; 320];
+    let b: [int; 320];
+    let c: [int; 320];
+    let d: [int; 320];
+    let w: [i64; 320];
+    let x: [i64; 320];
+    let y: [i64; 320];
+    for i in 0..320 { b[i] = (i * 31) % 17 - 8; c[i] = 0; d[i] = 0; w[i] = 0; x[i] = i; x[i] = (x[i] * 7919 - 300) * 4000000007; y[i] = i % 5; }
+    for m in 0..56 {
+        let n = m < 41 ? m : m * 5 + 40;
+        for i in 0..320 { a[i] = m % 2 == 0 ? (i * 7919) % 1009 - 300 : i * 123456789; }
+        printf("%d: ", n);
+        printf("%d ", sums(&c[0], &a[0], n, m)); shown(&c[0], 320);
+        printf("%d ", starts(&c[0], &a[0], n)); shown(&c[0], 320);
+        printf("%d ", both(&c[0], &d[0], &a[0], n)); shown(&c[0], 320); shown(&d[0], 320);
+        printf("%d ", with_more(&c[0], &a[0], &b[0], n, m - 20)); shown(&c[0], 320);
+        printf("%d ", two(&c[0], &d[0], &a[0], &b[0], n)); shown(&c[0], 320); shown(&d[0], 320);
+        printf("%d ", some(&c[0], &a[0], n, m * 10 - 200)); shown(&c[0], 320);
+        printf("%d ", counted(&c[0], &a[0], n, m * 10 - 200)); shown(&c[0], 320);
+        printf("%d ", asked(&a[0], n, m * 10 - 200));
+        printf("%d ", of_counter(&c[0], n)); shown(&c[0], 320);
+        printf("%d ", less(&c[0], &a[0], n)); shown(&c[0], 320);
+        printf("%d ", from_end(&c[0], &a[0], n)); shown(&c[0], 320);
+        printf("%d ", back(&c[0], &a[0], n)); shown(&c[0], 320);
+        printf("%d ", after_write(&c[0], &a[0], n, m)); shown(&c[0], 320);
+        printf("%lld ", wide(&w[0], &x[0], n, m)); wide_shown(&w[0], 320);
+        printf("%lld ", wide_starts(&w[0], &x[0], n)); wide_shown(&w[0], 320);
+        printf("%lld ", wide_two(&w[0], &x[0], &y[0], n)); wide_shown(&w[0], 320);
+        // (one array, and one a little on from the other)
+        printf("%d ", in_place(&a[0], n)); printf("%d ", over(&a[0], n));
+        printf("%d ", starts(&a[0], &a[0], n)); printf("%d ", sums(&a[0], &a[0], n, 1));
+        printf("%d ", after_write(&a[0], &a[0], n div 2, 3));
+        printf("%d ", starts(&a[3], &a[0], n > 300 ? 300 : n)); printf("%d ", sums(&a[1], &a[0], n > 300 ? 300 : n, 0));
+        printf("%d ", starts(&a[0], &a[2], n > 300 ? 300 : n)); shown(&a[0], 320);
+        let p: list[int] = [];
+        let q: list[int] = [];
+        for i in 0..n { p.push(b[i % 320] + i); q.push(0); }
+        printf("%d ", lists(q, p)); printf("%d ", lists_sums(q, q)); printf("%d ", lists(q, q)); printf("%d ", lists_sums(q, p));
+        let t = 0;
+        for v in q { t = t * 31 + v; }
+        printf("%d\n", t);
+    }
+}

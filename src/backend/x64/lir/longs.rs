@@ -157,6 +157,10 @@ impl<'e> Longs<'_, '_, '_, '_, 'e> {
                 if let Some((_, at)) = self.plan.temps.iter().find(|(t, _)| *t == name.as_str()) {
                     return Some(*at);
                 }
+                // (what the round's sum comes to)
+                if let Some(n) = self.plan.folds.iter().position(|(f, ..)| *f == name.as_str()) {
+                    return self.lower.running(self.plan, n);
+                }
                 let known = self.lower.wide_home(inner).is_some_and(|v| self.lower.f.wide[v]) && !self.written.contains(name.as_str()) && name != self.plan.counter;
                 if let Some(number) = self.lower.always.get(name).filter(|_| known) {
                     return Some(self.value(LanesOf::Number(*number)));
