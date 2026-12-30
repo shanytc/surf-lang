@@ -2007,6 +2007,14 @@ struct ArrayRef<'e> {
     pointed: bool,
 }
 
+impl ArrayRef<'_> {
+    /// Whether it's a number of elements from `other`, all through the loop: in the same array, from the same place in it.
+    fn is_beside(&self, other: &Self) -> bool {
+        let shown = |r: &Self| format!("{:?} {:?}", r.pointer, r.plus);
+        self.plus.is_some() && (self.stride, self.bytes) == (other.stride, other.bytes) && self.root == other.root && shown(self) == shown(other)
+    }
+}
+
 /// A loop that can be done several elements at a time (see `Lower::vector_plan`).
 struct Plan<'e> {
     counter: &'e str,
@@ -9548,7 +9556,12 @@ impl<'c, 'a> Lower<'c, 'a> {
                 } else if is_counter(right) {
                     left
                 } else {
-                    return None;
+                    // (`row * w + (x - 1)`)
+                    return match (self.counter_plus(right, counter, changed), self.counter_plus(left, counter, changed)) {
+                        (Some((by, None)), None) if self.invariant(left, changed) && !self.is_ptr(left) => Some((by, Some(&**left))),
+                        (None, Some((by, None))) if self.invariant(right, changed) && !self.is_ptr(right) => Some((by, Some(&**right))),
+                        _ => None,
+                    };
                 };
                 match CodeGen::constant(other) {
                     Some(c) => Some((c, None)),
@@ -10390,6 +10403,37 @@ impl<'c, 'a> Lower<'c, 'a> {
         (x.pointed || y.pointed) && !(x.pointed && own(y)) && !(y.pointed && own(x))
     }
 
+    /// The least of the bounds of a loop's rounds, by itself.
+    fn least_of(&mut self, lasts: &[Op]) -> Vec<Op> {
+        let least = lasts.iter().copied().reduce(|a, b| {
+            let (Op::R(first), second) = (if let Op::I(_) = a { b } else { a }, if let Op::I(_) = a { a } else { b }) else { return a };
+            let (dst, no) = (self.v(true), self.reg(second, true));
+            self.emit(Ins::Cmov { cc: Cc::L, wide: true, cmp: Cmp::Regs(first, second), dst, yes: first, no, long: false });
+            Op::R(dst)
+        });
+        least.into_iter().collect()
+    }
+
+    /// Whether the rounds of `plan` have all they need in registers at once: where each array starts, the counter, how far they
+    /// go, what's in every lane, what's folded. (A loop through 13 arrays is done one element at a time.)
+    fn has_registers(&self, plan: &Plan) -> bool {
+        let shown = |e: &Expr| format!("{e:?}");
+        let same = |r: &ArrayRef, q: &ArrayRef| r.is_beside(q) || r.plus.is_none() && q.plus.is_none() && shown(r.pointer) == shown(q.pointer);
+        let starts = plan.refs.iter().enumerate().filter(|(n, r)| plan.float || !plan.refs[..*n].iter().any(|q| same(r, q))).count();
+        let (mut whole, mut real): (HashSet<String>, HashSet<String>) = Default::default();
+        for value in &plan.values {
+            if let LanesOf::Splat(e) = value
+                && !matches!(e, Expr::Literal(_))
+            {
+                if plan.real || plan.float { real.insert(shown(e)) } else { whole.insert(shown(e)) };
+            }
+        }
+        let ends = if plan.refs.iter().any(|r| r.by != 0 || r.plus.is_some() || r.len.is_some()) { 2 } else { 1 };
+        let back = usize::from(plan.refs.iter().any(|r| r.stride == -1)) + usize::from(!plan.stops.is_empty());
+        let counts = plan.folds.iter().filter(|(_, how, _)| !plan.real || *how == Fold::Count).count();
+        1 + starts + ends + back + whole.len() + counts + plan.after.len() <= 14 && real.len() + plan.folds.len() - counts <= 12
+    }
+
     /// `value` (an int, or 64 bits) as 64 bits, plus `add`.
     fn wide_plus(&mut self, value: Op, add: i64) -> Op {
         match self.wide(value) {
@@ -10786,7 +10830,11 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         let mut lasts = vec![self.wide_plus(limit, i64::from(plan.inclusive) - lanes)];
         let mut firsts = Vec::new();
-        for r in &plan.refs {
+        // (of places a number of elements from each other, `row * w + x - 1` and `row * w + x + 1`: the last one says how far
+        // the rounds can go, the first one from where on)
+        let beside = |a: &ArrayRef, b: &ArrayRef| a.stride == b.stride && a.len == b.len && format!("{:?}", a.plus) == format!("{:?}", b.plus);
+        for (n, r) in plan.refs.iter().enumerate() {
+            let beyond = |further: &dyn Fn(i64, i64) -> bool| r.stride == 1 && plan.refs.iter().enumerate().any(|(m, q)| (further(q.by, r.by) || q.by == r.by && m < n) && beside(q, r));
             let (least, most) = match r.len {
                 Some(len) => (0, len - 1),
                 // (from its end: the last index is the least)
@@ -10801,12 +10849,16 @@ impl<'c, 'a> Lower<'c, 'a> {
                 None if r.by != 0 || r.plus.is_some() => (i64::from(i32::MIN), i64::from(i32::MAX)),
                 None => continue,
             };
-            let last = self.wide_less(most - (lanes - 1) - r.by, r.plus);
-            if !lasts.contains(&last) {
-                lasts.push(last);
+            if !beyond(&|q, r| q > r) {
+                let last = self.wide_less(most - (lanes - 1) - r.by, r.plus);
+                if !lasts.contains(&last) {
+                    lasts.push(last);
+                }
             }
-            let first = self.wide_less(least - r.by, r.plus);
-            firsts.push(first);
+            if !beyond(&|q, r| q < r) {
+                let first = self.wide_less(least - r.by, r.plus);
+                firsts.push(first);
+            }
         }
         // (a bound that's a number and above another that is says nothing)
         let numbers: Vec<i64> = lasts.iter().filter_map(|l| if let Op::I(c) = l { Some(*c) } else { None }).collect();
@@ -10838,7 +10890,15 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         // where each array's element 0 is
         let mut arrays = Vec::new();
-        for r in &plan.refs {
+        let mut in_rows: Vec<(usize, V)> = Vec::new();
+        for (n, r) in plan.refs.iter().enumerate() {
+            // (one a number of elements from another, `row * w + x + 1` from `row * w + x`: from the same register)
+            if let Some((other, start)) = in_rows.iter().find(|(m, _)| r.is_beside(&plan.refs[*m]))
+                && fits((r.by - plan.refs[*other].by) * size + vector_bytes(self.cg.cpu) * 2)
+            {
+                arrays.push(Addr::at(Base::Reg(*start), (r.by - plan.refs[*other].by) * size));
+                continue;
+            }
             let (base, disp) = self.base(r.pointer);
             // (from its end: where the vector for counter 0 would be)
             let disp = disp + (if r.stride == -1 { r.by - (lanes - 1) } else { r.by }) * size;
@@ -10852,6 +10912,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                         Op::I(c) => self.emit(Ins::Lea { dst, addr: Addr::at(Base::Reg(start), c * size) }),
                         Op::R(p) => self.emit(Ins::Lea { dst, addr: Addr { base: Base::Reg(start), index: Some((p, size)), disp: 0 } }),
                     }
+                    in_rows.push((n, dst));
                     (Base::Reg(dst), 0)
                 }
                 None => (base, disp),
@@ -11030,15 +11091,12 @@ impl<'c, 'a> Lower<'c, 'a> {
             kernel.stopped = (kernel.cpu <= Cpu::Sse2).then(|| self.v(false));
         }
         if kernel.stores.is_empty() && !kernel.folds.is_empty() && kernel.only_read().is_some() && kernel.turns(kernel.registers().1, self.f.small) >= 2 {
-            // (the least of its bounds is the one)
-            let least = kernel.lasts.iter().copied().reduce(|a, b| {
-                let (Op::R(first), second) = (if let Op::I(_) = a { b } else { a }, if let Op::I(_) = a { a } else { b }) else { return a };
-                let (dst, no) = (self.v(true), self.reg(second, true));
-                self.emit(Ins::Cmov { cc: Cc::L, wide: true, cmp: Cmp::Regs(first, second), dst, yes: first, no, long: false });
-                Op::R(dst)
-            });
-            kernel.lasts = least.into_iter().collect();
+            kernel.lasts = self.least_of(&kernel.lasts);
             kernel.halves = Some([self.v(true), self.v(true), self.v(true)]);
+        }
+        // (many: put together, one comparison a round and one register)
+        if kernel.lasts.len() > 2 {
+            kernel.lasts = self.least_of(&kernel.lasts);
         }
         if !greatest.is_empty() {
             // (what else it counts is given only with them)
@@ -11944,7 +12002,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 // (with the calls that give a value written out, then as they are: `s = max(s, a[i])`)
                 let planned = |lower: &Self| {
                     [valued.as_deref(), Some(plain)].into_iter().flatten().find_map(|body| {
-                        lower.real_plan(cond, body, step).or_else(|| lower.vector_plan(cond, body, step)).or_else(|| lower.total_plan(cond, body, step)).or_else(|| lower.small_plan(cond, body, step)).or_else(|| lower.long_plan(cond, body, step))
+                        lower.real_plan(cond, body, step).or_else(|| lower.vector_plan(cond, body, step)).or_else(|| lower.total_plan(cond, body, step)).or_else(|| lower.small_plan(cond, body, step)).or_else(|| lower.long_plan(cond, body, step)).filter(|plan| lower.has_registers(plan))
                     })
                 };
                 let plan = planned(self);
