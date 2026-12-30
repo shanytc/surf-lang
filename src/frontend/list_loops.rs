@@ -406,6 +406,8 @@ enum Beside {
     Nothing,
     Added(Expr),
     Taken(Expr),
+    /// the first added, the second taken (`row * w + x - 1`)
+    Moved(Expr, Expr),
     /// something that stays the same, less the counter
     From(Expr),
 }
@@ -495,6 +497,9 @@ impl Loops<'_> {
     /// Loop `node` made quick, after what's to be done before it.
     fn one(&mut self, node: IRNode, held: &Held, out: &mut Vec<IRNode>) {
         let node = self.read_in_place(node);
+        // (the rounds between the edges of a loop, and the last ones: see `edges`)
+        let between = matches!(&node, IRNode::Loop { cond: Some(Expr::Binary { right, .. }), .. } if super::edges::is_between(right));
+        let few = super::edges::are_last(out);
         let one = std::slice::from_ref(&node);
         let mut changed = Vec::new();
         assigned(one, &mut changed);
@@ -555,7 +560,7 @@ impl Loops<'_> {
             }
             return;
         }
-        let twice = !self.small || (self.depth > 0 && expressions(&node) <= TWICE_SHORT);
+        let twice = !few && (!self.small || (self.depth > 0 && expressions(&node) <= TWICE_SHORT));
         let mut shaped = if twice { self.up_to_last(&node) } else { None };
         let mut sure = match &shaped {
             Some((last, _, shaped)) => {
@@ -576,7 +581,7 @@ impl Loops<'_> {
         }
         let sure = sure.or_else(|| if twice { self.sure(&node, &changed, &held) } else { None });
         // (one that counts with 64-bit numbers: with ints where they hold them)
-        if sure.is_none() && (!self.small || self.depth > 0) {
+        if sure.is_none() && !few && (!self.small || self.depth > 0) {
             let made = self.declared.len();
             if let Some(near) = self.near(&node)
                 && (!self.small || expressions(&near.node) <= TWICE_SHORT)
@@ -638,7 +643,7 @@ impl Loops<'_> {
             if mentions(&slow, &counter) < self.mentioned.get(&counter).copied().unwrap_or(usize::MAX) {
                 quick.push(IRNode::Assign { name: counter, value: var(&own) });
             }
-            out.push(IRNode::If { cond: sure, then_branch: quick, else_branch: Some(slow) });
+            out.push(IRNode::If { cond: sure, then_branch: quick, else_branch: if between { None } else { Some(slow) } });
             return;
         }
         let IRNode::Loop { mut cond, body, step } = node else { unreachable!("a loop") };
@@ -794,7 +799,7 @@ impl Loops<'_> {
         let counter = Counter { name: name.clone(), by: (**by).clone(), limit, inclusive: *op == Token::LessEqual };
         // (one with a loop inside is left with its checks, and a big one: made twice, it would
         // take more room than it's worth)
-        if expressions(node) > TWICE || body.iter().any(|n| has_loop(n)) {
+        if expressions(node) > TWICE && !super::edges::is_between(right) || body.iter().any(|n| has_loop(n)) {
             return None;
         }
         // each index made of the counter
@@ -835,6 +840,14 @@ impl Loops<'_> {
                     test(bin(e.clone(), Token::GreaterEqual, int(0)), &mut tests);
                     test(bin(e.clone(), Token::LessEqual, var(&count)), &mut tests);
                     test(below(bin(var(&count), Token::Minus, e)), &mut tests);
+                }
+                Beside::Moved(more, less) => {
+                    test(bin(less.clone(), Token::GreaterEqual, int(0)), &mut tests);
+                    test(bin(var(&counter.name), Token::GreaterEqual, less.clone()), &mut tests);
+                    test(bin(more.clone(), Token::GreaterEqual, int(0)), &mut tests);
+                    test(bin(more.clone(), Token::LessEqual, var(&count)), &mut tests);
+                    // (a limit so low that taking from it goes round has no rounds: the loop with its checks then)
+                    test(bin(bin(counter.limit.clone(), Token::Minus, less), if counter.inclusive { Token::Less } else { Token::LessEqual }, bin(var(&count), Token::Minus, more)), &mut tests);
                 }
                 Beside::From(e) => {
                     test(bin(var(&counter.name), Token::GreaterEqual, int(0)), &mut tests);
@@ -1099,10 +1112,25 @@ fn beside(e: &Expr, counter: &str, changed: &[String]) -> Option<Beside> {
         Expr::Binary { left, op: Token::Minus, right } if is_it(left) && steady(right, changed) => Some(Beside::Taken((**right).clone())),
         // (from the end: `n - 1 - i`, `n - i - 1`)
         Expr::Binary { left, op: Token::Minus, right } if is_it(right) && steady(left, changed) => Some(Beside::From((**left).clone())),
-        Expr::Binary { left, op: Token::Minus, right } if steady(right, changed) => match beside(left, counter, changed)? {
-            Beside::From(e) => Some(Beside::From(bin(e, Token::Minus, (**right).clone()))),
-            _ => None,
-        },
+        Expr::Binary { left, op: Token::Minus, right } if steady(right, changed) => {
+            let less = (**right).clone();
+            match beside(left, counter, changed)? {
+                Beside::From(e) => Some(Beside::From(bin(e, Token::Minus, less))),
+                Beside::Added(e) => Some(Beside::Moved(e, less)),
+                _ => None,
+            }
+        }
+        // (`row * w + x + 1`, `row * w + (x - 1)`)
+        Expr::Binary { left, op: Token::Plus, right } => {
+            let (of, more) = if steady(right, changed) { (left, right) } else if steady(left, changed) { (right, left) } else { return None };
+            let more = (**more).clone();
+            match beside(of, counter, changed)? {
+                Beside::Added(e) => Some(Beside::Added(bin(e, Token::Plus, more))),
+                Beside::Taken(e) => Some(Beside::Moved(more, e)),
+                Beside::Moved(e, less) => Some(Beside::Moved(bin(e, Token::Plus, more), less)),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

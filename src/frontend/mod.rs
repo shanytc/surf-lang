@@ -34,6 +34,7 @@ pub mod recursion;
 pub mod told;
 pub mod list_loops;
 pub mod strikes;
+pub mod edges;
 pub mod fields;
 pub mod known;
 pub mod layout;

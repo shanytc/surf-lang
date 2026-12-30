@@ -1,0 +1,101 @@
+// Loops that ask in each round whether they're at the edge: the rounds between the edges are done by themselves (see
+// src/frontend/edges.rs), with the same results, however short the loop is and wherever it starts
+fn blur(c: *f64, a: *f64, n: int) { for i in 0..n { if i > 0 && i < n - 1 { c[i] = (a[i - 1] + a[i] + a[i + 1]) / 3.0; } } }
+fn border(c: *int, a: *int, n: int) { for i in 0..n { if i == 0 || i == n - 1 { c[i] = a[i]; } else { c[i] = a[i - 1] + a[i + 1]; } } }
+fn skips(c: *int, a: *int, n: int) { for i in 0..n { if i < 2 { continue; } if i >= n - 2 { continue; } c[i] = a[i - 2] - a[i + 2]; } }
+fn sides(c: *int, a: *int, n: int) {
+    for i in 0..n {
+        let s = a[i] * 2;
+        if i > 0 { s += a[i - 1]; }
+        if i + 1 < n { s += a[i + 1]; }
+        c[i] = s;
+    }
+}
+fn chosen(c: *int, a: *int, n: int) { for i in 0..n { c[i] = (i == 0 ? 7 : a[i - 1]) ^ (i == n - 1 ? 9 : a[i + 1]); } }
+fn around(c: *int, a: *int, n: int) { for i in 0..n { c[i] = a[(i + 1) % n] - a[(i - 1 + n) % n]; } }
+fn around3(c: *int, a: *int, n: int) { for i in 0..n { c[i] = a[(i + n - 3) % n] + a[(i + 3) % n] * 2 + a[(n + i - 1) % n]; } }
+fn from_at(c: *int, a: *int, from: int, n: int) { for i in from..n { if i >= 1 && i <= n - 2 { c[i] = a[i - 1] + a[i + 1]; } } }
+fn upto(c: *int, a: *int, n: int) { for (int i = 0; i <= n; i++) { if i > 0 && i < n { c[i] = a[i - 1] * a[i + 1]; } else { c[i] = -i; } } }
+fn whiled(c: *int, a: *int, n: int) { let i = 0; while i < n { if i > 0 { c[i] = a[i] - a[i - 1]; } else { c[i] = 5; } i += 1; } }
+fn radius(c: *int, a: *int, n: int, r: int) { for i in 0..n { if i >= r && i < n - r { c[i] = a[i - r] + a[i + r]; } else { c[i] = 0; } } }
+fn one_place(c: *int, a: *int, n: int, k: int) { for i in 0..n { c[i] = i == k ? -1 : a[i] + 1; } }
+fn half(c: *int, a: *int, n: int, k: int) { for i in 0..n { if i < k { c[i] = a[i]; } else { c[i] = a[i] * 3; } } }
+fn differences(a: *int, n: int) -> int { let s = 0; for i in 0..n { if i > 0 { s += a[i] > a[i - 1] ? a[i] - a[i - 1] : a[i - 1] - a[i]; } } return s; }
+fn known(c: *int, a: *int) { for i in 0..100 { if i > 0 && i < 99 { c[i] = a[i - 1] + a[i + 1]; } else { c[i] = 1; } } }
+fn known_few(c: *int, a: *int) { for i in 0..9 { if i > 0 && i < 8 { c[i] = a[i - 1] + a[i + 1]; } else { c[i] = 1; } } }
+fn grid(c: *int, a: *int, w: int, h: int) {
+    for y in 0..h {
+        for x in 0..w {
+            if y > 0 && y < h - 1 && x > 0 && x < w - 1 {
+                c[y * w + x] = a[y * w + x - 1] + a[y * w + x + 1] + a[(y - 1) * w + x] + a[(y + 1) * w + x] - 4 * a[y * w + x];
+            }
+        }
+    }
+}
+fn life(c: *int, a: *int, w: int, h: int) {
+    for y in 0..h {
+        for x in 0..w {
+            let up = (y - 1 + h) % h;
+            let down = (y + 1) % h;
+            let left = (x - 1 + w) % w;
+            let right = (x + 1) % w;
+            let near = a[up * w + left] + a[up * w + x] + a[up * w + right] + a[y * w + left] + a[y * w + right] + a[down * w + left] + a[down * w + x] + a[down * w + right];
+            c[y * w + x] = near == 3 || (near == 2 && a[y * w + x] == 1) ? 1 : 0;
+        }
+    }
+}
+fn moved(c: *int, a: *int, n: int) { let k = 3; for i in 0..n { if i > k { c[i] = a[i]; k += 2; } else { c[i] = k; } } }
+fn left_early(a: *int, n: int, x: int) -> int { for i in 0..n { if i > 0 && a[i] == x { return i; } } return -1; }
+fn in_list(c: list[int], a: list[int]) { for i in 0..len(a) { if i > 0 && i < len(a) - 1 { c[i] = a[i - 1] + a[i + 1]; } else { c[i] = a[i]; } } }
+fn after(c: *int, a: *int, n: int) -> int { let i = 0; for (i = 0; i < n; i++) { if i != 0 { c[i] = a[i - 1]; } } return i; }
+
+fn shown(c: *int, n: int) { let s = 0; for i in 0..n { s = s * 31 + c[i]; c[i] = 0; } printf("%d ", s); }
+
+fn main() {
+    let a: [int; 320];
+    let b: [int; 320];
+    let c: [int; 320];
+    let d: [f64; 320];
+    let e: [f64; 320];
+    for i in 0..320 { a[i] = (i * 7919) % 1009 - 300; b[i] = (i * i + i div 3) % 3 == 1 ? 1 : 0; c[i] = 0; d[i] = i * 0.75 - (i % 7); e[i] = 0.0; }
+    for n in 0..60 {
+        let m = n < 45 ? n : n * 5;
+        blur(&e[0], &d[0], m);
+        let s = 0.0;
+        for i in 0..320 { s = s * 0.5 + e[i]; e[i] = 0.0; }
+        printf("%.17g ", s);
+        border(&c[0], &a[0], m); shown(&c[0], 320);
+        skips(&c[0], &a[0], m); shown(&c[0], 320);
+        sides(&c[0], &a[0], m); shown(&c[0], 320);
+        chosen(&c[0], &a[1], m); shown(&c[0], 320);
+        around(&c[0], &a[0], m); shown(&c[0], 320);
+        if m >= 3 { around3(&c[0], &a[0], m); shown(&c[0], 320); }
+        from_at(&c[20], &a[20], n % 23 - 9, m); shown(&c[0], 320);
+        upto(&c[0], &a[0], m); shown(&c[0], 320);
+        whiled(&c[0], &a[0], m); shown(&c[0], 320);
+        radius(&c[0], &a[0], m, n % 9); shown(&c[0], 320);
+        one_place(&c[0], &a[0], m, n % 31 - 2); shown(&c[0], 320);
+        half(&c[0], &a[0], m, n * 2 - 5); shown(&c[0], 320);
+        printf("%d ", differences(&a[0], m));
+        moved(&c[0], &a[0], m); shown(&c[0], 320);
+        printf("%d ", left_early(&a[0], m, a[n]));
+        printf("%d\n", after(&c[0], &a[0], m)); shown(&c[0], 320);
+        let w = n % 17 + 1;
+        let h = n % 11 + 1;
+        grid(&c[0], &a[0], w, h); shown(&c[0], 320);
+        life(&c[0], &b[0], w, h); shown(&c[0], 320);
+        let xs: list[int] = [];
+        let ys: list[int] = [];
+        for i in 0..m { xs.push(a[i]); ys.push(0); }
+        in_list(ys, xs);
+        let t = 0;
+        for y in ys { t = t * 31 + y; }
+        printf("%d\n", t);
+    }
+    known(&c[0], &a[0]); shown(&c[0], 320);
+    known_few(&c[0], &a[0]); shown(&c[0], 320);
+    grid(&c[0], &a[0], 40, 8); shown(&c[0], 320);
+    life(&c[0], &b[0], 40, 8);
+    shown(&c[0], 320);
+    printf("\n");
+}
