@@ -1,0 +1,13 @@
+// A double's 0 written to the frame in a loop that does nothing else with it there: kept as a double all the same. (The
+// means of a matrix's lines, a line at a time in pieces; on Linux every double is written to the frame around a call.)
+import numpy as np
+
+fn main() {
+    for cols in 1..6 {
+        let m = np.arange(3 * cols).reshape(3, cols);
+        for i in 0..3 { for j in 0..cols { m[i, j] = m[i, j] * 7 % 41; } }
+        let by_row = m.mean(axis=1);
+        for i in 0..3 { printf("%.6f ", by_row[i]); }
+        printf("\n");
+    }
+}

@@ -322,7 +322,7 @@ fn __sf_sort_keys<T>(from: *T, to: *T, home: *T, n: int, varied: u64, every: int
 
 // The value that's `k`th in order at place `k` of the `n` at `a`, none before it greater, none after it less. The part
 // that place is in is split again and again by a value likely near it, no jump depending on the values; after more
-// rounds than halves would take, what's left is sorted.
+// rounds than halves would take, what's left is sorted, by the short way: the fast one is longer than all of this.
 fn __sf_nth<T>(a: *T, n: int, k: int, less: fn(T, T) -> bool) {
     let rounds = 0;
     let from = 0;
@@ -330,7 +330,7 @@ fn __sf_nth<T>(a: *T, n: int, k: int, less: fn(T, T) -> bool) {
     while to - from > 24 {
         rounds += 1;
         if rounds > 64 {
-            __sf_sort_less<T>(a + from, a + to, less);
+            __sf_sort_shortly<T>(a + from, to - from, less);
             return;
         }
         // the one to split by: of few the middle one of three; of many, of a sample put in place the same way, the one
@@ -392,7 +392,49 @@ fn __sf_nth<T>(a: *T, n: int, k: int, less: fn(T, T) -> bool) {
             }
         }
     }
-    __sf_sort_less<T>(a + from, a + to, less);
+    __sf_sort_shortly<T>(a + from, to - from, less);
+}
+
+// The `n` values at `a` in order, those equal in any: few of them put in one after another, more by a heap, which takes n log n
+// steps whatever they are.
+fn __sf_sort_shortly<T>(a: *T, n: int, less: fn(T, T) -> bool) {
+    if n <= 24 {
+        for i in 1..n {
+            let v = a[i];
+            let j = i;
+            while j > 0 && less(v, a[j - 1]) {
+                a[j] = a[j - 1];
+                j -= 1;
+            }
+            a[j] = v;
+        }
+        return;
+    }
+    let start = n div 2;
+    let end = n;
+    while end > 1 {
+        let i = 0;
+        if start > 0 {
+            start -= 1;
+            i = start;
+        } else {
+            // (the greatest of those left goes to the last place of theirs)
+            end -= 1;
+            let v = a[0];
+            a[0] = a[end];
+            a[end] = v;
+        }
+        // (value `i` down to where none under it is greater)
+        while 2 * i + 1 < end {
+            let j = 2 * i + 1;
+            if j + 1 < end && less(a[j], a[j + 1]) { j += 1; }
+            if !less(a[i], a[j]) { break; }
+            let v = a[i];
+            a[i] = a[j];
+            a[j] = v;
+            i = j;
+        }
+    }
 }
 
 // The values from `at` up to `stop` that go before `by` put first; where the others begin.
@@ -433,8 +475,15 @@ fn std_is_sorted_until_2<T>(from: *T, to: *T) -> *T {
 // The least `mid - from` values in order at the front. (Of few in many, each value is held against the greatest of the
 // best so far, which most aren't less than; those that are go behind them, and when there are as many again the best are
 // picked out.)
-fn std_partial_sort_3<T>(from: *T, mid: *T, to: *T) { std_partial_sort_4<T>(from, mid, to, |a: T, b: T| a < b); }
+fn std_partial_sort_3<T>(from: *T, mid: *T, to: *T) {
+    __sf_least_first<T>(from, mid, to, |a: T, b: T| a < b);
+    array_sort<T>(from, (mid - from) as int);
+}
 fn std_partial_sort_4<T>(from: *T, mid: *T, to: *T, less: fn(T, T) -> bool) {
+    __sf_least_first<T>(from, mid, to, less);
+    __sf_sort_less<T>(from, mid, less);
+}
+fn __sf_least_first<T>(from: *T, mid: *T, to: *T, less: fn(T, T) -> bool) {
     let n = (to - from) as int;
     let k = (mid - from) as int;
     if k == 0 { return; }
@@ -460,7 +509,6 @@ fn std_partial_sort_4<T>(from: *T, mid: *T, to: *T, less: fn(T, T) -> bool) {
     } else if k < n {
         __sf_nth<T>(from, n, k - 1, less);
     }
-    __sf_sort_less<T>(from, mid, less);
 }
 
 // The next order of the values, as words in a dictionary follow each other; false, and the first order again, after the

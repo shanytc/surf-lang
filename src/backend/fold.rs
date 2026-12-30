@@ -24,6 +24,12 @@ fn started(line: &str, masm: bool) -> Option<&str> {
     (!name.is_empty() && !name.contains([' ', '"']) && !name.starts_with("label_")).then_some(name)
 }
 
+/// Whether nothing after `line`, a function's last, is gone on into: it's a `ret`, a jump, or a call of what stops the program.
+fn is_end(line: &str) -> bool {
+    const STOPS: [&str; 5] = ["sf___sf_out_of_range_at", "sf___sf_out_of_range", "sf___sf_division_by_zero", "sf___sf_null_used", "sf___sf_trapped"];
+    line == "    ret" || line.starts_with("    jmp ") || line.strip_prefix("    call ").is_some_and(|name| STOPS.contains(&name))
+}
+
 fn is_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
@@ -54,7 +60,7 @@ fn without_unnamed(asm: &str, masm: bool, ahead: &[String]) -> Option<String> {
             && let Some(name) = started(first, masm)
             && name.starts_with("sf_")
             && let Some(last) = code.trim_end().lines().last()
-            && (if masm { last.strip_suffix(" endp") == Some(name) } else { last == "    ret" || last.starts_with("    jmp ") })
+            && (if masm { last.strip_suffix(" endp") == Some(name) } else { is_end(last) })
         {
             inside = Some((name, at + skipped, (at + block.len() + 2).min(asm.len())));
             all.extend(inside);
@@ -118,7 +124,7 @@ fn one_of_each(asm: String, masm: bool) -> String {
                 return None;
             }
             // (what comes after it isn't gone on into)
-            lines.last().is_some_and(|l| *l == "    ret" || l.starts_with("    jmp ")).then(|| Function { name, lines, whole: block, at: block.as_ptr() as usize - asm.as_ptr() as usize, runtime: block.as_ptr() as usize - asm.as_ptr() as usize > runtime_at })
+            lines.last().is_some_and(|l| is_end(l)).then(|| Function { name, lines, whole: block, at: block.as_ptr() as usize - asm.as_ptr() as usize, runtime: block.as_ptr() as usize - asm.as_ptr() as usize > runtime_at })
         })
         .collect();
     let known: HashMap<&str, usize> = functions.iter().enumerate().map(|(i, f)| (f.name, i)).collect();
@@ -158,8 +164,8 @@ fn one_of_each(asm: String, masm: bool) -> String {
     }
     let alone: Vec<bool> = functions.iter().zip(&labels).map(|(f, labels)| taken.contains(f.name) || f.name == "main" || labels.keys().any(|l| own[l] != 0)).collect();
 
-    // the function each is another name of: itself at first
-    let mut same: Vec<usize> = (0..functions.len()).collect();
+    // the function each is another name of
+    let mut same = alike(&functions, &labels, &known, &alone);
     loop {
         let mut changed = false;
         let mut seen: HashMap<String, usize> = HashMap::default();
@@ -254,6 +260,66 @@ fn one_of_each(asm: String, masm: bool) -> String {
     out
 }
 
+/// The first function each of `functions` is the same as, itself if it's the first: with the same code but for its labels'
+/// names, and calls of functions that are the same. (All with the same code are the same at first, whatever they call; then those
+/// that call what isn't the same are told apart, until none is. The other way round, two that call each other would never be the
+/// same as two others that do.)
+fn alike(functions: &[Function], labels: &[HashMap<&str, usize>], known: &HashMap<&str, usize>, alone: &[bool]) -> Vec<usize> {
+    let mut kinds: HashMap<String, usize> = HashMap::default();
+    let mut calls: Vec<Vec<usize>> = Vec::with_capacity(functions.len());
+    let mut kind: Vec<usize> = Vec::with_capacity(functions.len());
+    for (i, f) in functions.iter().enumerate() {
+        let (mut code, mut called) = (String::with_capacity(f.whole.len() + 1), Vec::new());
+        code.push(if f.runtime { '1' } else { '0' });
+        if alone[i] {
+            code.push_str(f.name);
+        } else {
+            for line in &f.lines {
+                let mut from = 0;
+                for (at, word) in words(line) {
+                    let place = match labels[i].get(word) {
+                        Some(n) => format!("@{n}"),
+                        None => match known.get(word) {
+                            Some(n) => {
+                                called.push(*n);
+                                "@@".to_string()
+                            }
+                            None => continue,
+                        },
+                    };
+                    code.push_str(&line[from..at]);
+                    code.push_str(&place);
+                    from = at + word.len();
+                }
+                code.push_str(&line[from..]);
+                code.push('\n');
+            }
+        }
+        let next = kinds.len();
+        kind.push(*kinds.entry(code).or_insert(next));
+        calls.push(called);
+    }
+    let mut count = kinds.len();
+    loop {
+        let mut seen: HashMap<(usize, Vec<usize>), usize> = HashMap::default();
+        let finer: Vec<usize> = calls
+            .iter()
+            .enumerate()
+            .map(|(i, called)| {
+                let next = seen.len();
+                *seen.entry((kind[i], called.iter().map(|n| kind[*n]).collect())).or_insert(next)
+            })
+            .collect();
+        kind = finer;
+        if seen.len() == count {
+            break;
+        }
+        count = seen.len();
+    }
+    let mut first: HashMap<usize, usize> = HashMap::default();
+    kind.iter().enumerate().map(|(i, k)| *first.entry(*k).or_insert(i)).collect()
+}
+
 /// The words of `line` that may be names, and where they are.
 fn words(line: &str) -> impl Iterator<Item = (usize, &str)> {
     let start = line.as_ptr() as usize;
@@ -294,6 +360,28 @@ mod tests {
             );
             assert_eq!((asm.matches("dec ecx").count(), asm.matches("dec edx").count(), asm.matches("jmp sf_").count()), (1, 1, 0), "{asm}");
             assert!(["sf_a", "sf_b", "sf_c", "sf_on"].iter().all(|name| at(&asm, name).is_some()), "{asm}");
+        }
+    }
+
+    /// Two that call each other are the same as two others that do, unless one of these calls something else.
+    #[test]
+    fn those_that_call_each_other() {
+        for masm in [true, false] {
+            let all = [
+                ("main", "call sf_a;call sf_c;call sf_e;call sf_more;ret"),
+                ("sf_a", "inc eax;call sf_b;ret"),
+                ("sf_b", "dec edx;call sf_a;ret"),
+                ("sf_c", "inc eax;call sf_d;ret"),
+                ("sf_d", "dec edx;call sf_c;ret"),
+                ("sf_e", "inc eax;call sf_f;ret"),
+                ("sf_f", "dec edx;call sf_other;ret"),
+                ("sf_other", "neg ecx;ret;label_9:;call sf___sf_division_by_zero"),
+                ("sf_more", "neg ecx;ret;label_8:;call sf___sf_division_by_zero"),
+            ];
+            let asm = folded(&all, masm);
+            // (and what ends in a call that never comes back is a function as any is)
+            assert_eq!((asm.matches("inc eax").count(), asm.matches("dec edx").count(), asm.matches("neg ecx").count()), (2, 2, 1), "{asm}");
+            assert!(at(&asm, "sf_c").is_some() && at(&asm, "sf_d").is_some(), "{asm}");
         }
     }
 

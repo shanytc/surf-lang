@@ -15403,6 +15403,11 @@ fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, H
             Kept::Global(symbol) => !calls || !reached.contains(symbol),
             Kept::Frame(slot, _) => !other_ways.contains(slot) && !passed.contains(slot),
         });
+        // (a double's place where all the loop does is write a 0 there, as 8 bytes: not a whole number's)
+        kept.retain(|(k, _, float)| match k {
+            Kept::Frame(slot, _) => only.and_then(|only| only.get(slot)).is_none_or(|v| f.float[*v] == *float),
+            Kept::Global(_) => true,
+        });
         // (a place in the frame whose bytes another read or write in the loop covers some of: no)
         kept.retain(|(k, size, _)| match k {
             Kept::Frame(slot, disp) => covered.get(slot).into_iter().flatten().all(|(d, bytes)| (*d == *disp && *bytes == i64::from(*size)) || *d + *bytes <= *disp || *disp + i64::from(*size) <= *d),
@@ -20676,6 +20681,11 @@ impl Emit<'_, '_, '_> {
     }
 
     /// Virtual register `v`'s machine register, as `size` bytes.
+    /// `v`, which a whole number's instruction reads or writes, is one.
+    fn whole(&self, v: V) {
+        assert!(!self.f.float[v], "internal error: an `f32` or a double used as a whole number");
+    }
+
     fn r(&self, v: V, size: u8) -> &'static str {
         name(self.reg[v], size)
     }
@@ -21781,8 +21791,13 @@ impl Emit<'_, '_, '_> {
                 // (a number only read as a byte: that byte, `mov al, 46`, 2 bytes where `mov eax`
                 // takes 5; what the rest of the register holds is never read)
                 Op::I(c) if *c != 0 && self.bytes[*dst] => self.emit(&format!("mov {}, {}", self.r(*dst, 1), c & 0xff)),
-                Op::I(c) => self.number(self.reg[*dst], *c, self.f.wide[*dst]),
+                Op::I(c) => {
+                    self.whole(*dst);
+                    self.number(self.reg[*dst], *c, self.f.wide[*dst]);
+                }
                 Op::R(src) if self.reg[*src] != self.reg[*dst] => {
+                    self.whole(*dst);
+                    self.whole(*src);
                     let size = if self.f.wide[*dst] { 8 } else { 4 };
                     self.emit(&format!("mov {}, {}", self.r(*dst, size), self.r(*src, size)));
                 }
@@ -21791,6 +21806,7 @@ impl Emit<'_, '_, '_> {
             // (an int's: in the register's lower half, which clears the upper)
             Ins::Lea { dst, addr } => self.emit(&format!("lea {}, {}", self.r(*dst, if self.f.wide[*dst] { 8 } else { 4 }), self.mem(addr))),
             Ins::Load { dst, addr, size, signed } => {
+                self.whole(*dst);
                 let mem = self.sized(*size, &self.mem(addr));
                 match size {
                     8 => self.emit(&format!("mov {}, {mem}", self.r(*dst, 8))),
@@ -21802,7 +21818,10 @@ impl Emit<'_, '_, '_> {
             Ins::Store { addr, src, size } => {
                 let mem = self.sized(*size, &self.mem(addr));
                 match src {
-                    Op::R(src) => self.emit(&format!("mov {mem}, {}", self.r(*src, *size))),
+                    Op::R(src) => {
+                        self.whole(*src);
+                        self.emit(&format!("mov {mem}, {}", self.r(*src, *size)));
+                    }
                     // (8 bytes that aren't a 32-bit number sign-extended go through r11)
                     Op::I(c) if *size == 8 && !fits(*c) => {
                         self.emit(&format!("mov r11, {c}"));
