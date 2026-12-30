@@ -98,6 +98,26 @@ static int long_ones(int n) {
     return count;
 }
 
+static unsigned below(void) {
+    u8 *prime = malloc(2000000 + 1);
+    memset(prime, 1, 2000000 + 1);
+    for (int i = 2; i * i <= 2000000; i++)
+        if (prime[i]) for (int j = i * i; j <= 2000000; j += i) prime[j] = 0;
+    unsigned sum = sum_of(prime, 2000000 + 1);
+    free(prime);
+    return sum;
+}
+
+static unsigned beyond(void) {
+    u8 *prime = malloc(3000000 + 1);
+    memset(prime, 1, 3000000 + 1);
+    for (int i = 2; i * i <= 3000000; i++)
+        if (prime[i]) for (int j = i * i; j <= 3000000; j += i) prime[j] = 0;
+    unsigned sum = sum_of(prime, 3000000 + 1);
+    free(prime);
+    return sum;
+}
+
 int main(void) {
     int sizes[] = {1, 4, 100, 32767, 32768, 32769, 262143, 262144, 262145, 294912, 294913, 400000};
     for (int i = 0; i < 12; i++) primes(sizes[i]);
@@ -111,5 +131,7 @@ int main(void) {
     pointed(1000);
     in_turns(280000);
     printf("%d\n", long_ones(280000));
+    unsigned small = below(), large = beyond();
+    printf("%u %u\n", small, large);
     return 0;
 }

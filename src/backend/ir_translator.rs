@@ -311,8 +311,9 @@ impl IRTranslator {
                 crate::frontend::streaks::streaks(&mut chosen);
             }
         }
-        // (and what they strike out in big arrays, a piece at a time: see `strikes`)
-        crate::frontend::strikes::strikes(&mut chosen);
+        // (and what they strike out in big arrays, a piece at a time: see `strikes`; in the smallest code, where it takes more
+        // than the loop itself, only those it makes several times as fast)
+        crate::frontend::strikes::strikes(&mut chosen, if opt == Opt::Os { crate::frontend::strikes::HUGE } else { 0 });
         // (what every caller of a function tells it the same built into it: see `told`)
         let told = if opt >= Opt::O1 && target.is_64_bit() && functions.contains_key("main") && crate::incremental::is_alone(&chosen) {
             crate::frontend::told::build_in(&mut chosen, functions)

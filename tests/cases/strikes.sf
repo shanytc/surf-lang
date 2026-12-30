@@ -117,6 +117,33 @@ fn long_ones(n: i64) -> int {
     return count;
 }
 
+// (a size known as it's compiled: at -Os a piece at a time only above 2 MB)
+fn below() -> u32 {
+    let prime = vec![true; 2000000 + 1];
+    let i = 2;
+    while i * i <= 2000000 {
+        if prime[i] {
+            let j = i * i;
+            while j <= 2000000 { prime[j] = false; j += i; }
+        }
+        i += 1;
+    }
+    return sum_of(prime);
+}
+
+fn beyond() -> u32 {
+    let prime = vec![true; 3000000 + 1];
+    let i = 2;
+    while i * i <= 3000000 {
+        if prime[i] {
+            let j = i * i;
+            while j <= 3000000 { prime[j] = false; j += i; }
+        }
+        i += 1;
+    }
+    return sum_of(prime);
+}
+
 fn main() {
     for n in [1, 4, 100, 32767, 32768, 32769, 262143, 262144, 262145, 294912, 294913, 400000] { primes(n); }
     all_of(300000, 1);
@@ -129,4 +156,5 @@ fn main() {
     pointed(1000);
     in_turns(280000);
     print(long_ones(280000));
+    print(below(), " ", beyond());
 }

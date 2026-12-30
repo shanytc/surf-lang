@@ -34,6 +34,8 @@ const PIECE: i64 = 32768;
 const MOST: i64 = 1024;
 /// The bytes of an array worth it: the second cache holds less.
 const BIG: i64 = 8 * PIECE;
+/// The bytes of one that no second cache holds: each round of the inner loop waits for memory.
+pub const HUGE: i64 = 1 << 21;
 
 /// The function that does what's noted. (`_slow`: its code isn't put in the outer loop, whose own numbers need the registers.)
 pub const STRIKES: &str = "__sf_strikes_slow";
@@ -88,7 +90,7 @@ pub fn likely(nodes: &[IRNode]) -> bool {
 }
 
 /// Lowered program `nodes` with those loops made so.
-pub fn strikes(nodes: &mut Vec<IRNode>) {
+pub fn strikes(nodes: &mut Vec<IRNode>, least: i64) {
     let mut any = false;
     if !nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if name == STRIKES)) {
         return;
@@ -112,7 +114,7 @@ pub fn strikes(nodes: &mut Vec<IRNode>) {
             let mut bytes: HashSet<String> = params.iter().filter(|(_, ty)| to_bytes(ty)).map(|(p, _)| param(name, p)).collect();
             pointers(body, &mut bytes);
             let whole = body.clone();
-            let mut pass = Pass { own, bytes, whole, function: name.clone(), made: 0, declared: Vec::new() };
+            let mut pass = Pass { own, bytes, whole, function: name.clone(), made: 0, declared: Vec::new(), least };
             *body = pass.nodes(std::mem::take(body));
             if !pass.declared.is_empty() {
                 any = true;
@@ -155,6 +157,8 @@ struct Pass {
     function: String,
     made: usize,
     declared: Vec<Local>,
+    /// the bytes an array has to be known to have (0: any may be)
+    least: i64,
 }
 
 /// The variables an outer loop so made has.
@@ -210,6 +214,9 @@ impl Pass {
         let mut found = Vec::new();
         self.inner(body, &changed, &mut found);
         let [inner] = &found[..] else { return None };
+        if self.least > 0 && number(&inner.limit).is_none_or(|n| n < self.least) {
+            return None;
+        }
         // (the counter's last value, not worked out for those noted, is one nobody reads)
         if !self.fresh_each_round(body, &inner.counter) {
             return None;

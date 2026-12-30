@@ -179,6 +179,23 @@ fn lists_of_texts_are_kept_in_a_row() {
     }
 }
 
+/// What a loop strikes out in a big array is done a piece at a time (`strikes.rs`), which takes more code than the loop: in
+/// the smallest code only where the array is bigger than the second cache. The answers are the same either way.
+#[test]
+fn huge_arrays_are_struck_out_in_pieces() {
+    for (size, opt, wanted) in [(2_000_000, Opt::O2, true), (2_000_000, Opt::Os, false), (3_000_000, Opt::O2, true), (3_000_000, Opt::Os, true)] {
+        let text = format!(
+            "fn main() {{ let p = vec![true; {size} + 1]; let i = 2; while i * i <= {size} {{ if p[i] {{ let j = i * i; while j <= {size} {{ p[j] = false; j += i; }} }} i += 1; }} let n = 0; for x in p {{ if x {{ n += 1; }} }} print(n); }}"
+        );
+        let file = common::scratch_dir("struck_out").join(format!("s{size}{}.sf", opt.name()));
+        std::fs::write(&file, text).unwrap();
+        let target = Target::WINDOWS_X64;
+        let format = toolchain::default_linker(Backend::NASM, target).input_format();
+        let (asm, _) = common::compile_surf_file(&file, &[], Backend::NASM, target, format, opt).unwrap_or_else(|e| panic!("{size} {}: {e}", opt.name()));
+        assert_eq!(asm.contains("__sf_strikes_slow"), wanted, "{size} bytes, {}", opt.name());
+    }
+}
+
 /// Where the upper half of a wide register is in use, an instruction of the older kind (`movaps`, `addsd`) takes tens of
 /// times as long, on every processor its own way: the program's answers are right, and it's many times slower. So on every
 /// way from an instruction with a wide register to one of those, or to a call or a return, there's a `vzeroupper`.
