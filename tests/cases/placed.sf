@@ -1,0 +1,155 @@
+// A loop that writes with AVX2 goes on to where a vector starts after its first round, so what comes after it, the
+// rounds of SSE2 and the loop itself, starts anywhere: arrays at every place, one on the other too, with lengths
+// known as the program is compiled and not
+fn any_u8(p: *u8, q: *u8, from: int, to: int) { for i in from..to { p[i] = (q[i] ^ 5); } }
+fn w289_0_u8(p: *u8, q: *u8) { for i in 0..289 { p[i] = (q[i] ^ 5); } }
+fn w289_3_u8(p: *u8, q: *u8) { for i in 3..289 { p[i] = (q[i] ^ 5); } }
+fn w301_0_u8(p: *u8, q: *u8) { for i in 0..301 { p[i] = (q[i] ^ 5); } }
+fn w301_3_u8(p: *u8, q: *u8) { for i in 3..301 { p[i] = (q[i] ^ 5); } }
+fn any_i16(p: *i16, q: *i16, from: int, to: int) { for i in from..to { p[i] = (q[i] * 3 as i16); } }
+fn w147_0_i16(p: *i16, q: *i16) { for i in 0..147 { p[i] = (q[i] * 3 as i16); } }
+fn w147_3_i16(p: *i16, q: *i16) { for i in 3..147 { p[i] = (q[i] * 3 as i16); } }
+fn w161_0_i16(p: *i16, q: *i16) { for i in 0..161 { p[i] = (q[i] * 3 as i16); } }
+fn w161_3_i16(p: *i16, q: *i16) { for i in 3..161 { p[i] = (q[i] * 3 as i16); } }
+fn any_int(p: *int, q: *int, from: int, to: int) { for i in from..to { p[i] = q[i] * 3 + 1; } }
+fn w71_0_int(p: *int, q: *int) { for i in 0..71 { p[i] = q[i] * 3 + 1; } }
+fn w71_3_int(p: *int, q: *int) { for i in 3..71 { p[i] = q[i] * 3 + 1; } }
+fn w83_0_int(p: *int, q: *int) { for i in 0..83 { p[i] = q[i] * 3 + 1; } }
+fn w83_3_int(p: *int, q: *int) { for i in 3..83 { p[i] = q[i] * 3 + 1; } }
+fn w96_0_int(p: *int, q: *int) { for i in 0..96 { p[i] = q[i] * 3 + 1; } }
+fn w96_3_int(p: *int, q: *int) { for i in 3..96 { p[i] = q[i] * 3 + 1; } }
+fn any_i64(p: *i64, q: *i64, from: int, to: int) { for i in from..to { p[i] = q[i] + 7; } }
+fn w37_0_i64(p: *i64, q: *i64) { for i in 0..37 { p[i] = q[i] + 7; } }
+fn w37_3_i64(p: *i64, q: *i64) { for i in 3..37 { p[i] = q[i] + 7; } }
+fn w40_0_i64(p: *i64, q: *i64) { for i in 0..40 { p[i] = q[i] + 7; } }
+fn w40_3_i64(p: *i64, q: *i64) { for i in 3..40 { p[i] = q[i] + 7; } }
+fn w43_0_i64(p: *i64, q: *i64) { for i in 0..43 { p[i] = q[i] + 7; } }
+fn w43_3_i64(p: *i64, q: *i64) { for i in 3..43 { p[i] = q[i] + 7; } }
+fn w53_0_i64(p: *i64, q: *i64) { for i in 0..53 { p[i] = q[i] + 7; } }
+fn w53_3_i64(p: *i64, q: *i64) { for i in 3..53 { p[i] = q[i] + 7; } }
+fn any_f32(p: *f32, q: *f32, from: int, to: int, k: f32) { for i in from..to { p[i] = q[i] * k; } }
+fn w69_0_f32(p: *f32, q: *f32, k: f32) { for i in 0..69 { p[i] = q[i] * k; } }
+fn w69_3_f32(p: *f32, q: *f32, k: f32) { for i in 3..69 { p[i] = q[i] * k; } }
+fn w75_0_f32(p: *f32, q: *f32, k: f32) { for i in 0..75 { p[i] = q[i] * k; } }
+fn w75_3_f32(p: *f32, q: *f32, k: f32) { for i in 3..75 { p[i] = q[i] * k; } }
+fn w88_0_f32(p: *f32, q: *f32, k: f32) { for i in 0..88 { p[i] = q[i] * k; } }
+fn w88_3_f32(p: *f32, q: *f32, k: f32) { for i in 3..88 { p[i] = q[i] * k; } }
+fn any_f64(p: *f64, q: *f64, from: int, to: int) { for i in from..to { p[i] = q[i] * 0.75; } }
+fn w33_0_f64(p: *f64, q: *f64) { for i in 0..33 { p[i] = q[i] * 0.75; } }
+fn w33_3_f64(p: *f64, q: *f64) { for i in 3..33 { p[i] = q[i] * 0.75; } }
+fn w40_0_f64(p: *f64, q: *f64) { for i in 0..40 { p[i] = q[i] * 0.75; } }
+fn w40_3_f64(p: *f64, q: *f64) { for i in 3..40 { p[i] = q[i] * 0.75; } }
+fn w41_0_f64(p: *f64, q: *f64) { for i in 0..41 { p[i] = q[i] * 0.75; } }
+fn w41_3_f64(p: *f64, q: *f64) { for i in 3..41 { p[i] = q[i] * 0.75; } }
+fn w47_0_f64(p: *f64, q: *f64) { for i in 0..47 { p[i] = q[i] * 0.75; } }
+fn w47_3_f64(p: *f64, q: *f64) { for i in 3..47 { p[i] = q[i] * 0.75; } }
+fn main_u8() -> u64 {
+    let room: [u8; 682]; let h: u64 = 7;
+    for at in 0..33 { for by in 0..12 {
+        for i in 0..682 { room[i] = ((i * 7 + 3) % 251) as u8; }
+        w289_0_u8(&room[at + by], &room[at]); any_u8(&room[at], &room[at + by], by, 289 - at % 5);
+        w289_3_u8(&room[at], &room[at + by]); any_u8(&room[at + by], &room[at], by, 289 - at % 5);
+        w289_0_u8(&room[341], &room[at]); any_u8(&room[at], &room[334 + by], 0, 289);
+        w301_0_u8(&room[at], &room[at + by]); any_u8(&room[at + by], &room[at], by, 301 - at % 5);
+        w301_3_u8(&room[at + by], &room[at]); any_u8(&room[at], &room[at + by], by, 301 - at % 5);
+        w301_0_u8(&room[341], &room[at]); any_u8(&room[at], &room[334 + by], 0, 301);
+        for i in 0..682 { h = h * 31 + (room[i] as i64) as u64; }
+    } }
+    return h;
+}
+fn main_i16() -> u64 {
+    let room: [i16; 402]; let h: u64 = 7;
+    for at in 0..17 { for by in 0..12 {
+        for i in 0..402 { room[i] = (i * 91 - 7000) as i16; }
+        w147_0_i16(&room[at + by], &room[at]); any_i16(&room[at], &room[at + by], by, 147 - at % 5);
+        w147_3_i16(&room[at], &room[at + by]); any_i16(&room[at + by], &room[at], by, 147 - at % 5);
+        w147_0_i16(&room[201], &room[at]); any_i16(&room[at], &room[194 + by], 0, 147);
+        w161_0_i16(&room[at], &room[at + by]); any_i16(&room[at + by], &room[at], by, 161 - at % 5);
+        w161_3_i16(&room[at + by], &room[at]); any_i16(&room[at], &room[at + by], by, 161 - at % 5);
+        w161_0_i16(&room[201], &room[at]); any_i16(&room[at], &room[194 + by], 0, 161);
+        for i in 0..402 { h = h * 31 + (room[i] as i64) as u64; }
+    } }
+    return h;
+}
+fn main_int() -> u64 {
+    let room: [int; 272]; let h: u64 = 7;
+    for at in 0..9 { for by in 0..12 {
+        for i in 0..272 { room[i] = i * 70001 - 9; }
+        w71_0_int(&room[at + by], &room[at]); any_int(&room[at], &room[at + by], by, 71 - at % 5);
+        w71_3_int(&room[at], &room[at + by]); any_int(&room[at + by], &room[at], by, 71 - at % 5);
+        w71_0_int(&room[136], &room[at]); any_int(&room[at], &room[129 + by], 0, 71);
+        w83_0_int(&room[at], &room[at + by]); any_int(&room[at + by], &room[at], by, 83 - at % 5);
+        w83_3_int(&room[at + by], &room[at]); any_int(&room[at], &room[at + by], by, 83 - at % 5);
+        w83_0_int(&room[136], &room[at]); any_int(&room[at], &room[129 + by], 0, 83);
+        w96_0_int(&room[at + by], &room[at]); any_int(&room[at], &room[at + by], by, 96 - at % 5);
+        w96_3_int(&room[at], &room[at + by]); any_int(&room[at + by], &room[at], by, 96 - at % 5);
+        w96_0_int(&room[136], &room[at]); any_int(&room[at], &room[129 + by], 0, 96);
+        for i in 0..272 { h = h * 31 + (room[i] as i64) as u64; }
+    } }
+    return h;
+}
+fn main_i64() -> u64 {
+    let room: [i64; 186]; let h: u64 = 7;
+    for at in 0..5 { for by in 0..9 {
+        for i in 0..186 { room[i] = i as i64 * 5000000011; }
+        w37_0_i64(&room[at + by], &room[at]); any_i64(&room[at], &room[at + by], by, 37 - at % 5);
+        w37_3_i64(&room[at], &room[at + by]); any_i64(&room[at + by], &room[at], by, 37 - at % 5);
+        w37_0_i64(&room[93], &room[at]); any_i64(&room[at], &room[86 + by], 0, 37);
+        w40_0_i64(&room[at], &room[at + by]); any_i64(&room[at + by], &room[at], by, 40 - at % 5);
+        w40_3_i64(&room[at + by], &room[at]); any_i64(&room[at], &room[at + by], by, 40 - at % 5);
+        w40_0_i64(&room[93], &room[at]); any_i64(&room[at], &room[86 + by], 0, 40);
+        w43_0_i64(&room[at + by], &room[at]); any_i64(&room[at], &room[at + by], by, 43 - at % 5);
+        w43_3_i64(&room[at], &room[at + by]); any_i64(&room[at + by], &room[at], by, 43 - at % 5);
+        w43_0_i64(&room[93], &room[at]); any_i64(&room[at], &room[86 + by], 0, 43);
+        w53_0_i64(&room[at], &room[at + by]); any_i64(&room[at + by], &room[at], by, 53 - at % 5);
+        w53_3_i64(&room[at + by], &room[at]); any_i64(&room[at], &room[at + by], by, 53 - at % 5);
+        w53_0_i64(&room[93], &room[at]); any_i64(&room[at], &room[86 + by], 0, 53);
+        for i in 0..186 { h = h * 31 + (room[i] as i64) as u64; }
+    } }
+    return h;
+}
+fn main_f32() -> u64 {
+    let room: [f32; 256]; let h: u64 = 7;
+    for at in 0..9 { for by in 0..12 {
+        for i in 0..256 { room[i] = i as f32 * 0.5; }
+        w69_0_f32(&room[at + by], &room[at], 0.75); any_f32(&room[at], &room[at + by], by, 69 - at % 5, 0.75);
+        w69_3_f32(&room[at], &room[at + by], 0.75); any_f32(&room[at + by], &room[at], by, 69 - at % 5, 0.75);
+        w69_0_f32(&room[128], &room[at], 0.75); any_f32(&room[at], &room[121 + by], 0, 69, 0.75);
+        w75_0_f32(&room[at], &room[at + by], 0.75); any_f32(&room[at + by], &room[at], by, 75 - at % 5, 0.75);
+        w75_3_f32(&room[at + by], &room[at], 0.75); any_f32(&room[at], &room[at + by], by, 75 - at % 5, 0.75);
+        w75_0_f32(&room[128], &room[at], 0.75); any_f32(&room[at], &room[121 + by], 0, 75, 0.75);
+        w88_0_f32(&room[at + by], &room[at], 0.75); any_f32(&room[at], &room[at + by], by, 88 - at % 5, 0.75);
+        w88_3_f32(&room[at], &room[at + by], 0.75); any_f32(&room[at + by], &room[at], by, 88 - at % 5, 0.75);
+        w88_0_f32(&room[128], &room[at], 0.75); any_f32(&room[at], &room[121 + by], 0, 88, 0.75);
+        for i in 0..256 { h = h * 31 + ((room[i] as f64 * 4096.0) as i64) as u64; }
+    } }
+    return h;
+}
+fn main_f64() -> u64 {
+    let room: [f64; 174]; let h: u64 = 7;
+    for at in 0..5 { for by in 0..9 {
+        for i in 0..174 { room[i] = i as f64 * 0.5; }
+        w33_0_f64(&room[at + by], &room[at]); any_f64(&room[at], &room[at + by], by, 33 - at % 5);
+        w33_3_f64(&room[at], &room[at + by]); any_f64(&room[at + by], &room[at], by, 33 - at % 5);
+        w33_0_f64(&room[87], &room[at]); any_f64(&room[at], &room[80 + by], 0, 33);
+        w40_0_f64(&room[at], &room[at + by]); any_f64(&room[at + by], &room[at], by, 40 - at % 5);
+        w40_3_f64(&room[at + by], &room[at]); any_f64(&room[at], &room[at + by], by, 40 - at % 5);
+        w40_0_f64(&room[87], &room[at]); any_f64(&room[at], &room[80 + by], 0, 40);
+        w41_0_f64(&room[at + by], &room[at]); any_f64(&room[at], &room[at + by], by, 41 - at % 5);
+        w41_3_f64(&room[at], &room[at + by]); any_f64(&room[at + by], &room[at], by, 41 - at % 5);
+        w41_0_f64(&room[87], &room[at]); any_f64(&room[at], &room[80 + by], 0, 41);
+        w47_0_f64(&room[at], &room[at + by]); any_f64(&room[at + by], &room[at], by, 47 - at % 5);
+        w47_3_f64(&room[at + by], &room[at]); any_f64(&room[at], &room[at + by], by, 47 - at % 5);
+        w47_0_f64(&room[87], &room[at]); any_f64(&room[at], &room[80 + by], 0, 47);
+        for i in 0..174 { h = h * 31 + ((room[i] * 4096.0) as i64) as u64; }
+    } }
+    return h;
+}
+fn main() {
+    printf("u8 %llu\n", main_u8());
+    printf("i16 %llu\n", main_i16());
+    printf("int %llu\n", main_int());
+    printf("i64 %llu\n", main_i64());
+    printf("f32 %llu\n", main_f32());
+    printf("f64 %llu\n", main_f64());
+}

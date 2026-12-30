@@ -10653,12 +10653,13 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// loop finds any error where it always would, after doing what it always did before it.
     /// (Where rounds of wider vectors come before them, `Which::After`, these do what those left, short arrays, and all
     /// on a CPU of before 2013: they're the short kind. The wider ones, `Which::Wider`, start only if the CPU has them
-    /// and there are at least `WORTH_ASKING` of them.)
-    fn vectorized(&mut self, plan: Plan, kind: Which) {
+    /// and there are at least `WORTH_ASKING` of them.) Says whether the counter may be left anywhere, not only a whole
+    /// number of rounds on from where it was (`Kernel::in_line`): what comes after can't go by where the loop started.
+    fn vectorized(&mut self, plan: Plan, kind: Which) -> bool {
         let start = self.vector_start.take();
         if plan.float {
             self.float_vectorized(plan);
-            return;
+            return false;
         }
         let size = plan.apart();
         let lanes = vector_bytes(self.cg.cpu) / size;
@@ -10893,9 +10894,11 @@ impl<'c, 'a> Lower<'c, 'a> {
         // (rounds from a number to a last one a whole number of rounds on: the counter is then
         // where the last round leaves it, and nothing's left for the loop itself, nor for one
         // more round)
-        let in_line = if kind == Which::Wider && folds.is_empty() && !plan.values.iter().any(|v| matches!(v, LanesOf::Counter)) { self.done_twice(&plan) } else { None };
+        // (nor is it moved on to a line, which would leave some to do)
+        let known = start.is_some() && matches!(lasts[..], [Op::I(_)]);
+        let in_line = if kind == Which::Wider && !known && folds.is_empty() && !plan.values.iter().any(|v| matches!(v, LanesOf::Counter)) { self.done_twice(&plan) } else { None };
+        let anywhere = in_line.is_some();
         let ends_at = match (&lasts[..], start) {
-            _ if in_line.is_some() => None,
             ([Op::I(last)], Some(start)) if start <= *last && (last + lanes - start) % lanes == 0 => Some(last + lanes),
             _ => None,
         };
@@ -10963,6 +10966,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         self.depth -= 1;
         self.jump(skip);
         self.start(skip);
+        anywhere
     }
 
     /// The loop `plan` describes, of doubles, two elements at a time (`Ins::Vector`, see
@@ -11835,12 +11839,13 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.unroll = None;
                     self.once = false;
                     let kind = if wide.is_some() { Which::After } else { Which::Only };
+                    let mut anywhere = false;
                     if let Some(plan) = wide {
                         self.vector_start = starts.get(plan.counter).copied();
-                        self.for_avx2(|lower| lower.vectorized(plan, Which::Wider));
+                        anywhere = self.for_avx2(|lower| lower.vectorized(plan, Which::Wider));
                     }
                     if let Some(plan) = plan {
-                        self.vector_start = starts.get(plan.counter).copied();
+                        self.vector_start = starts.get(plan.counter).copied().filter(|_| !anywhere);
                         self.vectorized(plan, kind);
                     }
                     self.stmt(node);

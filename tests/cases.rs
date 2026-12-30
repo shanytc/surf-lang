@@ -135,8 +135,6 @@ fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
     assert!(failures.is_empty(), "{} builds failed:\n\n{}\n", failures.len(), failures.join("\n\n"));
 }
 
-/// A list of texts that's only added to and gone through is kept as its texts in a row (`texts.rs`), whichever language's
-/// way it's written: its answers are the same as any list's, so nothing else would say that it no longer is.
 /// A program made for any CPU does its loops with AVX2 where there is one, and prints the same on a CPU without it: each
 /// case that asks is run both ways, at `-O2`.
 #[test]
@@ -157,6 +155,8 @@ fn loops_are_the_same_on_a_processor_without_avx2() {
     assert!(asked >= 60, "only {asked} cases ask what CPU they run on");
 }
 
+/// A list of texts that's only added to and gone through is kept as its texts in a row (`texts.rs`), whichever language's
+/// way it's written: its answers are the same as any list's, so nothing else would say that it no longer is.
 #[test]
 fn lists_of_texts_are_kept_in_a_row() {
     let programs = [
@@ -261,8 +261,29 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
         if let Ok((asm, _)) = common::compile_surf_file(&surf_file(&dir, name), &[], Backend::NASM, *target, format, *opt) {
             // each function: the instructions from its name to the next function's
             let mut functions: Vec<(&str, Vec<&str>)> = Vec::new();
+            // (what `main` starts with where loops are chosen by the CPU, `common::cpu_look`: each way out of it has taken
+            // back all but what it pushed first, which the pops after it do; `main` as ever comes then)
+            let mut to_pop: Vec<String> = Vec::new();
             for line in asm.lines() {
-                if let Some(label) = line.strip_suffix(':').filter(|l| !l.starts_with(' ') && !l.starts_with("label_") && !l.starts_with("lit") && !l.starts_with("__sf_trap_")) {
+                if line == "__sf_cpu_known:" {
+                    let look = functions.last_mut().map(|(_, code)| std::mem::take(code)).unwrap_or_default();
+                    let kept: Vec<&str> = look.iter().map_while(|i| i.strip_prefix("push ").filter(|r| r.starts_with('r'))).collect();
+                    let mut pushed = 0;
+                    let mut balanced = !kept.is_empty() && !look.iter().any(|i| i.starts_with("call") || i.starts_with("ret") || i.contains("rsp"));
+                    for i in &look {
+                        pushed += usize::from(i.starts_with("push "));
+                        pushed -= usize::from(i.starts_with("pop "));
+                        balanced &= !i.starts_with('j') || pushed == kept.len();
+                    }
+                    if !balanced || pushed != kept.len() {
+                        failures.push(format!("[{name}] {target} {}: asking what the CPU has leaves the stack another way", opt.name()));
+                    }
+                    to_pop = kept.iter().map(|r| format!("pop {r}")).collect();
+                } else if let Some(pop) = to_pop.pop() {
+                    if line.trim() != pop {
+                        failures.push(format!("[{name}] {target} {}: `{line}` where `{pop}` was to come", opt.name()));
+                    }
+                } else if let Some(label) = line.strip_suffix(':').filter(|l| !l.starts_with(' ') && !l.starts_with("label_") && !l.starts_with("lit") && !l.starts_with("__sf_trap_")) {
                     functions.push((label, Vec::new()));
                 } else if let Some((_, code)) = functions.last_mut()
                     && line.starts_with("    ")
