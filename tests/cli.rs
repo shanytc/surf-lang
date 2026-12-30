@@ -611,6 +611,9 @@ fn main() {
         ("vector-simd", "fn main() {\n    u8 a[20];\n    print(\"before\");\n    let v = a.simd(-1);\n    print(v);\n}\n", -1, 20, "prog.sf:4:15"),
         // in a loop done several elements at a time (-O3): it stops where it always does
         ("vector-store", "fn main() {\n    int a[100];\n    int b[200];\n    for (int i = 0; i < 200; i++) b[i] = i;\n    print(\"before\");\n    for (int i = 0; i < 150; i++) a[i] = b[i] * 2;\n    print(a[3]);\n}\n", 100, 100, "prog.sf:6:36"),
+        // (an array of less than a round, and a loop whose limit is only known as it runs)
+        ("vector-short", "fn main() {\n    int a[5];\n    int b[200];\n    for (int i = 0; i < 200; i++) b[i] = i;\n    print(\"before\");\n    for (int i = 0; i < 150; i++) a[i] = b[i] * 2;\n    print(a[3]);\n}\n", 5, 5, "prog.sf:6:36"),
+        ("vector-given", "int to[2] = {150, 3};\n\nfn main() {\n    int a[100];\n    int n = to[0];\n    print(\"before\");\n    for (int i = 0; i < n; i++) a[i] = 7;\n    print(a[3]);\n}\n", 100, 100, "prog.sf:7:34"),
         ("vector-offset", "fn main() {\n    int a[100];\n    int b[200];\n    for (int i = 0; i < 200; i++) b[i] = i;\n    print(\"before\");\n    for (int i = 0; i < 100; i++) a[i] = b[i + 120];\n    print(a[3]);\n}\n", 200, 200, "prog.sf:6:43"),
         ("vector-sum", "fn main() {\n    int a[100];\n    for (int i = 0; i < 100; i++) a[i] = i;\n    int total = 0;\n    print(\"before\");\n    for (int i = 0; i < 120; i++) total += a[i];\n    print(total);\n}\n", 100, 100, "prog.sf:6:45"),
         ("vector-bytes", "fn main() {\n    u8 a[50];\n    u8 b[90];\n    print(\"before\");\n    for (int i = 0; i < 90; i++) a[i] = b[i] ^ 7;\n    print(a[3]);\n}\n", 50, 50, "prog.sf:5:35"),

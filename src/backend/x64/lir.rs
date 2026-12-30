@@ -11185,7 +11185,8 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.if_avx2(has, skip);
             self.start(has);
         }
-        let mut lasts = vec![self.wide_plus(limit, i64::from(plan.inclusive) - lanes)];
+        let own = self.wide_plus(limit, i64::from(plan.inclusive) - lanes);
+        let mut lasts = vec![own];
         let mut firsts = Vec::new();
         // (of places a number of elements from each other, `row * w + x - 1` and `row * w + x + 1`: the last one says how far
         // the rounds can go, the first one from where on)
@@ -11222,7 +11223,9 @@ impl<'c, 'a> Lower<'c, 'a> {
         if let Some(least) = numbers.iter().min() {
             lasts.retain(|l| !matches!(l, Op::I(c) if c > least));
         }
-        let whole = lasts[0];
+        // (whether the rounds go as far as the loop does: where an array ends before it, the loop itself goes on from there, and
+        // stops the program)
+        let whole = lasts == [own];
         // (what's left after the rounds, as far as that's known now)
         let mut parts = if kind == Which::Wider || self.f.small || runtime::is_runtime(&self.inlining[0]) { Vec::new() } else { parts::parts(&plan, self.cg.cpu) };
         let mut left = None;
@@ -11254,10 +11257,11 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
         }
         let fewer = parts.last().map_or(0, |bytes| lanes - bytes / size);
+        let has_own = lasts[0] == own;
         let lasts: Vec<Op> = lasts.into_iter().map(|l| self.operand_of(l)).collect();
-        for last in &lasts {
-            // (a round, where there are more than that)
-            if kind == Which::Wider && *last == whole {
+        for (n, last) in lasts.iter().enumerate() {
+            // (a round of the loop's own, where there are more than that)
+            if kind == Which::Wider && n == 0 && has_own {
                 continue;
             }
             let next = self.block();
@@ -11540,15 +11544,15 @@ impl<'c, 'a> Lower<'c, 'a> {
         kernel.parts = parts;
         if to_end.is_some() {
             // (three rounds or more were asked for, see above, by the loop's limit)
-            kernel.several = kind == Which::Wider && self.worth_asking >= 2 && kernel.lasts.len() == 1;
+            kernel.several = kind == Which::Wider && self.worth_asking >= 2 && whole;
             kernel.finishes = kernel.lasts.len() == 1 && kernel.parts.is_empty() && kernel.folds.is_empty() && plan.stops.is_empty();
             kernel.lasts = self.least_of(&kernel.lasts);
         }
         // (the counter isn't where it started after rounds with AVX2, if they leave any)
         kernel.start = start.filter(|start| (0..1 << 30).contains(start) && (kind != Which::After || self.did_all));
         // (then nothing's left for fewer lanes or for the loop itself: past them)
-        let all = self.after_all.is_some() && to_end.as_ref().is_some_and(|same| same.is_empty() && kernel.parts.is_empty());
-        let almost = kind == Which::Wider && self.after_most.is_some() && to_end.is_some() && kernel.parts.is_empty();
+        let all = whole && self.after_all.is_some() && to_end.as_ref().is_some_and(|same| same.is_empty() && kernel.parts.is_empty());
+        let almost = whole && kind == Which::Wider && self.after_most.is_some() && to_end.is_some() && kernel.parts.is_empty();
         self.did_all = all || almost;
         kernel.to_end = to_end;
         if !plan.stops.is_empty() {
