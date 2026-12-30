@@ -10561,7 +10561,9 @@ impl<'c, 'a> Lower<'c, 'a> {
             Op::R(v) if add == 0 => Op::R(v),
             Op::R(v) => {
                 let dst = self.v(true);
-                self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst, a: v, b: Op::I(add) });
+                // (one that doesn't fit in an instruction: from a register)
+                let add = self.operand_of(Op::I(add));
+                self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst, a: v, b: add });
                 Op::R(dst)
             }
         }
@@ -22606,7 +22608,11 @@ impl Emit<'_, '_, '_> {
                     }
                 }
             }
-            Ins::Bin { op, wide, dst, a, b } => self.bin(*op, *wide, *dst, *a, b),
+            Ins::Bin { op, wide, dst, a, b } => {
+                let known = matches!((op, b), (BinOp::Add | BinOp::Sub, Op::I(c)) if *wide && !fits(*c));
+                assert!(!known, "internal error: a number too great for an instruction");
+                self.bin(*op, *wide, *dst, *a, b)
+            }
             // (rdi first: the address may be in rcx or rax; rsi then, the same way)
             Ins::Fill { to, from, bytes, byte } => {
                 let moves: Vec<(u8, u8, Move)> = std::iter::once((RDI, self.reg[*to], Move::Whole)).chain(from.map(|f| (RSI, self.reg[f], Move::Whole))).collect();
