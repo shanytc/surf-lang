@@ -3064,11 +3064,14 @@ pub struct Options {
     /// whether the libraries' methods all have their bodies, even those no name in the program seems to call: a
     /// program read without may have to be read again (see `generics::UNWRITTEN`)
     pub whole: bool,
+    /// whether the program is made for speed, not size (`-Os`), if the copies of the libraries' generics are to be without what
+    /// that and their types decide against (see `generics::decided`)
+    pub fast: Option<bool>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { defines: Vec::new(), target: Target::host(), dir: PathBuf::from("."), whole: true }
+        Options { defines: Vec::new(), target: Target::host(), dir: PathBuf::from("."), whole: true, fast: None }
     }
 }
 
@@ -3456,7 +3459,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     // (of the libraries read in part, all that's there is wanted)
     let reading = p.in_part.take().filter(|r| r.in_part()).map(Arc::new);
     let in_part: Vec<bool> = p.sources.files.iter().map(|f| f.library && !(reading.is_some() && super::libraries::read_in_part(&f.name))).collect();
-    let (tokens, mut generics) = super::generics::expand(p.out, &p.sources.text, options.whole, &|at| library.get(p.sources.file_at(at)) == Some(&true), &|at| in_part.get(p.sources.file_at(at)) == Some(&true));
+    let (tokens, mut generics) = super::generics::expand(p.out, &p.sources.text, options.whole, options.fast, &|at| library.get(p.sources.file_at(at)) == Some(&true), &|at| in_part.get(p.sources.file_at(at)) == Some(&true));
     if let Some(generics) = generics.as_mut() {
         p.errors.append(&mut generics.errors);
         generics.read_in_part(reading.clone());

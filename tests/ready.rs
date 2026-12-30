@@ -57,3 +57,24 @@ fn the_same_as_made_for_the_program() {
     let used: usize = results.iter().flatten().sum();
     assert!(used * 10 > programs.len() * settings.len() * 7, "only {used} programs have any of them");
 }
+
+/// A program is read without what of the libraries it's not seen to need, and again, whole, if that turns out to be wrong:
+/// right, but twice the time. None of the benchmarks' is.
+#[test]
+fn the_benchmarks_are_read_once() {
+    let bench = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench");
+    let mut programs: Vec<_> = std::fs::read_dir(bench).unwrap().map(|f| f.unwrap().path()).map(|f| f.join(f.file_name().unwrap()).with_extension("sf")).filter(|f| f.is_file()).collect();
+    programs.sort();
+    assert!(programs.len() >= 18, "only {} programs", programs.len());
+    let dir = common::scratch_dir("ready_once");
+    let results = common::parallel_map(&programs, |source| -> Vec<String> {
+        let name = source.file_stem().unwrap().to_string_lossy();
+        let again = |level: &str| match build(source, &dir.join(format!("{name}{level}.exe")), &[level]) {
+            Ok(said) => said.lines().find(|l| ["not foreseen: ", "not read: ", "read again"].iter().any(|what| l.contains(what))).map(str::to_string),
+            Err(e) => Some(e),
+        };
+        ["-O0", "-O1", "-O2", "-O3", "-Os"].iter().filter_map(|level| again(level).map(|why| format!("{name} {level}: {}", why.trim()))).collect()
+    });
+    let wrong: Vec<String> = results.into_iter().flatten().collect();
+    assert!(wrong.is_empty(), "read again, whole:\n{}", wrong.join("\n"));
+}

@@ -72,7 +72,7 @@ pub fn try_compile_source(
 /// it seems to call, and again with all if one turns out to be called or there are errors.
 #[allow(clippy::too_many_arguments)]
 fn compile_reading(read: &dyn Fn(&frontend::preprocess::Options) -> Parser, options: frontend::preprocess::Options, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<(String, Vec<String>), CompileError> {
-    let options = frontend::preprocess::Options { whole: false, ..options };
+    let options = frontend::preprocess::Options { whole: false, fast: Some(opt != Opt::Os), ..options };
     let parser = read(&options);
     let abridged = parser.abridged();
     // (code that calls a function that wasn't read can't be made: with all of them it can)
@@ -81,7 +81,7 @@ fn compile_reading(read: &dyn Fn(&frontend::preprocess::Options) -> Parser, opti
         Ok(Err(errors)) if !abridged => return Err(errors),
         _ => {}
     }
-    let options = frontend::preprocess::Options { whole: true, ..options };
+    let options = frontend::preprocess::Options { whole: true, fast: None, ..options };
     compile_parser(read(&options), backend, target, format, opt, cpu).map(|made| made.expect("a program read whole"))
 }
 

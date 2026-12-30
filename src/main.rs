@@ -689,7 +689,7 @@ fn parts_gone(made: &[PathBuf], parts: usize) {
 #[allow(clippy::too_many_arguments)]
 fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu, checks: bool, math: MathFrom, need_main: bool, dump: bool) -> Result<(String, String, Vec<String>), BuildError> {
     surf_lang::fast::done("started");
-    let options = |whole| preprocess::Options { defines: defines.to_vec(), target, dir: PathBuf::from("."), whole };
+    let options = |whole| preprocess::Options { defines: defines.to_vec(), target, dir: PathBuf::from("."), whole, fast: (!whole).then_some(opt != Opt::Os) };
     // (without the bodies of the libraries' methods nothing in it seems to call; if one turns out to be called,
     // or the program has errors, which may be told by what's in them, it's read again with all)
     let mut parser = Parser::from_source(file, source, Some(path), &options(dump)).named(file);

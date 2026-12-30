@@ -44,6 +44,8 @@ struct Template {
     function: bool,
     /// the `impl` blocks written for it: each one's own names for the parameters, and its tokens
     impls: Vec<(Vec<String>, Vec<Tok>, Vec<Body>)>,
+    /// whether it's one of Surf's libraries'
+    library: bool,
 }
 
 /// What the functions of `threads.sf` that stand for some types' methods start with: a
@@ -1007,6 +1009,8 @@ pub struct Generics {
     /// the names a method of a library's struct may be called by, if they've been looked for: the copies' other
     /// methods have no body (see `UNWRITTEN`)
     kept: Option<HashSet<String>>,
+    /// whether the program is made for speed, if what that and the types decide is to be left out of the copies (see `decided`)
+    fast: Option<bool>,
     /// what's read of the libraries, if not all
     reading: Option<std::sync::Arc<super::libraries::Reading>>,
 }
@@ -1498,7 +1502,7 @@ impl Generics {
             let name = self.made[self.done].clone();
             self.made.now = Some(self.done);
             self.done += 1;
-            let copy = uses(instance(&name, &self.templates, self.kept.as_ref()), &self.templates, &mut self.made, &mut self.errors);
+            let copy = uses(instance(&name, &self.templates, self.kept.as_ref(), self.fast), &self.templates, &mut self.made, &mut self.errors);
             let first = tokens.len();
             if tokens.capacity() - first < copy.len() {
                 tokens.reserve(copy.len() + (1 << 13));
@@ -1513,9 +1517,9 @@ impl Generics {
 /// The program's tokens with its generics written out, a copy for each use (see the module's
 /// description), and what's kept of the generics if it has any. `input` is the program's text.
 /// The methods of Surf's libraries' structs whose names, and so whose bodies (see `Generics::kept`), aren't seen to be
-/// needed are written without one unless `whole`; `library` says which places in the text are the libraries', and `all` which
+/// needed are written without one unless `whole`; what `fast` decides is left out of the libraries' (see `decided`); `library` says which places in the text are the libraries', and `all` which
 /// of those are of one that's all there (see `libraries`).
-pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, library: &dyn Fn(usize) -> bool, all: &dyn Fn(usize) -> bool) -> (Vec<Tok>, Option<Generics>) {
+pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bool>, library: &dyn Fn(usize) -> bool, all: &dyn Fn(usize) -> bool) -> (Vec<Tok>, Option<Generics>) {
     // (most programs have none: nothing to do)
     let maybe = crate::fast::any_at(tokens.len().saturating_sub(2), |i| {
         let w = &tokens[i..i + 3];
@@ -1563,7 +1567,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, library: &dyn F
                     _ => (0, false),
                 };
                 if let Some(name) = word(item.get(name_at)).map(str::to_string) {
-                    templates.insert(name, Template { params: list, item, name_at, function, impls: Vec::new() });
+                    templates.insert(name, Template { params: list, item, name_at, function, impls: Vec::new(), library: library(tokens[i].1.start) });
                     i = end;
                     continue;
                 }
@@ -1581,7 +1585,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, library: &dyn F
                     && let Some(name) = word(item.get(p - 1)).map(str::to_string)
                     && !list.is_empty()
                 {
-                    templates.insert(name, Template { params: list, item, name_at: p - 1, function: true, impls: Vec::new() });
+                    templates.insert(name, Template { params: list, item, name_at: p - 1, function: true, impls: Vec::new(), library: library(tokens[i].1.start) });
                     i = end;
                     continue;
                 }
@@ -1635,7 +1639,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, library: &dyn F
                     go_fields(&mut item, input);
                 }
                 let name = word(tokens.get(i + 1)).unwrap_or_default().to_string();
-                templates.insert(name, Template { params: list, item, name_at: 1, function, impls: Vec::new() });
+                templates.insert(name, Template { params: list, item, name_at: 1, function, impls: Vec::new(), library: library(tokens[i].1.start) });
                 i = end;
                 continue;
             }
@@ -1708,7 +1712,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, library: &dyn F
     let mut made = Made::default();
     let mut errors = Vec::new();
     let mut out = uses(rest, &templates, &mut made, &mut errors);
-    let mut generics = Generics { templates, made, done: 0, copies: Vec::new(), base: out.len(), errors, grown: false, kept, reading: None };
+    let mut generics = Generics { templates, made, done: 0, copies: Vec::new(), base: out.len(), errors, grown: false, kept, fast, reading: None };
     generics.write_out(&mut out);
     out.extend(eof);
     (out, Some(generics))
@@ -1912,7 +1916,7 @@ fn types_of(name: &str) -> (&str, Vec<String>) {
 /// The copy named `name` (`Pair<int>`) of its template: the template's tokens with each
 /// parameter replaced by its type, the generic's own name by the copy's, and its `impl` blocks
 /// after it.
-fn instance(name: &str, templates: &HashMap<String, Template>, kept: Option<&HashSet<String>>) -> Vec<Tok> {
+fn instance(name: &str, templates: &HashMap<String, Template>, kept: Option<&HashSet<String>>, fast: Option<bool>) -> Vec<Tok> {
     let (base, types) = types_of(name);
     // (a `BinaryHeap` of `Reverse(x)`s has a template of its own, for the `x`s: see `heap.sf`)
     if base == "BinaryHeap"
@@ -1930,7 +1934,11 @@ fn instance(name: &str, templates: &HashMap<String, Template>, kept: Option<&Has
         return numpy_types(copy);
     }
     let Some(template) = templates.get(base) else { return Vec::new() };
-    numpy_types(written(template, base, name, &types, kept))
+    let copy = numpy_types(written(template, base, name, &types, kept));
+    match fast {
+        Some(fast) if template.library => decided(copy, fast),
+        _ => copy,
+    }
 }
 
 /// A number type's place among numpy's kinds (`bool` < whole numbers < floats < `complex`) and
@@ -2121,8 +2129,288 @@ fn written(template: &Template, base: &str, name: &str, types: &[String], kept: 
     out
 }
 
+/// What a copy's own types, and whether the program is made for speed, `fast`, decide in it settled: each `if` in `tokens`, a
+/// library's generic written out, whose condition they answer (`__sf_whole_kind(&a[0]) == 1` where `a` is a `*int`) without
+/// the branch that's never taken, nor what follows one that always is and returns. So the copies only those ask for
+/// aren't made, only to be dropped at the end: of a sort of ints, those for each other kind of number. (What's
+/// answered here is answered the same later, for a program read whole: see `Lower::call` and `optimize::speed`.)
+fn decided(tokens: Vec<Tok>, fast: bool) -> Vec<Tok> {
+    let asks = |t: &Tok| t.0 == Token::Sizeof || matches!(word(Some(t)), Some("__sf_speed" | "__sf_held" | "__sf_whole_kind"));
+    if !tokens.iter().any(asks) {
+        return tokens;
+    }
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
+    settle(&tokens, 0..tokens.len(), fast, &mut out);
+    out
+}
+
+/// `decided` for those of `tokens` in `at`, whole statements or definitions, added to `out`.
+fn settle(tokens: &[Tok], at: std::ops::Range<usize>, fast: bool, out: &mut Vec<Tok>) {
+    let mut i = at.start;
+    while i < at.end {
+        let is_if = word(tokens.get(i)) == Some("if") && !matches!(i.checked_sub(1).map(|b| &tokens[b].0), Some(Token::Dot));
+        let Some((open, close)) = is_if.then(|| braces(tokens, i + 1, at.end)).flatten() else {
+            out.push(tokens[i].clone());
+            i += 1;
+            continue;
+        };
+        let after_else = word(out.last()) == Some("else");
+        let other = (word(tokens.get(close + 1)) == Some("else") && close + 1 < at.end).then_some(close + 2);
+        match answer(tokens, i + 1..open, fast) {
+            None => {
+                out.extend_from_slice(&tokens[i..=open]);
+                settle(tokens, open + 1..close, fast, out);
+                i = close;
+            }
+            // (always taken: the others that hang on it aren't, nor what's after it if it returns)
+            Some(true) => {
+                let end = other.map_or(close + 1, |k| chain(tokens, k, at.end));
+                if after_else {
+                    settle(tokens, open..close + 1, fast, out);
+                    i = end;
+                    continue;
+                }
+                let last = statement_before(tokens, open + 1, close);
+                if word(tokens.get(last)) == Some("return") && !names_again(tokens, open + 1..close, i) {
+                    settle(tokens, open + 1..close, fast, out);
+                    i = block_end(tokens, end, at.end);
+                    continue;
+                }
+                out.extend_from_slice(&tokens[i..=open]);
+                settle(tokens, open + 1..close, fast, out);
+                out.push(tokens[close].clone());
+                i = end;
+            }
+            Some(false) => match other {
+                // `if no { ... } else if other { ... }`: the other's
+                Some(k) if word(tokens.get(k)) == Some("if") || after_else => i = k,
+                // `if no { ... } else { ... }`: always the other
+                Some(k) => {
+                    let (span, end) = (tokens[i].1, chain(tokens, k, at.end));
+                    out.extend([Token::Identifier("if".to_string()), Token::Identifier("true".to_string())].map(|t| (t, span)));
+                    settle(tokens, k..end, fast, out);
+                    i = end;
+                }
+                None => {
+                    if after_else {
+                        out.pop();
+                    }
+                    i = close + 1;
+                }
+            },
+        }
+    }
+}
+
+/// The `{` of the `if` whose condition starts at `from`, and its `}`.
+fn braces(tokens: &[Tok], from: usize, end: usize) -> Option<(usize, usize)> {
+    let open = (from..end).take_while(|&k| !matches!(tokens[k].0, Token::SemiColon | Token::RBrace)).find(|&k| tokens[k].0 == Token::LBrace)?;
+    let close = block_end(tokens, open + 1, end);
+    (close < end).then_some((open, close))
+}
+
+/// Where the block that `from` is in ends: its `}`, or `end`.
+fn block_end(tokens: &[Tok], from: usize, end: usize) -> usize {
+    let mut depth = 0i32;
+    (from..end)
+        .find(|&k| {
+            match tokens[k].0 {
+                Token::LBrace => depth += 1,
+                Token::RBrace => depth -= 1,
+                _ => {}
+            }
+            depth < 0
+        })
+        .unwrap_or(end)
+}
+
+/// The place after what an `else` has, which starts at `from`: a block, or another `if` with all that hangs on it.
+fn chain(tokens: &[Tok], from: usize, end: usize) -> usize {
+    let Some((_, close)) = braces(tokens, from, end) else { return end };
+    if word(tokens.get(from)) == Some("if") && word(tokens.get(close + 1)) == Some("else") && close + 1 < end { chain(tokens, close + 2, end) } else { close + 1 }
+}
+
+/// Where the last statement of the block `from..close` starts.
+fn statement_before(tokens: &[Tok], from: usize, close: usize) -> usize {
+    let mut depth = 0i32;
+    let mut start = from;
+    for k in from..close {
+        match tokens[k].0 {
+            Token::LBrace | Token::LParen | Token::LBracket => depth += 1,
+            Token::RBrace | Token::RParen | Token::RBracket => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 && matches!(tokens[k].0, Token::SemiColon | Token::RBrace) && k + 1 < close {
+            start = k + 1;
+        }
+    }
+    start
+}
+
+/// Whether the statements in `at` declare a variable of a name there is already before `from`.
+fn names_again(tokens: &[Tok], at: std::ops::Range<usize>, from: usize) -> bool {
+    at.clone().any(|k| {
+        word(tokens.get(k)) == Some("let") && {
+            let name = word(tokens.get(k + 1)).filter(|w| *w != "mut").or_else(|| word(tokens.get(k + 2)));
+            tokens[..from].iter().any(|t| word(Some(t)) == name)
+        }
+    })
+}
+
+/// Whether the condition in `at` always holds, or never does; `None` where that isn't known here.
+fn answer(tokens: &[Tok], at: std::ops::Range<usize>, fast: bool) -> Option<bool> {
+    // (`a || b`, `a && b`, as they're worked out: one after the other)
+    let split = |is: &dyn Fn(&Token) -> bool| -> Vec<std::ops::Range<usize>> {
+        let mut depth = 0i32;
+        let (mut all, mut start) = (Vec::new(), at.start);
+        for k in at.clone() {
+            match &tokens[k].0 {
+                Token::LParen | Token::LBracket => depth += 1,
+                Token::RParen | Token::RBracket => depth -= 1,
+                t if depth == 0 && is(t) => {
+                    all.push(start..k);
+                    start = k + 1;
+                }
+                _ => {}
+            }
+        }
+        all.push(start..at.end);
+        all
+    };
+    let named = |t: &Token, name: &str| matches!(t, Token::Identifier(w) if w == name);
+    for (kind, name, stops) in [(Token::OrOr, "or", true), (Token::AndAnd, "and", false)] {
+        let parts = split(&|t| *t == kind || named(t, name));
+        if parts.len() > 1 {
+            for part in parts {
+                if answer(tokens, part, fast)? == stops {
+                    return Some(stops);
+                }
+            }
+            return Some(!stops);
+        }
+    }
+    let compared = |t: &Token| matches!(t, Token::EqualEqual | Token::BangEqual | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual);
+    let [left, right] = &split(&compared)[..] else { return None };
+    let (a, b) = (number(tokens, left.clone(), fast)?, number(tokens, right.clone(), fast)?);
+    match tokens[left.end].0 {
+        Token::EqualEqual => Some(a == b),
+        Token::BangEqual => Some(a != b),
+        Token::Less => Some(a < b),
+        Token::LessEqual => Some(a <= b),
+        Token::Greater => Some(a > b),
+        _ => Some(a >= b),
+    }
+}
+
+/// The number in `at`, if it's one written, or a question answered by `fast` or a type's name.
+fn number(tokens: &[Tok], at: std::ops::Range<usize>, fast: bool) -> Option<i64> {
+    let start = at.start;
+    match &tokens[at] {
+        [(Token::NumberLiteral(n), _)] => n.parse().ok(),
+        [name, (Token::LParen, _), (Token::RParen, _)] if word(Some(name)) == Some("__sf_speed") => Some(i64::from(fast)),
+        [(Token::Sizeof, _), (Token::LParen, _), ty, (Token::RParen, _)] => number_kind(word(Some(ty))?).map(|(_, bytes, _)| i64::from(bytes)),
+        // (the first value at a pointer: a parameter's or a field's, whose type is written where it's declared)
+        [name, (Token::LParen, _), (Token::Ampersand, _), path @ .., (Token::LBracket, _), (Token::NumberLiteral(first), _), (Token::RBracket, _), (Token::RParen, _)] if first == "0" => {
+            let held = held_at(&tokens[..start], path)?;
+            match word(Some(name))? {
+                "__sf_held" => match held.as_str() {
+                    "string" => Some(1),
+                    _ if held.starts_with('*') || held == "char" || number_kind(&held).is_some_and(|(kind, ..)| kind < 3) => Some(0),
+                    _ => None,
+                },
+                "__sf_whole_kind" => match held.as_str() {
+                    "u32" => Some(1),
+                    "int" | "i32" => Some(2),
+                    "u64" => Some(3),
+                    "i64" => Some(4),
+                    "string" | "char" => Some(0),
+                    _ if held.starts_with('*') || number_kind(&held).is_some() => Some(0),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The type of what pointer `path` points to, as the last one declared of its name in `before` says: `a: *int`, or
+/// the values of a list (`xs.items` of `xs: List<int>`).
+fn held_at(before: &[Tok], path: &[Tok]) -> Option<String> {
+    let declared = |name: &str| (1..before.len()).rev().find(|&k| before[k].0 == Token::Colon && word(before.get(k - 1)) == Some(name)).map(|k| k + 1);
+    let named = |from: usize, ends: &dyn Fn(&Token) -> bool| {
+        let mut depth = 0i32;
+        let mut name = String::new();
+        for (t, _) in &before[from..] {
+            match t {
+                Token::Less | Token::LParen | Token::LBracket => depth += 1,
+                Token::Greater if depth > 0 => depth -= 1,
+                Token::Shr if depth > 1 => depth -= 2,
+                Token::RParen | Token::RBracket if depth > 0 => depth -= 1,
+                t if depth == 0 && ends(t) => return Some(name),
+                _ => {}
+            }
+            name.push_str(&text(t));
+        }
+        None
+    };
+    let ends = |t: &Token| matches!(t, Token::Comma | Token::RParen | Token::SemiColon | Token::Assign | Token::RBrace | Token::Greater);
+    match path {
+        [name] => {
+            let at = declared(word(Some(name))?)?;
+            (before.get(at)?.0 == Token::Star).then(|| named(at + 1, &ends)).flatten()
+        }
+        [name, (Token::Dot, _), items] if word(Some(items)) == Some("items") => {
+            if word(Some(name)) == Some("self") {
+                // (the struct's field, before any of its methods)
+                let at = (1..before.len()).find(|&k| before[k].0 == Token::Colon && word(before.get(k - 1)) == Some("items"))? + 1;
+                return (before.get(at)?.0 == Token::Star).then(|| named(at + 1, &ends)).flatten();
+            }
+            let at = declared(word(Some(name))?)?;
+            named(at, &ends)?.strip_prefix("List<")?.strip_suffix('>').map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// Each `if` a copy's own types answer is settled as it would be when the program runs, and no other is.
+    #[test]
+    fn what_a_copys_types_decide() {
+        let settled = |source: &str, fast: bool| -> String {
+            let mut lexer = crate::frontend::lexer::Lexer::new(source);
+            let next = || Some(lexer.next_token()).filter(|(t, _)| *t != super::Token::EOF);
+            super::decided(std::iter::from_fn(next).collect(), fast).iter().map(|(t, _)| super::text(t)).collect::<Vec<_>>().join(" ")
+        };
+        for (source, fast, expected) in [
+            // the branch that's taken returns: nothing after it is left
+            ("fn f(a: *int) { if __sf_whole_kind(&a[0]) == 2 { return one(a); } two(a); }", true, "fn f(a: *int) { return one(a); }"),
+            // never taken
+            ("fn f(a: *int) { if __sf_whole_kind(&a[0]) == 1 { return one(a); } two(a); }", true, "fn f(a: *int) { two(a); }"),
+            ("fn f(a: *u32) { if __sf_whole_kind(&a[0]) == 1 { return one(a); } two(a); }", true, "fn f(a: *u32) { return one(a); }"),
+            // one after another: the first that holds
+            ("fn f(a: *u8) { if sizeof(u8) == 4 { one(); } else if sizeof(u8) == 1 { two(); } else { three(); } four(); }", true, "fn f(a: *u8) { if sizeof(u8) == 1 { two(); } four(); }"),
+            // for speed or for size
+            ("fn f() { if __sf_speed() == 1 { return one(); } two(); }", true, "fn f() { return one(); }"),
+            ("fn f() { if __sf_speed() == 1 { return one(); } two(); }", false, "fn f() { two(); }"),
+            // both, and either
+            ("fn f(n: int) { if __sf_speed() == 0 && n > 3 { one(); } two(); }", true, "fn f(n: int) { two(); }"),
+            ("fn f(a: List<string>) { if __sf_held(&a.items[0]) == 0 { one(); } two(); }", true, "fn f(a: List<string>) { two(); }"),
+        ] {
+            assert_eq!(settled(source, fast), source_as_read(expected), "{source}");
+        }
+        // what the types don't say stays as it's written
+        for source in ["fn f(n: int) { if __sf_speed() == 1 && n > 3 { one(); } two(); }", "fn f(a: *Pair) { if __sf_held(&a[0]) == 0 { one(); } two(); }", "fn f(n: int) { if n == 1 { return one(); } two(__sf_speed()); }"] {
+            assert_eq!(settled(source, true), source_as_read(source), "{source}");
+        }
+    }
+
+    fn source_as_read(source: &str) -> String {
+        let mut lexer = crate::frontend::lexer::Lexer::new(source);
+        std::iter::from_fn(|| Some(lexer.next_token()).filter(|(t, _)| *t != super::Token::EOF)).map(|(t, _)| super::text(&t)).collect::<Vec<_>>().join(" ")
+    }
+
     #[test]
     fn libraries_write_out_types() {
         let texts = [include_str!("texts.sf"), include_str!("bits.sf"), include_str!("random.sf"), include_str!("orders.sf"), include_str!("result.sf"), include_str!("search.sf"), include_str!("heap.sf"), include_str!("deque.sf"), include_str!("ranges.sf"), include_str!("vectors.sf"), include_str!("args.sf"), include_str!("lists.sf"), include_str!("arrays.sf"), include_str!("maps.sf"), include_str!("sets.sf"), include_str!("tuples.sf")];

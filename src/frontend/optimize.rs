@@ -613,9 +613,7 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     // (a function of floats' texts still without its body: see `prints_floats`)
     let left_out: HashSet<&str> = program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && runtime::is_stub(body) { Some(name.as_str()) } else { None }).collect();
     let asked = runtime::ASKED.iter().copied().filter(|name| !(runtime::OF_FLOATS.contains(name) && left_out.contains(name)));
-    // (what a loop that strikes out places of a big array may come to call)
-    let strikes = (pointer == 8 && program.iter().any(|n| matches!(n, IRNode::Function { name, body, .. } if !name.starts_with("__sf_") && super::strikes::likely(body)))).then_some(super::strikes::STRIKES);
-    let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).chain(strikes).collect();
+    let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).chain(strikes_out(program, pointer)).collect();
     let mut others: HashMap<String, Vec<String>> = HashMap::default();
     let Some(mut found) = reached(program, &from, &also) else { return (!program.iter().any(unwritten)).then_some(others) };
     if found.iter().any(|name| runtime::math(name)) {
@@ -702,6 +700,12 @@ fn stands_for(name: &str, target: crate::backend::Target, mention: &mut dyn FnMu
     }
 }
 
+/// What a loop of lowered `program` that strikes out places of a big array may come to call (see `strikes`).
+fn strikes_out(program: &[IRNode], pointer: i64) -> Option<&'static str> {
+    let may = |n: &IRNode| matches!(n, IRNode::Function { name, body, .. } if !name.starts_with("__sf_") && super::strikes::likely(body));
+    (pointer == 8 && program.iter().any(may)).then_some(super::strikes::STRIKES)
+}
+
 /// The functions of the runtime that lowered `program`, where they have no bodies (see `runtime::heads`), comes to call,
 /// those they call too; or that the code generators may call themselves. All of them for one without `main`.
 pub fn wanted_of_runtime(program: &[IRNode], pointer: i64) -> HashSet<&'static str> {
@@ -724,7 +728,7 @@ pub fn wanted_of_runtime(program: &[IRNode], pointer: i64) -> HashSet<&'static s
     let again = crate::incremental::roots();
     let floats = !again.is_empty() || prints_floats(program);
     let asked = runtime::ASKED.iter().copied().filter(|name| floats || !runtime::OF_FLOATS.contains(name));
-    let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).collect();
+    let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).chain(strikes_out(program, pointer)).collect();
     let found = reached(program, &from, &also);
     let mut todo: Vec<&'static str> = stubs().filter(|name| found.as_ref().is_none_or(|found| found.contains(*name))).filter_map(runtime::name_of).collect();
     let threads = super::threads::starts_threads(program);

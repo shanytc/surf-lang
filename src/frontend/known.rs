@@ -99,6 +99,7 @@ pub fn copies(mut nodes: Vec<IRNode>, functions: &mut super::lower::Functions, d
         return nodes;
     }
     let small = copies == Copies::Few;
+    one_of_each_lambda(&mut nodes);
     let mut takers: HashMap<&str, Taker> = HashMap::default();
     for node in &nodes {
         if let IRNode::Function { name, params, return_type, body } = node
@@ -185,6 +186,7 @@ pub fn copies(mut nodes: Vec<IRNode>, functions: &mut super::lower::Functions, d
             made.entry(from).or_default().push(format!("{name}_"));
         }
     }
+    let copied: HashSet<String> = made.keys().map(|from| from.to_string()).collect();
     let made: Vec<(String, Vec<String>)> = made.into_iter().map(|(from, all)| (format!("{from}_"), all)).collect();
     for set in [&mut defs.borrowed, &mut defs.lent] {
         let mut more = Vec::new();
@@ -209,7 +211,100 @@ pub fn copies(mut nodes: Vec<IRNode>, functions: &mut super::lower::Functions, d
         }
     }
     defs.known.extend(known);
+    without_copied(nodes, &copied)
+}
+
+/// `nodes` without those of the functions `copied` that nothing names any more, now that there are the copies: all that's done
+/// from here on would be done for each, and nothing calls them (see `optimize::drop_unreached`). (No lambda is written in one,
+/// which would be left without the variables it sees: see `taker`.)
+fn without_copied(mut nodes: Vec<IRNode>, copied: &HashSet<String>) -> Vec<IRNode> {
+    // (a method is named without what it's of)
+    let taker = |n: &IRNode| matches!(n, IRNode::Function { name, .. } if copied.contains(name) && structs::method_parts(name).is_none());
+    let mut named: HashSet<String> = HashSet::default();
+    for part in crate::fast::parts(&nodes, |part| {
+        let mut named = HashSet::default();
+        for node in part {
+            match node {
+                IRNode::Function { body, .. } if !taker(node) => calls(body, &mut named),
+                _ => {}
+            }
+        }
+        named
+    }) {
+        named.extend(part);
+    }
+    // (and those that these name)
+    let mut left: Vec<&IRNode> = nodes.iter().filter(|n| taker(n)).collect();
+    loop {
+        let before = left.len();
+        left.retain(|n| {
+            let IRNode::Function { name, body, .. } = n else { return false };
+            let kept = named.contains(name);
+            if kept {
+                calls(body, &mut named);
+            }
+            !kept
+        });
+        if left.len() == before {
+            break;
+        }
+    }
+    let gone: HashSet<String> = left.into_iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.clone()) } else { None }).collect();
+    nodes.retain(|n| !matches!(n, IRNode::Function { name, .. } if gone.contains(name)));
     nodes
+}
+
+/// Of lambdas that are the same (`|a: int, b: int| a < b`, in a library's function and in another), and see no variables of
+/// where they're written, one for all: so there's one copy too of a function given them.
+fn one_of_each_lambda(nodes: &mut Vec<IRNode>) {
+    let mut first: HashMap<String, String> = HashMap::default();
+    let mut same: HashMap<String, String> = HashMap::default();
+    for node in nodes.iter() {
+        // (one whose types aren't written may be of others where it's given)
+        if let IRNode::Function { name, params, return_type, body } = node
+            && name.starts_with("__sf_lambda")
+            && let [IRNode::Return(Some(value))] = &body[..]
+            && params.iter().skip(1).all(|(_, ty)| *ty != Type::Infer)
+        {
+            let own = format!("{name}_");
+            let all = format!("{params:?} {return_type:?} {value:?}").replace(&own, "_");
+            if !all.contains("__sf_lambda") {
+                match first.get(&all) {
+                    Some(one) => { same.insert(name.clone(), one.clone()); }
+                    None => { first.insert(all, name.clone()); }
+                }
+            }
+        }
+    }
+    if same.is_empty() {
+        return;
+    }
+    // (those that see variables are given these too: another's place isn't theirs)
+    let mut sees: HashSet<String> = HashSet::default();
+    let closure = |e: &Expr| match e {
+        Expr::Call { name, args } if name == structs::CLOSURE => if let Some(Expr::Literal(Literal::String(function))) = args.first() { Some((function.clone(), args.len())) } else { None },
+        _ => None,
+    };
+    visit(nodes, &mut |_| {}, &mut |e| if let Some((function, 2..)) = closure(e) { sees.insert(function); });
+    same.retain(|name, one| !sees.contains(name) && !sees.contains(one));
+    for node in nodes.iter_mut() {
+        if let IRNode::Function { body, .. } = node {
+            super::cells::exprs_mut(body, &mut |e| rename(e, &same));
+        }
+    }
+    nodes.retain(|n| !matches!(n, IRNode::Function { name, .. } if same.contains_key(name)));
+}
+
+/// The lambdas of `same` in `e` the ones they're the same as.
+fn rename(e: &mut Expr, same: &HashMap<String, String>) {
+    if let Expr::Call { name, args } = e
+        && name == structs::CLOSURE
+        && let Some(Expr::Literal(Literal::String(function))) = args.first_mut()
+        && let Some(one) = same.get(function)
+    {
+        function.clone_from(one);
+    }
+    children_mut(e).into_iter().for_each(|c| rename(c, same));
 }
 
 /// What's known of the parameters of `takers` given on to others: called where what they're given to calls them, and in
