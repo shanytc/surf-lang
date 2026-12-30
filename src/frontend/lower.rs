@@ -191,8 +191,10 @@ fn runtime_back(mut nodes: Vec<IRNode>, mut aside: HashMap<String, Vec<IRNode>>)
     nodes
 }
 
-/// How many functions of its own a program has that's too big for the runtime's functions made ahead (see `ready`).
-const BIG: usize = 200;
+/// How many statements of its own a program has that's too big for the runtime's functions made ahead (see `ready`): about
+/// as many come to the assembly that `toolchain::is_big` is asked of. (Not how many functions: a library's small ones are
+/// many, and most of them go in place of their calls.)
+const BIG: usize = 8000;
 
 /// The runtime's functions that lowered program `out` comes to call, where they're without their bodies (see
 /// `runtime::heads`), read and lowered on their own: their types are all written, so what the program does changes
@@ -201,7 +203,15 @@ fn write_runtime(out: &mut [IRNode], defs: &Defs, pointer: i64, small: bool, cop
     use super::runtime;
     // (another thread may have what's the first one's to free: every function of it is made for the program. And a big
     // program is built again from what's left of it, which has all its functions)
-    if crate::ready::is_used() && (super::threads::starts_threads(out) || out.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if !runtime::written(name))).count() > BIG) {
+    let is_big = |out: &[IRNode]| {
+        let mut statements = 0;
+        for node in out.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if !runtime::written(name))) {
+            each_statement(std::slice::from_ref(node), &mut |_| statements += 1);
+        }
+        statements > BIG
+    };
+    if crate::ready::is_used() && (super::threads::starts_threads(out) || is_big(out)) {
+        crate::fast::done("made without the functions made ahead");
         crate::ready::stop();
     }
     let mut wanted = super::optimize::wanted_of_runtime(out, pointer);

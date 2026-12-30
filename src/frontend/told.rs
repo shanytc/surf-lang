@@ -16,7 +16,7 @@ const KNOWN: &[&str] = &["__sf_bits32", "__sf_fetch", "__sf_list_grow", "__sf_li
 /// Whether what function `name` takes may change: not the runtime's, whose calls are written down (`runtime.facts`).
 fn may(name: &str) -> bool {
     use super::runtime;
-    name != "main" && !runtime::is_known(name) && !runtime::ASKED.contains(&name) && !KNOWN.contains(&name)
+    name != "main" && !runtime::is_known(name) && !runtime::ASKED.contains(&name) && name != runtime::CPU_FUSED && !KNOWN.contains(&name)
 }
 
 /// `nodes`, a whole program lowered, with what its functions are all told built into them; and what each function takes

@@ -55,7 +55,7 @@ pub const PRINTF: &str = "__sf_printf";
 /// back becomes, bytes cleared and copied, and a list's index looked at where a loop's are found in range.
 /// A code generator that comes to call another has to add it here: it stops where a function isn't there.
 pub const ASKED: &[&str] = &[
-    DIVISION_BY_ZERO, NULL_USED, OUT_OF_RANGE, OUT_OF_RANGE_AT, TRAP_REPORT, CPU_MISSING, CPU_FUSED, FLOAT_TEXT, FLOAT_SPEC, PRINTF, super::lower::COPY, super::lower::ZERO,
+    DIVISION_BY_ZERO, NULL_USED, OUT_OF_RANGE, OUT_OF_RANGE_AT, TRAP_REPORT, CPU_MISSING, FLOAT_TEXT, FLOAT_SPEC, PRINTF, super::lower::COPY, super::lower::ZERO,
     super::lower::INDEX, super::lower::NONNULL, super::list_loops::INDEX_OF, "__sf_list_in", super::byte_loops::WIDE_CMP, super::byte_loops::ALIKE,
 ];
 
