@@ -45,7 +45,7 @@ def documented():
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--surf", required=True)
-    a.add_argument("--image", default="illusion-linux-lgpl-builder:latest")
+    a.add_argument("--image", default="surf-rust:latest")
     a.add_argument("--levels", default="O0,O1,O2,O3,Os")
     a.add_argument("--jobs", type=int, default=16)
     a.add_argument("cases", nargs="*")
@@ -80,12 +80,16 @@ def main():
         bad = [b for b in pool.map(build, [(c, l) for c in cases for l in levels]) if b]
     print("\n".join(bad))
     command = f"printf '%s\\n' {' '.join(cases)} | xargs -P {args.jobs} -I@ bash /work/one.sh @ {' '.join(levels)}"
-    r = subprocess.run(["docker", "run", "--rm", f"--cpus={args.jobs}", "-v", WORK.replace(os.sep, "/") + ":/work", args.image, "bash", "-c", command], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    r = subprocess.run(["docker", "run", "--rm", "--pull", "never", f"--cpus={args.jobs}", "-v", WORK.replace(os.sep, "/") + ":/work", args.image, "bash", "-c", command], capture_output=True, text=True, encoding="utf-8", errors="replace")
     lines = r.stdout.splitlines()
     wrong = [l for l in lines if l not in ("ok", "own")]
     print("\n".join(wrong) + r.stderr[-600:])
     print(f"{count} at {', '.join(levels)}: {lines.count('ok')} runs the same as C, and {lines.count('own')} of those made by Surf alone, {len(bad)} not built, {len(wrong)} lines of trouble")
-    sys.exit(bool(bad or wrong))
+    # (a container that didn't start, or stopped, says nothing's wrong either)
+    left = len(cases) * len(levels) - len(bad) - lines.count("ok")
+    if left:
+        print(f"NOT ALL OF THEM RAN: {left} of {len(cases) * len(levels)} gave no right answer")
+    sys.exit(bool(bad or wrong or left))
 
 
 main()
