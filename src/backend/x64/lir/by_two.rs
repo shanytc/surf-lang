@@ -8,6 +8,14 @@
 //! s += a[i] * b[i]        1.2 to 1.5 cycles an element  ->  1.0 to 1.1
 //! c[i] = min(a[i], k)     1.7                           ->  1.25
 //! ```
+//!
+//! A loop whose rounds wait for each other (`s += a[i]` of real numbers, one after another) is no faster for it over a long array, but
+//! it is over a short one: the processor remembers how the last few dozen jumps went, and so where an array of 40 ends after 20
+//! turns, but not after 40.
+//!
+//! ```text
+//! s += a[i]; c[i] = s;    40 real numbers: 53 -> 47 ms, 3,000,000 times
+//! ```
 use super::*;
 
 /// The most instructions of a loop, its count one of them, and the fewest rounds worth it.
@@ -28,6 +36,21 @@ struct Loop {
     rounds: Option<i64>,
     /// the counter in 64 bits, made in each round, if it's that addresses are made with
     copies: Vec<V>,
+}
+
+/// Whether nothing `block` writes to memory is where it reads, but by the way of another register.
+fn apart(block: &Block) -> bool {
+    let (mut read, mut written) = (Vec::new(), Vec::new());
+    for ins in &block.ins {
+        let place = ins.clone().addrs_mut().map(|a| (format!("{:?}", a.base), a.index.map(|(v, _)| v))).next();
+        let Some(place) = place else { continue };
+        match ins {
+            Ins::Store { .. } | Ins::FStore { .. } => written.push(place),
+            Ins::MemBin { .. } => return false,
+            _ => read.push(place),
+        }
+    }
+    !written.iter().any(|w| read.contains(w))
 }
 
 /// How often `v` is part of an address in `ins`.
@@ -62,14 +85,14 @@ fn found(f: &Func, b: B, (reads, writes): (&[u32], &[u32]), left: &HashSet<V>) -
         .map(|(_, w)| w)
         .collect();
     for (i, ins) in block.ins.iter().enumerate().filter(|(i, ins)| *i != at && !ins.defs().iter().any(|d| copies.contains(d))) {
-        let known = ins.pure() || matches!(ins, Ins::Load { .. } | Ins::Store { .. } | Ins::BinMem { .. } | Ins::MemBin { .. });
+        let known = ins.pure() || matches!(ins, Ins::Load { .. } | Ins::Store { .. } | Ins::BinMem { .. } | Ins::MemBin { .. } | Ins::FLoad { .. } | Ins::FStore { .. } | Ins::FBinMem { .. });
         // (the counter is only part of where something is)
         let placed = placed(ins, counter);
-        let (uses, defs) = (ins.uses(), ins.defs());
+        let defs = ins.defs();
         if !known
             || times(ins, counter) != placed
             || defs.iter().any(|d| *d == counter || *bound == Op::R(*d))
-            || uses.iter().chain(defs.iter()).any(|v| f.float[*v])
+            || defs.iter().chain(ins.uses().iter()).any(|v| f.pairs.contains_key(v))
             || matches!(ins, Ins::Lea { .. }) && placed > 0 && i > at
         {
             return None;
@@ -82,8 +105,8 @@ fn found(f: &Func, b: B, (reads, writes): (&[u32], &[u32]), left: &HashSet<V>) -
     for round in 0..2 * WAITING {
         for ins in &block.ins {
             let step = match ins {
-                Ins::Mov { src: Op::R(_), .. } => 0,
-                Ins::Bin { op: BinOp::Mul, .. } | Ins::BinMem { op: BinOp::Mul, .. } | Ins::MulHigh { .. } | Ins::DivBy { .. } | Ins::Load { .. } => 3,
+                Ins::Mov { src: Op::R(_), .. } | Ins::FMov { .. } => 0,
+                Ins::Bin { op: BinOp::Mul, .. } | Ins::BinMem { op: BinOp::Mul, .. } | Ins::MulHigh { .. } | Ins::DivBy { .. } | Ins::Load { .. } | Ins::FBin { .. } | Ins::FBinMem { .. } => 3,
                 _ => 1,
             };
             let after = ins.uses().iter().filter(|v| **v != counter).filter_map(|v| ready.get(v)).max().copied();
@@ -98,7 +121,9 @@ fn found(f: &Func, b: B, (reads, writes): (&[u32], &[u32]), left: &HashSet<V>) -
         }
         done[usize::from(round >= WAITING)] = ready.values().copied().max().unwrap_or(0);
     }
-    if done[1].saturating_sub(done[0]) > WAITING {
+    // (but one of real numbers: see above. Nor is what it wrote read a round or a few later, from memory: that would be slower)
+    let reals = !f.of_runtime && block.ins.iter().any(|ins| ins.defs().iter().any(|d| f.float[*d]));
+    if done[1].saturating_sub(done[0]) > WAITING && !(reals && apart(block)) {
         return None;
     }
     // (what the counter starts from each time the loop is entered: a number it's given on the only way there)

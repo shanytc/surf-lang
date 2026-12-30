@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Compare Surf with its rivals, Rust, gcc, MSVC, FTLC, Blood and Zig, on the programs in bench/: each written in
-Surf, C, Rust, Blood and Zig as programs in that language are, all printing the same.
+"""Compare Surf with its rivals, Rust, gcc, g++, clang, MSVC, FTLC, Blood and Zig, on the programs in bench/: each written in
+Surf, C, Rust, Blood and Zig as programs in that language are, all printing the same. (gcc and g++ are MinGW's on Windows;
+g++ builds the C programs as C++, and those in C++ are the same for both.)
 
 For each program, and a variation of it (VARIANT=1: other data, so that a win isn't one lucky
 case), it measures the time a run takes (milliseconds, the median of RUNS, pinned to one core, the
@@ -60,7 +61,22 @@ def msvc():
     return (cl, env) if cl else None
 
 
-# each level: Surf's and gcc's own flag, MSVC's nearest and Rust's. (MSVC has no /O3: /O2 is its
+def clang():
+    """The newest clang here (`CLANG` names another), or None."""
+    if os.environ.get("CLANG"):
+        return os.environ["CLANG"]
+    found = [shutil.which("clang")]
+    if WINDOWS:
+        roots = [Path(os.environ.get(p, "")) for p in ("ProgramFiles", "ProgramFiles(x86)")]
+        found += [str(c) for r in roots for c in (r / "LLVM/bin/clang.exe", *r.glob("Microsoft Visual Studio/*/*/VC/Tools/Llvm/x64/bin/clang.exe")) if c.exists()]
+
+    def version(c):
+        said = subprocess.run([c, "-dumpversion"], capture_output=True, text=True).stdout.strip()
+        return tuple(int(n) if n.isdigit() else 0 for n in said.split("."))
+    return max((c for c in found if c), key=version, default=None)
+
+
+# each level: Surf's and gcc's own flag (clang takes the same), MSVC's nearest and Rust's. (MSVC has no /O3: /O2 is its
 # fastest, and /O1 its smallest, so each stands for two of the others'.)
 LEVELS = {
     "O0": ("-O0", "-O0", "/Od", "0", ["--dev"], "-O0", "Debug"),
@@ -98,7 +114,13 @@ def builds(surf, level, cpu):
         os.environ["PATH"] = str(Path(gcc).parent) + os.pathsep + os.environ["PATH"]
         gpp = str(Path(gcc).with_name(Path(gcc).name.replace("gcc", "g++")))
         made.append((f"gcc {gcc_level}", lambda p, v, out: ([*([gpp, "-std=c++20"] if written_in(p) == "cpp" else [gcc]), gcc_level, *gcc_cpu, "-s", "-w", f"-DVARIANT={v}", f"{p}.{written_in(p)}", "-o", out], env)))
-    cl = msvc()
+        # (C as C++: what's an error there and not in C is a warning, and off)
+        made.append((f"g++ {gcc_level}", lambda p, v, out: ([gpp, *(["-std=c++20"] if written_in(p) == "cpp" else ["-xc++", "-fpermissive", "-Drestrict=__restrict"]), gcc_level, *gcc_cpu, "-s", "-w", f"-DVARIANT={v}", f"{p}.{written_in(p)}", "-o", out], env)))
+    cl, newest = msvc(), clang()
+    if newest and (cl or not WINDOWS):
+        # (on Windows with MSVC's own libraries, as clang is made to; those are in no table of symbols to leave out)
+        cpp = str(Path(newest).with_name(Path(newest).name.replace("clang", "clang++")))
+        made.append((f"clang {gcc_level}", lambda p, v, out: ([*([cpp, "-std=c++20"] if written_in(p) == "cpp" else [newest]), gcc_level, *gcc_cpu, *([] if WINDOWS else ["-s", "-lm"]), "-w", f"-DVARIANT={v}", f"{p}.{written_in(p)}", "-o", out], cl[1] if cl else None)))
     if cl:
         made.append((f"MSVC {cl_level}", lambda p, v, out: ([cl[0], "/nologo", cl_level, *cl_cpu, "/w", *(["/std:c++20", "/EHsc"] if written_in(p) == "cpp" else []), f"/DVARIANT={v}", f"{p}.{written_in(p)}", f"/Fo{out}.obj", f"/Fe{out}"], cl[1])))
     if shutil.which("rustc"):
@@ -219,7 +241,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--surf", help="the surf executable to use")
     parser.add_argument("--only", help="these programs only, with commas between")
-    parser.add_argument("--rivals", help="these rivals only (gcc,msvc,rust,ftlc,zig,blood), with commas between")
+    parser.add_argument("--rivals", help="these rivals only (gcc,g++,clang,msvc,rust,ftlc,zig,blood), with commas between")
     parser.add_argument("--runs", type=int, default=7)
     parser.add_argument("--levels", default="O3,Os", help=f"of {','.join(LEVELS)}, with commas between")
     parser.add_argument("--cpus", default="any,avx2", help=f"of {','.join(CPUS)}, with commas between")

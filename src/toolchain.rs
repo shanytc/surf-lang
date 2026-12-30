@@ -388,6 +388,11 @@ pub fn is_big(own: &str) -> bool {
     own.len() / PART >= 2
 }
 
+/// Whether a program with so much code and data can be: what else there is in its assembly isn't known yet.
+pub fn may_be_big(bytes: usize) -> bool {
+    bytes >= PART
+}
+
 /// A big program's own assembly in parts, each to be assembled into an object of its own, all at once: the
 /// data and the first functions, then the other functions in the order they're in. (How many there are
 /// depends on the program alone, so the executable is the same on every machine.) A small one's, or

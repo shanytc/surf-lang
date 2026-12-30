@@ -1,0 +1,404 @@
+// Loops whose last round in vector registers ends where the loop does, with some elements done twice: every length from 0 to 70,
+// and arrays that are the same one, or overlap by any number of elements.
+void int_filled(int *c, int *d, int *a, int *b, int n, int k) { for (int i = 0; i < n; i++) { c[i] = k; } }
+void int_copied(int *c, int *d, int *a, int *b, int n, int k) { for (int i = 0; i < n; i++) { c[i] = a[i]; } }
+void int_added(int *c, int *d, int *a, int *b, int n, int k) { for (int i = 0; i < n; i++) { c[i] = (int)(a[i] + b[i]); } }
+void int_less(int *c, int *d, int *a, int *b, int n, int k) { for (int i = 0; i < n; i++) { c[i] = (int)(a[i] - k); } }
+void int_either(int *c, int *d, int *a, int *b, int n, int k) { for (int i = 0; i < n; i++) { c[i] = a[i] < b[i] ? a[i] : b[i]; } }
+void int_turned(int *c, int *d, int *a, int *b, int n, int k) { for (int i = 0; i < n; i++) { c[i] = (int)(0 - a[i]); } }
+void int_back(int *c, int *d, int *a, int *b, int n, int k) { for (int i = 0; i < n; i++) { c[i] = a[n - 1 - i]; } }
+void int_two(int *c, int *d, int *a, int *b, int n, int k) { for (int i = 0; i < n; i++) { c[i] = a[i]; d[i] = b[i]; } }
+int int_most(int *a, int n, int s) { for (int i = 0; i < n; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+int int_least(int *a, int n, int s) { for (int i = 0; i < n; i++) { if (a[i] < s) { s = a[i]; } } return s; }
+int int_most_of(int *a, int n, int s) { for (int i = 0; i < n; i++) { s = s > a[i] ? s : a[i]; } return s; }
+int int_any(int *a, int n, int k) { int found = 0; for (int i = 0; i < n; i++) { if (a[i] == k) { found = 1; } } return found; }
+int int_known(int *a, int s) { for (int i = 0; i < 53; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+void int_run() {
+    int m[320]; int o[320]; u32 h = 7;
+    for (int n = 0; n < 71; n++) {
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_filled(&m[200], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_filled(&m[100], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_filled(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_filled(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_copied(&m[200], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_copied(&m[100], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_copied(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_copied(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_added(&m[200], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_added(&m[100], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_added(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_added(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_less(&m[200], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_less(&m[100], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_less(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_less(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_either(&m[200], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_either(&m[100], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_either(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_either(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_turned(&m[200], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_turned(&m[100], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_turned(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_turned(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_back(&m[200], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_back(&m[100], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_back(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_back(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } int_two(&m[200], &o[0], &m[100], &o[90], n, (int)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } h = h * 31 + (u32)(i64)(int_most(&m[n], n, (int)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } h = h * 31 + (u32)(i64)(int_most(&m[n], n, (int)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } h = h * 31 + (u32)(i64)(int_least(&m[n], n, (int)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } h = h * 31 + (u32)(i64)(int_least(&m[n], n, (int)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } h = h * 31 + (u32)(i64)(int_most_of(&m[n], n, (int)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (int)(x - 120); o[i] = (int)(x + i % 3); } h = h * 31 + (u32)(i64)(int_most_of(&m[n], n, (int)200));
+        h = h * 31 + (u32)int_any(&m[3], n, m[n + 2]) + (u32)int_any(&m[3], n, m[n + 3]);
+        h = h * 31 + (u32)(i64)(int_known(&m[n], (int)1));
+        if (n % 10 == 9 || n < 3) { printf("int %d %u\n", n, h); }
+    }
+}
+void i64_filled(i64 *c, i64 *d, i64 *a, i64 *b, int n, i64 k) { for (int i = 0; i < n; i++) { c[i] = k; } }
+void i64_copied(i64 *c, i64 *d, i64 *a, i64 *b, int n, i64 k) { for (int i = 0; i < n; i++) { c[i] = a[i]; } }
+void i64_added(i64 *c, i64 *d, i64 *a, i64 *b, int n, i64 k) { for (int i = 0; i < n; i++) { c[i] = (i64)(a[i] + b[i]); } }
+void i64_less(i64 *c, i64 *d, i64 *a, i64 *b, int n, i64 k) { for (int i = 0; i < n; i++) { c[i] = (i64)(a[i] - k); } }
+void i64_either(i64 *c, i64 *d, i64 *a, i64 *b, int n, i64 k) { for (int i = 0; i < n; i++) { c[i] = a[i] < b[i] ? a[i] : b[i]; } }
+void i64_turned(i64 *c, i64 *d, i64 *a, i64 *b, int n, i64 k) { for (int i = 0; i < n; i++) { c[i] = (i64)(0 - a[i]); } }
+void i64_back(i64 *c, i64 *d, i64 *a, i64 *b, int n, i64 k) { for (int i = 0; i < n; i++) { c[i] = a[n - 1 - i]; } }
+void i64_two(i64 *c, i64 *d, i64 *a, i64 *b, int n, i64 k) { for (int i = 0; i < n; i++) { c[i] = a[i]; d[i] = b[i]; } }
+i64 i64_most(i64 *a, int n, i64 s) { for (int i = 0; i < n; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+i64 i64_least(i64 *a, int n, i64 s) { for (int i = 0; i < n; i++) { if (a[i] < s) { s = a[i]; } } return s; }
+i64 i64_most_of(i64 *a, int n, i64 s) { for (int i = 0; i < n; i++) { s = s > a[i] ? s : a[i]; } return s; }
+int i64_any(i64 *a, int n, i64 k) { int found = 0; for (int i = 0; i < n; i++) { if (a[i] == k) { found = 1; } } return found; }
+i64 i64_known(i64 *a, i64 s) { for (int i = 0; i < 53; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+void i64_run() {
+    i64 m[320]; i64 o[320]; u32 h = 7;
+    for (int n = 0; n < 71; n++) {
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_filled(&m[200], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_filled(&m[100], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_filled(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_filled(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_copied(&m[200], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_copied(&m[100], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_copied(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_copied(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_added(&m[200], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_added(&m[100], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_added(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_added(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_less(&m[200], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_less(&m[100], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_less(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_less(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_either(&m[200], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_either(&m[100], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_either(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_either(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_turned(&m[200], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_turned(&m[100], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_turned(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_turned(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_back(&m[200], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_back(&m[100], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_back(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_back(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } i64_two(&m[200], &o[0], &m[100], &o[90], n, (i64)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } h = h * 31 + (u32)(i64_most(&m[n], n, (i64)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } h = h * 31 + (u32)(i64_most(&m[n], n, (i64)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } h = h * 31 + (u32)(i64_least(&m[n], n, (i64)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } h = h * 31 + (u32)(i64_least(&m[n], n, (i64)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } h = h * 31 + (u32)(i64_most_of(&m[n], n, (i64)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i64)(x - 120); o[i] = (i64)(x + i % 3); } h = h * 31 + (u32)(i64_most_of(&m[n], n, (i64)200));
+        h = h * 31 + (u32)i64_any(&m[3], n, m[n + 2]) + (u32)i64_any(&m[3], n, m[n + 3]);
+        h = h * 31 + (u32)(i64_known(&m[n], (i64)1));
+        if (n % 10 == 9 || n < 3) { printf("i64 %d %u\n", n, h); }
+    }
+}
+void f32_filled(f32 *c, f32 *d, f32 *a, f32 *b, int n, f32 k) { for (int i = 0; i < n; i++) { c[i] = k; } }
+void f32_copied(f32 *c, f32 *d, f32 *a, f32 *b, int n, f32 k) { for (int i = 0; i < n; i++) { c[i] = a[i]; } }
+void f32_added(f32 *c, f32 *d, f32 *a, f32 *b, int n, f32 k) { for (int i = 0; i < n; i++) { c[i] = (f32)(a[i] + b[i]); } }
+void f32_less(f32 *c, f32 *d, f32 *a, f32 *b, int n, f32 k) { for (int i = 0; i < n; i++) { c[i] = (f32)(a[i] - k); } }
+void f32_either(f32 *c, f32 *d, f32 *a, f32 *b, int n, f32 k) { for (int i = 0; i < n; i++) { c[i] = a[i] < b[i] ? a[i] : b[i]; } }
+void f32_turned(f32 *c, f32 *d, f32 *a, f32 *b, int n, f32 k) { for (int i = 0; i < n; i++) { c[i] = (f32)(0 - a[i]); } }
+void f32_back(f32 *c, f32 *d, f32 *a, f32 *b, int n, f32 k) { for (int i = 0; i < n; i++) { c[i] = a[n - 1 - i]; } }
+void f32_two(f32 *c, f32 *d, f32 *a, f32 *b, int n, f32 k) { for (int i = 0; i < n; i++) { c[i] = a[i]; d[i] = b[i]; } }
+f32 f32_most(f32 *a, int n, f32 s) { for (int i = 0; i < n; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+f32 f32_least(f32 *a, int n, f32 s) { for (int i = 0; i < n; i++) { if (a[i] < s) { s = a[i]; } } return s; }
+f32 f32_most_of(f32 *a, int n, f32 s) { for (int i = 0; i < n; i++) { s = s > a[i] ? s : a[i]; } return s; }
+int f32_any(f32 *a, int n, f32 k) { int found = 0; for (int i = 0; i < n; i++) { if (a[i] == k) { found = 1; } } return found; }
+f32 f32_known(f32 *a, f32 s) { for (int i = 0; i < 53; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+void f32_run() {
+    f32 m[320]; f32 o[320]; u32 h = 7;
+    for (int n = 0; n < 71; n++) {
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_filled(&m[200], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_filled(&m[100], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_filled(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_filled(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_copied(&m[200], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_copied(&m[100], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_copied(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_copied(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_added(&m[200], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_added(&m[100], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_added(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_added(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_less(&m[200], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_less(&m[100], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_less(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_less(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_either(&m[200], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_either(&m[100], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_either(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_either(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_turned(&m[200], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_turned(&m[100], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_turned(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_turned(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_back(&m[200], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_back(&m[100], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_back(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_back(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } f32_two(&m[200], &o[0], &m[100], &o[90], n, (f32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } h = h * 31 + (u32)(i64)(f32_most(&m[n], n, (f32)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } h = h * 31 + (u32)(i64)(f32_most(&m[n], n, (f32)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } h = h * 31 + (u32)(i64)(f32_least(&m[n], n, (f32)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } h = h * 31 + (u32)(i64)(f32_least(&m[n], n, (f32)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } h = h * 31 + (u32)(i64)(f32_most_of(&m[n], n, (f32)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (f32)(x - 120); o[i] = (f32)(x + i % 3); } h = h * 31 + (u32)(i64)(f32_most_of(&m[n], n, (f32)200));
+        h = h * 31 + (u32)f32_any(&m[3], n, m[n + 2]) + (u32)f32_any(&m[3], n, m[n + 3]);
+        h = h * 31 + (u32)(i64)(f32_known(&m[n], (f32)1));
+        if (n % 10 == 9 || n < 3) { printf("f32 %d %u\n", n, h); }
+    }
+}
+void float_filled(float *c, float *d, float *a, float *b, int n, float k) { for (int i = 0; i < n; i++) { c[i] = k; } }
+void float_copied(float *c, float *d, float *a, float *b, int n, float k) { for (int i = 0; i < n; i++) { c[i] = a[i]; } }
+void float_added(float *c, float *d, float *a, float *b, int n, float k) { for (int i = 0; i < n; i++) { c[i] = (float)(a[i] + b[i]); } }
+void float_less(float *c, float *d, float *a, float *b, int n, float k) { for (int i = 0; i < n; i++) { c[i] = (float)(a[i] - k); } }
+void float_either(float *c, float *d, float *a, float *b, int n, float k) { for (int i = 0; i < n; i++) { c[i] = a[i] < b[i] ? a[i] : b[i]; } }
+void float_turned(float *c, float *d, float *a, float *b, int n, float k) { for (int i = 0; i < n; i++) { c[i] = (float)(0 - a[i]); } }
+void float_back(float *c, float *d, float *a, float *b, int n, float k) { for (int i = 0; i < n; i++) { c[i] = a[n - 1 - i]; } }
+void float_two(float *c, float *d, float *a, float *b, int n, float k) { for (int i = 0; i < n; i++) { c[i] = a[i]; d[i] = b[i]; } }
+float float_most(float *a, int n, float s) { for (int i = 0; i < n; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+float float_least(float *a, int n, float s) { for (int i = 0; i < n; i++) { if (a[i] < s) { s = a[i]; } } return s; }
+float float_most_of(float *a, int n, float s) { for (int i = 0; i < n; i++) { s = s > a[i] ? s : a[i]; } return s; }
+int float_any(float *a, int n, float k) { int found = 0; for (int i = 0; i < n; i++) { if (a[i] == k) { found = 1; } } return found; }
+float float_known(float *a, float s) { for (int i = 0; i < 53; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+void float_run() {
+    float m[320]; float o[320]; u32 h = 7;
+    for (int n = 0; n < 71; n++) {
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_filled(&m[200], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_filled(&m[100], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_filled(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_filled(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_copied(&m[200], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_copied(&m[100], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_copied(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_copied(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_added(&m[200], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_added(&m[100], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_added(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_added(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_less(&m[200], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_less(&m[100], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_less(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_less(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_either(&m[200], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_either(&m[100], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_either(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_either(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_turned(&m[200], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_turned(&m[100], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_turned(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_turned(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_back(&m[200], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_back(&m[100], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_back(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_back(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } float_two(&m[200], &o[0], &m[100], &o[90], n, (float)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } h = h * 31 + (u32)(i64)(float_most(&m[n], n, (float)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } h = h * 31 + (u32)(i64)(float_most(&m[n], n, (float)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } h = h * 31 + (u32)(i64)(float_least(&m[n], n, (float)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } h = h * 31 + (u32)(i64)(float_least(&m[n], n, (float)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } h = h * 31 + (u32)(i64)(float_most_of(&m[n], n, (float)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (float)(x - 120); o[i] = (float)(x + i % 3); } h = h * 31 + (u32)(i64)(float_most_of(&m[n], n, (float)200));
+        h = h * 31 + (u32)float_any(&m[3], n, m[n + 2]) + (u32)float_any(&m[3], n, m[n + 3]);
+        h = h * 31 + (u32)(i64)(float_known(&m[n], (float)1));
+        if (n % 10 == 9 || n < 3) { printf("float %d %u\n", n, h); }
+    }
+}
+void u32_filled(u32 *c, u32 *d, u32 *a, u32 *b, int n, u32 k) { for (int i = 0; i < n; i++) { c[i] = k; } }
+void u32_copied(u32 *c, u32 *d, u32 *a, u32 *b, int n, u32 k) { for (int i = 0; i < n; i++) { c[i] = a[i]; } }
+void u32_added(u32 *c, u32 *d, u32 *a, u32 *b, int n, u32 k) { for (int i = 0; i < n; i++) { c[i] = (u32)(a[i] + b[i]); } }
+void u32_less(u32 *c, u32 *d, u32 *a, u32 *b, int n, u32 k) { for (int i = 0; i < n; i++) { c[i] = (u32)(a[i] - k); } }
+void u32_either(u32 *c, u32 *d, u32 *a, u32 *b, int n, u32 k) { for (int i = 0; i < n; i++) { c[i] = a[i] < b[i] ? a[i] : b[i]; } }
+void u32_turned(u32 *c, u32 *d, u32 *a, u32 *b, int n, u32 k) { for (int i = 0; i < n; i++) { c[i] = (u32)(0 - a[i]); } }
+void u32_back(u32 *c, u32 *d, u32 *a, u32 *b, int n, u32 k) { for (int i = 0; i < n; i++) { c[i] = a[n - 1 - i]; } }
+void u32_two(u32 *c, u32 *d, u32 *a, u32 *b, int n, u32 k) { for (int i = 0; i < n; i++) { c[i] = a[i]; d[i] = b[i]; } }
+u32 u32_most(u32 *a, int n, u32 s) { for (int i = 0; i < n; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+u32 u32_least(u32 *a, int n, u32 s) { for (int i = 0; i < n; i++) { if (a[i] < s) { s = a[i]; } } return s; }
+u32 u32_most_of(u32 *a, int n, u32 s) { for (int i = 0; i < n; i++) { s = s > a[i] ? s : a[i]; } return s; }
+int u32_any(u32 *a, int n, u32 k) { int found = 0; for (int i = 0; i < n; i++) { if (a[i] == k) { found = 1; } } return found; }
+u32 u32_known(u32 *a, u32 s) { for (int i = 0; i < 53; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+void u32_run() {
+    u32 m[320]; u32 o[320]; u32 h = 7;
+    for (int n = 0; n < 71; n++) {
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_filled(&m[200], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_filled(&m[100], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_filled(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_filled(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_copied(&m[200], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_copied(&m[100], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_copied(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_copied(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_added(&m[200], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_added(&m[100], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_added(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_added(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_less(&m[200], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_less(&m[100], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_less(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_less(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_either(&m[200], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_either(&m[100], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_either(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_either(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_turned(&m[200], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_turned(&m[100], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_turned(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_turned(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_back(&m[200], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_back(&m[100], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_back(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_back(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } u32_two(&m[200], &o[0], &m[100], &o[90], n, (u32)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } h = h * 31 + (u32)(i64)(u32_most(&m[n], n, (u32)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } h = h * 31 + (u32)(i64)(u32_most(&m[n], n, (u32)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } h = h * 31 + (u32)(i64)(u32_least(&m[n], n, (u32)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } h = h * 31 + (u32)(i64)(u32_least(&m[n], n, (u32)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } h = h * 31 + (u32)(i64)(u32_most_of(&m[n], n, (u32)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u32)(x - 0); o[i] = (u32)(x + i % 3); } h = h * 31 + (u32)(i64)(u32_most_of(&m[n], n, (u32)200));
+        h = h * 31 + (u32)u32_any(&m[3], n, m[n + 2]) + (u32)u32_any(&m[3], n, m[n + 3]);
+        h = h * 31 + (u32)(i64)(u32_known(&m[n], (u32)1));
+        if (n % 10 == 9 || n < 3) { printf("u32 %d %u\n", n, h); }
+    }
+}
+void u8_filled(u8 *c, u8 *d, u8 *a, u8 *b, int n, u8 k) { for (int i = 0; i < n; i++) { c[i] = k; } }
+void u8_copied(u8 *c, u8 *d, u8 *a, u8 *b, int n, u8 k) { for (int i = 0; i < n; i++) { c[i] = a[i]; } }
+void u8_added(u8 *c, u8 *d, u8 *a, u8 *b, int n, u8 k) { for (int i = 0; i < n; i++) { c[i] = (u8)(a[i] + b[i]); } }
+void u8_less(u8 *c, u8 *d, u8 *a, u8 *b, int n, u8 k) { for (int i = 0; i < n; i++) { c[i] = (u8)(a[i] - k); } }
+void u8_either(u8 *c, u8 *d, u8 *a, u8 *b, int n, u8 k) { for (int i = 0; i < n; i++) { c[i] = a[i] < b[i] ? a[i] : b[i]; } }
+void u8_turned(u8 *c, u8 *d, u8 *a, u8 *b, int n, u8 k) { for (int i = 0; i < n; i++) { c[i] = (u8)(0 - a[i]); } }
+void u8_back(u8 *c, u8 *d, u8 *a, u8 *b, int n, u8 k) { for (int i = 0; i < n; i++) { c[i] = a[n - 1 - i]; } }
+void u8_two(u8 *c, u8 *d, u8 *a, u8 *b, int n, u8 k) { for (int i = 0; i < n; i++) { c[i] = a[i]; d[i] = b[i]; } }
+u8 u8_most(u8 *a, int n, u8 s) { for (int i = 0; i < n; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+u8 u8_least(u8 *a, int n, u8 s) { for (int i = 0; i < n; i++) { if (a[i] < s) { s = a[i]; } } return s; }
+u8 u8_most_of(u8 *a, int n, u8 s) { for (int i = 0; i < n; i++) { s = s > a[i] ? s : a[i]; } return s; }
+int u8_any(u8 *a, int n, u8 k) { int found = 0; for (int i = 0; i < n; i++) { if (a[i] == k) { found = 1; } } return found; }
+u8 u8_known(u8 *a, u8 s) { for (int i = 0; i < 53; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+void u8_run() {
+    u8 m[320]; u8 o[320]; u32 h = 7;
+    for (int n = 0; n < 71; n++) {
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_filled(&m[200], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_filled(&m[100], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_filled(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_filled(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_copied(&m[200], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_copied(&m[100], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_copied(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_copied(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_added(&m[200], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_added(&m[100], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_added(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_added(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_less(&m[200], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_less(&m[100], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_less(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_less(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_either(&m[200], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_either(&m[100], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_either(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_either(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_turned(&m[200], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_turned(&m[100], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_turned(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_turned(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_back(&m[200], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_back(&m[100], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_back(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_back(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } u8_two(&m[200], &o[0], &m[100], &o[90], n, (u8)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } h = h * 31 + (u32)(i64)(u8_most(&m[n], n, (u8)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } h = h * 31 + (u32)(i64)(u8_most(&m[n], n, (u8)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } h = h * 31 + (u32)(i64)(u8_least(&m[n], n, (u8)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } h = h * 31 + (u32)(i64)(u8_least(&m[n], n, (u8)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } h = h * 31 + (u32)(i64)(u8_most_of(&m[n], n, (u8)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (u8)(x - 0); o[i] = (u8)(x + i % 3); } h = h * 31 + (u32)(i64)(u8_most_of(&m[n], n, (u8)200));
+        h = h * 31 + (u32)u8_any(&m[3], n, m[n + 2]) + (u32)u8_any(&m[3], n, m[n + 3]);
+        h = h * 31 + (u32)(i64)(u8_known(&m[n], (u8)1));
+        if (n % 10 == 9 || n < 3) { printf("u8 %d %u\n", n, h); }
+    }
+}
+void i16_filled(i16 *c, i16 *d, i16 *a, i16 *b, int n, i16 k) { for (int i = 0; i < n; i++) { c[i] = k; } }
+void i16_copied(i16 *c, i16 *d, i16 *a, i16 *b, int n, i16 k) { for (int i = 0; i < n; i++) { c[i] = a[i]; } }
+void i16_added(i16 *c, i16 *d, i16 *a, i16 *b, int n, i16 k) { for (int i = 0; i < n; i++) { c[i] = (i16)(a[i] + b[i]); } }
+void i16_less(i16 *c, i16 *d, i16 *a, i16 *b, int n, i16 k) { for (int i = 0; i < n; i++) { c[i] = (i16)(a[i] - k); } }
+void i16_either(i16 *c, i16 *d, i16 *a, i16 *b, int n, i16 k) { for (int i = 0; i < n; i++) { c[i] = a[i] < b[i] ? a[i] : b[i]; } }
+void i16_turned(i16 *c, i16 *d, i16 *a, i16 *b, int n, i16 k) { for (int i = 0; i < n; i++) { c[i] = (i16)(0 - a[i]); } }
+void i16_back(i16 *c, i16 *d, i16 *a, i16 *b, int n, i16 k) { for (int i = 0; i < n; i++) { c[i] = a[n - 1 - i]; } }
+void i16_two(i16 *c, i16 *d, i16 *a, i16 *b, int n, i16 k) { for (int i = 0; i < n; i++) { c[i] = a[i]; d[i] = b[i]; } }
+i16 i16_most(i16 *a, int n, i16 s) { for (int i = 0; i < n; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+i16 i16_least(i16 *a, int n, i16 s) { for (int i = 0; i < n; i++) { if (a[i] < s) { s = a[i]; } } return s; }
+i16 i16_most_of(i16 *a, int n, i16 s) { for (int i = 0; i < n; i++) { s = s > a[i] ? s : a[i]; } return s; }
+int i16_any(i16 *a, int n, i16 k) { int found = 0; for (int i = 0; i < n; i++) { if (a[i] == k) { found = 1; } } return found; }
+i16 i16_known(i16 *a, i16 s) { for (int i = 0; i < 53; i++) { if (a[i] > s) { s = a[i]; } } return s; }
+void i16_run() {
+    i16 m[320]; i16 o[320]; u32 h = 7;
+    for (int n = 0; n < 71; n++) {
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_filled(&m[200], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_filled(&m[100], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_filled(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_filled(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_copied(&m[200], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_copied(&m[100], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_copied(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_copied(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_added(&m[200], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_added(&m[100], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_added(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_added(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_less(&m[200], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_less(&m[100], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_less(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_less(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_either(&m[200], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_either(&m[100], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_either(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_either(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_turned(&m[200], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_turned(&m[100], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_turned(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_turned(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_back(&m[200], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_back(&m[100], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_back(&m[70 + n % 61], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_back(&m[200], &o[0], &m[100], &m[200 + n % 37 - 18], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } i16_two(&m[200], &o[0], &m[100], &o[90], n, (i16)9); for (int i = 0; i < 320; i++) { h = h * 31 + (u32)(i64)(m[i]); }
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } h = h * 31 + (u32)(i64)(i16_most(&m[n], n, (i16)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } h = h * 31 + (u32)(i64)(i16_most(&m[n], n, (i16)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } h = h * 31 + (u32)(i64)(i16_least(&m[n], n, (i16)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } h = h * 31 + (u32)(i64)(i16_least(&m[n], n, (i16)200));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } h = h * 31 + (u32)(i64)(i16_most_of(&m[n], n, (i16)0));
+        for (int i = 0; i < 320; i++) { int x = (i * 7919) % 251; m[i] = (i16)(x - 120); o[i] = (i16)(x + i % 3); } h = h * 31 + (u32)(i64)(i16_most_of(&m[n], n, (i16)200));
+        h = h * 31 + (u32)i16_any(&m[3], n, m[n + 2]) + (u32)i16_any(&m[3], n, m[n + 3]);
+        h = h * 31 + (u32)(i64)(i16_known(&m[n], (i16)1));
+        if (n % 10 == 9 || n < 3) { printf("i16 %d %u\n", n, h); }
+    }
+}
+int main() {
+    int_run();
+    i64_run();
+    f32_run();
+    float_run();
+    u32_run();
+    u8_run();
+    i16_run();
+    return 0;
+}
