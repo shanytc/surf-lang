@@ -17,10 +17,16 @@ the tables of SSE2.
     python3 scripts/rivals.py --levels O0,O1,O2,O3,Os --cpus any,avx2
     python3 scripts/rivals.py --surf path/to/surf.exe --runs 3
     python3 scripts/rivals.py --levels O2 --cpus any --readme   # and put them in README.md and docs/benchmarks.md
+    python3 scripts/rivals.py --again            # the rivals measured anew too
+
+Each rival is measured once: its numbers are kept in target/rivals_known.json and used until its compiler, its flags or
+the program's source is another. Only Surf is built and run each time.
 
 Rivals that aren't installed are left out. Only the standard library of Python 3.8 or later.
 """
 import argparse
+import datetime
+import hashlib
 import json
 import math
 import os
@@ -39,6 +45,8 @@ EXE = ".exe" if WINDOWS else ""
 LIMIT = 60
 # (the last run's numbers for the README)
 SAVED = ROOT / "target" / "rivals.json"
+# (what each rival's programs took, by `known_as`)
+KNOWN = ROOT / "target" / "rivals_known.json"
 # (the core each run is pinned to: `--core`, or one in the last half, away from the first few, which
 # the system and other programs use most, and in many CPUs with a cache of its own)
 CORE = (os.cpu_count() or 4) * 5 // 8
@@ -248,6 +256,7 @@ def main():
     parser.add_argument("--core", type=int, default=CORE, help="the core each run is pinned to: a quiet one")
     parser.add_argument("--readme", action="store_true", help="write the tables into docs/benchmarks.md and what they come to into README.md (every program and rival, at one level and for one kind of CPU)")
     parser.add_argument("--saved", action="store_true", help="with --readme: the numbers of the last run, not new ones")
+    parser.add_argument("--again", action="store_true", help="measure the rivals anew too, not only Surf")
     args = parser.parse_args()
     if args.readme and (args.only or args.rivals or "," in args.levels + args.cpus):
         sys.exit("--readme writes every program's numbers against every rival, at one level and for one kind of CPU")
@@ -261,22 +270,34 @@ def main():
         surf = str(Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release" / f"surf{EXE}")
     for level in args.levels.split(","):
         for cpu in args.cpus.split(","):
-            measured = compare(surf, programs, level, cpu, args.runs, args.rivals and args.rivals.split(","))
+            measured = compare(surf, programs, level, cpu, args.runs, args.rivals and args.rivals.split(","), args.again)
             if args.readme:
                 numbers = {"measured": measured, "level": level, "cpu": cpu, "times_run": args.runs}
                 SAVED.write_text(json.dumps(numbers), encoding="utf-8")
                 write_readme(**numbers)
 
 
-def compare(surf, programs, level, cpu, times_run, rivals=None):
+def known_as(p, v, name, level, cpu, line, tmp):
+    """What a rival's numbers are kept by: the program and setting, and what they'd be others with (its source, flags and compiler)."""
+    kinds = {"Rust": ["rs"], "Zig": ["zig"], "Blood": ["blood"]}.get(name.split()[0], ["c", "cpp", "h"])
+    said = hashlib.sha1()
+    for source in sorted(f for kind in kinds for f in (ROOT / "bench" / p).glob(f"*.{kind}")):
+        said.update(source.read_bytes().replace(b"\r\n", b"\n"))
+    compiler = Path(shutil.which(line[0])).stat()
+    said.update("\0".join([*(part.replace(str(tmp), "") for part in line[1:]), str(compiler.st_size), str(int(compiler.st_mtime))]).encode())
+    return f"{sys.platform} {p} {v} {name} -{level} {cpu} {said.hexdigest()[:16]}"
+
+
+def compare(surf, programs, level, cpu, times_run, rivals=None, again=False):
     """The tables for one level and kind of CPU."""
+    known = json.loads(KNOWN.read_text(encoding="utf-8")) if KNOWN.exists() else {}
     print(f"{level}, {cpu}", file=sys.stderr, flush=True)
     made = [m for m in builds(surf, level, cpu) if not rivals or m[0].split()[0].lower() in ["surf", *rivals]]
     times, memories, sizes, build_times = [], [], [], []
     with tempfile.TemporaryDirectory() as tmp:
         for p in programs:
             for v in (0, 1):
-                exes, results, took = {}, {}, {}
+                exes, results, took, keys, kept = {}, {}, {}, {}, {}
                 for name, command in made:
                     language = {"Blood": "blood", "Zig": "zig"}.get(name.split()[0])
                     if language and not (ROOT / "bench" / p / f"{p}.{language}").exists():
@@ -288,6 +309,11 @@ def compare(surf, programs, level, cpu, times_run, rivals=None):
                         results[name] = "--"
                         print(f"{p} ({name}): there's no {line[0]} here", file=sys.stderr)
                         continue
+                    if not name.startswith("Surf"):
+                        keys[name] = known_as(p, v, name, level, cpu, line, tmp)
+                        if keys[name] in known and not again:
+                            kept[name] = known[keys[name]]
+                            continue
                     # (built three times, the quickest counted: the first reads the compiler from the disk;
                     # Blood and Zig, which keep what they made, once)
                     for _ in range(1 if folder else 3):
@@ -316,8 +342,9 @@ def compare(surf, programs, level, cpu, times_run, rivals=None):
                 if sys.platform == "linux":
                     # (Linux's count of the most leaves out up to 256 KB of each kind of memory)
                     memory.update((name, max(most, run(exes[name], "held")[1])) for name, most in memory.items() if most < 8)
-                said = {name: r[0][2] for name, r in runs.items() if r}
-                right = statistics.mode(said.values())
+                said = {name: hashlib.sha1(r[0][2].encode()).hexdigest() for name, r in runs.items() if r}
+                said.update((name, numbers["said"]) for name, numbers in kept.items())
+                right = statistics.mode(said.values()) if said else None
                 label = p + (" (variation)" if v else "")
                 rows = [[label], [label], [label], [label]]
                 for name, _ in made:
@@ -326,12 +353,18 @@ def compare(surf, programs, level, cpu, times_run, rivals=None):
                     if name in results:
                         cells = [results[name]] * 4
                     else:
-                        ms, size = statistics.median(r[0] for r in runs[name]), Path(exes[name]).stat().st_size / 1000
-                        cells = [f"{ms:,.{int(ms < 10)}f}", f"{memory[name]:,.{1 + int(memory[name] < 1)}f}", f"{size:,.{int(size < 10)}f}", f"{took[name] * 1000:,.0f}"]
+                        numbers = kept.get(name) or {"ms": statistics.median(r[0] for r in runs[name]), "memory": memory[name], "size": Path(exes[name]).stat().st_size / 1000,
+                                                     "build": took[name] * 1000, "said": said[name], "runs": times_run, "day": datetime.date.today().isoformat()}
+                        if name in keys:
+                            known[keys[name]] = numbers
+                        ms, most, size = numbers["ms"], numbers["memory"], numbers["size"]
+                        cells = [f"{ms:,.{int(ms < 10)}f}", f"{most:,.{1 + int(most < 1)}f}", f"{size:,.{int(size < 10)}f}", f"{numbers['build']:,.0f}"]
                     for row, cell in zip(rows, cells):
                         row.append(cell)
                 for table, row in zip((times, memories, sizes, build_times), rows):
                     table.append(row)
+                # (after each program: a run that's stopped keeps what it has)
+                KNOWN.write_text(json.dumps(known, indent=0, sort_keys=True), encoding="utf-8")
                 print(" | ".join(rows[0]), file=sys.stderr, flush=True)
     # (the CPU at the head of each column too: every program of a table is made for the same)
     heading = "| Program | " + " | ".join(f"{name}, {made_for(name, cpu)}" for name, _ in made) + " |\n|---|" + "---:|" * len(made)
