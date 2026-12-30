@@ -13,6 +13,8 @@ use super::*;
 /// The most instructions of a loop, its count one of them, and the fewest rounds worth it.
 const MOST: usize = 9;
 const FEWEST: i64 = 8;
+/// How many rounds are looked at for how long each waits for the one before.
+const WAITING: u32 = 6;
 
 /// How many rounds a loop takes, if that's known here.
 struct Loop {
@@ -73,27 +75,30 @@ fn found(f: &Func, b: B, (reads, writes): (&[u32], &[u32]), left: &HashSet<V>) -
             return None;
         }
     }
-    // (a round that waits for the last one's product, or for more than one step from it, gains nothing)
-    let mut late: HashMap<V, u32> = HashMap::default();
-    let mut made: HashSet<V> = HashSet::default();
-    let mut carried: Vec<V> = Vec::new();
-    for ins in &block.ins {
-        for v in ins.uses() {
-            if !made.contains(&v) && v != counter && block.ins.iter().any(|i| i.writes(v)) && !carried.contains(&v) {
-                carried.push(v);
-                late.insert(v, 0);
+    // (a round that waits for the last one's product, or for more than one step from it, gains nothing: how much later each round is
+    // done than the one before, once they're all waiting. A copy is no step)
+    let mut ready: HashMap<V, u32> = HashMap::default();
+    let mut done = [0; 2];
+    for round in 0..2 * WAITING {
+        for ins in &block.ins {
+            let step = match ins {
+                Ins::Mov { src: Op::R(_), .. } => 0,
+                Ins::Bin { op: BinOp::Mul, .. } | Ins::BinMem { op: BinOp::Mul, .. } | Ins::MulHigh { .. } | Ins::DivBy { .. } | Ins::Load { .. } => 3,
+                _ => 1,
+            };
+            let after = ins.uses().iter().filter(|v| **v != counter).filter_map(|v| ready.get(v)).max().copied();
+            let written = ins.uses().iter().any(|v| *v != counter && block.ins.iter().any(|i| i.writes(*v)));
+            for d in ins.defs() {
+                match after {
+                    Some(n) => ready.insert(d, n + step),
+                    None if written => ready.insert(d, step),
+                    None => ready.remove(&d),
+                };
             }
         }
-        let after = ins.uses().iter().filter_map(|v| late.get(v)).max().map(|n| n + if matches!(ins, Ins::Bin { op: BinOp::Mul, .. } | Ins::BinMem { op: BinOp::Mul, .. } | Ins::MulHigh { .. } | Ins::DivBy { .. } | Ins::Load { .. }) { 3 } else { 1 });
-        for d in ins.defs() {
-            made.insert(d);
-            match after {
-                Some(n) => late.insert(d, n),
-                None => late.remove(&d),
-            };
-        }
+        done[usize::from(round >= WAITING)] = ready.values().copied().max().unwrap_or(0);
     }
-    if carried.iter().any(|v| late.get(v).is_some_and(|n| *n > 1)) {
+    if done[1].saturating_sub(done[0]) > WAITING {
         return None;
     }
     // (what the counter starts from each time the loop is entered: a number it's given on the only way there)
@@ -120,6 +125,43 @@ fn found(f: &Func, b: B, (reads, writes): (&[u32], &[u32]), left: &HashSet<V>) -
         Op::R(_) => by == 1,
     };
     (fits && rounds.is_none_or(|n| n >= FEWEST)).then(|| Loop { counter, at, by, bound: bound.clone(), wide, out, rounds, copies })
+}
+
+/// `ins`, some rounds of a loop, where what's handed on from round to round (`before = last; last = next;`) isn't copied in each: the
+/// next one reads it where it is, and only what the last round leaves is put in its place, at the end. None where nothing's handed on
+/// like that, or where it is may be written before it's read.
+fn renamed(f: &Func, ins: &[Ins], stays: &dyn Fn(V) -> bool) -> Option<Vec<Ins>> {
+    let copy = |one: &Ins| match one {
+        Ins::Mov { dst, src: Op::R(src) } if f.wide[*dst] == f.wide[*src] && !f.float[*dst] && !stays(*dst) => Some((*dst, *src)),
+        _ => None,
+    };
+    let handed: HashSet<V> = ins.iter().filter_map(copy).map(|(dst, _)| dst).filter(|dst| ins.iter().all(|one| !one.writes(*dst) || copy(one).is_some())).collect();
+    if handed.is_empty() {
+        return None;
+    }
+    let mut at: HashMap<V, V> = HashMap::default();
+    let mut out = Vec::new();
+    for one in ins {
+        if let Some((dst, src)) = copy(one).filter(|(dst, _)| handed.contains(dst)) {
+            at.insert(dst, at.get(&src).copied().unwrap_or(src));
+            continue;
+        }
+        let mut one = one.clone();
+        one.uses_mut().into_iter().for_each(|v| *v = at.get(v).copied().unwrap_or(*v));
+        if one.defs().iter().any(|d| at.values().any(|v| v == d)) {
+            return None;
+        }
+        out.push(one);
+    }
+    // (each once nothing waiting is read from it)
+    let mut left: Vec<(V, V)> = handed.iter().filter_map(|dst| at.get(dst).map(|src| (*dst, *src))).filter(|(dst, src)| dst != src).collect();
+    left.sort_unstable();
+    while !left.is_empty() {
+        let next = left.iter().position(|(dst, _)| left.iter().all(|(_, src)| src != dst))?;
+        let (dst, src) = left.remove(next);
+        out.push(Ins::Mov { dst, src: Op::R(src) });
+    }
+    Some(out)
 }
 
 /// See the top of this file.
@@ -196,7 +238,11 @@ pub(super) fn by_two(f: &mut Func) {
         let mut both: Vec<Ins> = if beside {
             let (made, first): (Vec<Ins>, Vec<Ins>) = first.into_iter().partition(|one| one.defs().iter().any(|d| copies.contains(d)));
             made.into_iter().chain(first.into_iter().zip(second).flat_map(|(a, b)| [a, b])).collect()
-        } else { first.into_iter().chain(second).collect() };
+        } else {
+            let all: Vec<Ins> = first.into_iter().chain(second).collect();
+            let stays = |v: V| v == counter || copies.contains(&v) || bound == Op::R(v);
+            renamed(f, &all, &stays).unwrap_or(all)
+        };
         both.push(Ins::Bin { op: BinOp::Add, wide, dst: counter, a: counter, b: Op::I(2 * by) });
 
         let weight = f.blocks[b].weight;

@@ -407,11 +407,14 @@ fn instructions() -> &'static HashMap<String, Op> {
             ("vpermpd", 3, 0x01, true, false, true),
             ("vbroadcastsd", 2, 0x19, false, false, false),
             ("vptest", 2, 0x17, false, false, false),
+            ("vtestps", 2, 0x0e, false, false, false),
             ("vperm2i128", 3, 0x46, false, true, true),
             ("vperm2f128", 3, 0x06, false, true, true),
             ("vinserti128", 3, 0x38, false, true, true),
             ("vinsertf128", 3, 0x18, false, true, true),
             ("vblendvpd", 3, 0x4b, false, true, true),
+            ("vpblendvb", 3, 0x4c, false, true, true),
+            ("vpalignr", 3, 0x0f, false, true, true),
         ] {
             all.insert(name.to_string(), Op::Vex(P66, map, op, w, two, imm));
         }
@@ -1154,7 +1157,7 @@ impl<'t> Assembler<'t> {
                 self.vex(pre, map, op, w, d.size == 32, d.n, v.n, rm, 0);
             }
             // (a fourth register, in the upper half of a byte after the rest)
-            (Op::Vex(pre, map, op @ 0x4b, w, true, true), [R(d), R(v), rm @ (R(_) | M(_)), R(last)]) if d.size >= 16 && v.size == d.size && last.size == d.size && size_of_vector(rm) => {
+            (Op::Vex(pre, map, op @ (0x4b | 0x4c), w, true, true), [R(d), R(v), rm @ (R(_) | M(_)), R(last)]) if d.size >= 16 && v.size == d.size && last.size == d.size && size_of_vector(rm) => {
                 self.vex(pre, map, op, w, d.size == 32, d.n, v.n, rm, 1);
                 self.code.push(last.n << 4);
             }

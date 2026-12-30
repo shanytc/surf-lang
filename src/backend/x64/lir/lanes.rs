@@ -31,23 +31,24 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
     let mut last: Vec<usize> = (0..n).collect();
     for (i, value) in values.iter().enumerate() {
         match value {
-            LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } => {
+            LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Joined(_, a, b, _) => {
                 last[*a] = i;
                 last[*b] = i;
             }
-            LanesOf::Ones { a, b, one, .. } => {
+            LanesOf::Ones { a, b, one, .. } | LanesOf::Chosen { mask: a, then: b, otherwise: one } => {
                 last[*a] = i;
                 last[*b] = i;
                 last[*one] = i;
             }
             LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => last[*a] = i,
-            LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Number(_) | LanesOf::Counter => {}
+            LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Number(_) | LanesOf::Counter | LanesOf::Held(_) | LanesOf::Ramp(_) | LanesOf::Lag => {}
         }
     }
     for end in ends {
         last[*end] = n;
     }
-    let stays = |i: usize| !rounds[i] || matches!(values[i], LanesOf::Counter);
+    let kept = |i: usize| matches!(values[i], LanesOf::Held(_));
+    let stays = |i: usize| !rounds[i] || matches!(values[i], LanesOf::Counter) || kept(i);
     let mut reg = vec![0; n];
     let mut taken: Vec<bool> = Vec::new();
     let lowest = |taken: &mut Vec<bool>| {
@@ -58,7 +59,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
         taken[r] = true;
         r
     };
-    for i in (0..n).filter(|i| stays(*i)) {
+    for i in (0..n).filter(|i| stays(*i) && !kept(*i)) {
         reg[i] = lowest(&mut taken);
     }
     for i in (0..n).filter(|i| !stays(*i)) {
@@ -74,6 +75,8 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
             // (greater: compared as it stands; less: with the sides swapped)
             LanesOf::Mask { cc: Cc::E | Cc::Ne | Cc::G | Cc::Le, a, .. } => Some(*a).filter(|a| done(*a)),
             LanesOf::Mask { b, .. } => Some(*b).filter(|b| done(*b)),
+            LanesOf::Joined(_, a, b, _) => [*a, *b].into_iter().find(|v| done(*v)),
+            LanesOf::Chosen { mask, then, otherwise } => [*otherwise, *then, *mask].into_iter().find(|v| done(*v)),
             LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => Some(*a).filter(|a| done(*a)),
             _ => None,
         };
@@ -87,16 +90,23 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
             }
         };
         match &values[i] {
-            LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Ones { a, b, .. } => {
+            LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Ones { a, b, .. } | LanesOf::Joined(_, a, b, _) => {
                 over(*a);
                 over(*b);
             }
+            LanesOf::Chosen { mask, then, otherwise } => [mask, then, otherwise].into_iter().for_each(|v| over(*v)),
             LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => over(*a),
             _ => {}
         }
         // (one nothing uses)
         if last[i] == i {
             taken[reg[i]] = false;
+        }
+    }
+    // (what the round before left in a variable: in the fold's own)
+    for (i, value) in values.iter().enumerate() {
+        if let LanesOf::Held(fold) = value {
+            reg[i] = taken.len() + fold;
         }
     }
     (reg, taken.len())
@@ -310,8 +320,11 @@ impl Lower<'_, '_> {
             _ => return None,
         };
         let Some(sum) = self.running(plan, fold) else { return Some(None) };
-        let LanesOf::Running(_, added) = plan.values[sum] else { return Some(None) };
-        Some(Some(if ahead.is_some() { valued(plan, LanesOf::Bin(VBin::Sub, sum, added)) } else { sum }))
+        Some(Some(match plan.values[sum] {
+            _ if ahead.is_none() => sum,
+            LanesOf::Running(_, added) => valued(plan, LanesOf::Bin(VBin::Sub, sum, added)),
+            _ => chains::before_each(plan, fold, sum),
+        }))
     }
 
     /// The `n`th variable `plan` adds to, after each lane's part is added.
@@ -321,6 +334,18 @@ impl Lower<'_, '_> {
         let fits = plan.size == 4 || plan.size == 8 && self.cg.cpu == Cpu::Avx2;
         // (not where the numbers with each digit start: a few hundred additions, next to all those moved)
         let few = self.f.digits;
+        // (where the rounds may be left halfway, it's what it was till a round is done)
+        if !plan.stops.is_empty() {
+            let op = match how {
+                Fold::Sum => VBin::Add,
+                Fold::Max => VBin::Max,
+                Fold::Min => VBin::Min,
+                Fold::Next => return chains::left(plan, value),
+                _ => return None,
+            };
+            let ints = plan.size == 4 && plan.lane == 0 && plan.held == 0 && !plan.real && !plan.float;
+            return (whole && ints && self.cg.cpu == Cpu::Avx2 && !self.f.small && !few).then(|| chains::kept_back(plan, n, op, value));
+        }
         match how {
             Fold::Running => Some(value),
             Fold::Sum if whole && fits && !few && !self.f.small && self.cg.cpu != Cpu::Avx512 && plan.lane == 0 && plan.held == 0 && !plan.real && !plan.float => {
@@ -421,6 +446,10 @@ pub(super) fn valued<'e>(plan: &mut Plan<'e>, value: LanesOf<&'e Expr>) -> usize
         (LanesOf::Shift { way, a, by }, LanesOf::Shift { way: w, a: c, by: k }) => way == w && a == c && by == k,
         (LanesOf::Not(a), LanesOf::Not(b)) | (LanesOf::Root(a), LanesOf::Root(b)) => a == b,
         (LanesOf::Mask { cc, a, b }, LanesOf::Mask { cc: k, a: c, b: d }) => cc == k && a == c && b == d,
+        (LanesOf::Joined(op, a, b, n), LanesOf::Joined(p, c, d, m)) => op == p && a == c && b == d && n == m,
+        (LanesOf::Chosen { mask, then, otherwise }, LanesOf::Chosen { mask: m, then: t, otherwise: o }) => mask == m && then == t && otherwise == o,
+        (LanesOf::Ramp(a), LanesOf::Ramp(b)) => a == b,
+        (LanesOf::Held(a), LanesOf::Held(b)) => a == b,
         _ => false,
     };
     if let Some(found) = plan.values.iter().position(same) {

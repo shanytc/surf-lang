@@ -32,6 +32,7 @@ mod backwards;
 mod beside;
 mod blocks;
 mod by_two;
+mod chains;
 mod longs;
 mod abreast;
 mod ahead;
@@ -1648,9 +1649,10 @@ fn lane_rounds<S>(values: &[LanesOf<S>]) -> Vec<bool> {
     let mut rounds = vec![false; values.len()];
     for (i, value) in values.iter().enumerate() {
         rounds[i] = match value {
-            LanesOf::Load(_) | LanesOf::Counter => true,
-            LanesOf::Splat(_) | LanesOf::Number(_) => false,
-            LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Ones { a, b, .. } => rounds[*a] || rounds[*b],
+            LanesOf::Load(_) | LanesOf::Counter | LanesOf::Held(_) | LanesOf::Lag => true,
+            LanesOf::Splat(_) | LanesOf::Number(_) | LanesOf::Ramp(_) => false,
+            LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Ones { a, b, .. } | LanesOf::Joined(_, a, b, _) => rounds[*a] || rounds[*b],
+            LanesOf::Chosen { mask, then, otherwise } => rounds[*mask] || rounds[*then] || rounds[*otherwise],
             LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => rounds[*a],
         };
     }
@@ -1792,16 +1794,26 @@ enum LanesOf<S> {
     /// (bytes) 1 in the lanes where the comparison holds (of unsigned bytes), 0 in the others;
     /// `one` is the value with 1 in each
     Ones { cc: Cc, a: usize, b: usize, one: usize },
+    /// what the round before left in the variable of this fold (`Fold::Next`), in every lane: in the register it's kept in
+    Held(usize),
+    /// AVX2's instructions that put parts of two values together, by a number (their names without the `v`)
+    Joined(&'static str, usize, usize, u8),
+    /// (AVX2) `then` where the lanes of `mask` are set, else `otherwise`
+    Chosen { mask: usize, then: usize, otherwise: usize },
+    /// (AVX2) this number, twice it, three times it, ...
+    Ramp(i64),
+    /// what the loop wrote a few elements before, from registers: see `blocks::Lag`
+    Lag,
 }
 
 impl<S> LanesOf<S> {
     /// `f` with each value this one is made of.
     fn of_mut(&mut self, f: &mut dyn FnMut(&mut usize)) {
         match self {
-            LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } => [a, b].into_iter().for_each(f),
-            LanesOf::Ones { a, b, one, .. } => [a, b, one].into_iter().for_each(f),
+            LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Joined(_, a, b, _) => [a, b].into_iter().for_each(f),
+            LanesOf::Ones { a, b, one, .. } | LanesOf::Chosen { mask: a, then: b, otherwise: one } => [a, b, one].into_iter().for_each(f),
             LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => f(a),
-            LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Counter | LanesOf::Number(_) => {}
+            LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Counter | LanesOf::Number(_) | LanesOf::Held(_) | LanesOf::Ramp(_) | LanesOf::Lag => {}
         }
     }
 }
@@ -1832,6 +1844,8 @@ enum Fold {
     Row { taken: bool },
     /// a sum whose every step is of use (`Lanes::Running`)
     Running,
+    /// what the variable is after the round, in every lane (see `chains`)
+    Next,
 }
 
 /// A variable that a kernel folds a value into: read before the rounds (`from`), written after
@@ -1898,10 +1912,12 @@ struct Kernel {
     /// (a prefetch in each round is, by a seventh). Written before the last of what's read is.
     halves: Option<[V; 3]>,
     /// values that stop the rounds: before a round writes or adds up anything, it goes on to what's after them all if a lane of one
-    /// has a bit set (a number to divide by that's 0: the loop itself gets there and says so). SSE2 needs a
+    /// has its first bit set, those of a mask or of a number below 0 (a number to divide by that's 0: the loop itself gets there and says so). SSE2 needs a
     /// register for it, written before the last of what's read is
     stops: Vec<usize>,
     stopped: Option<V>,
+    /// the last two vectors written, in the registers after the folds'
+    lag: Option<blocks::Lag>,
 }
 
 impl Kernel {
@@ -1954,7 +1970,7 @@ impl Kernel {
     fn turns(&self, first_fold: usize, small: bool) -> usize {
         let turns = if self.twice {
             4
-        } else if self.lone || self.back.is_some() || !self.stops.is_empty() || self.folds.iter().any(|f| matches!(f.how, Fold::Row { .. } | Fold::Running)) {
+        } else if self.lone || self.back.is_some() || !self.stops.is_empty() || self.folds.iter().any(|f| matches!(f.how, Fold::Row { .. } | Fold::Running | Fold::Next)) {
             1
         } else if !small && self.stores.is_empty() && !self.folds.is_empty() && !self.values.contains(&Lanes::Counter) {
             ((KERNEL_REGISTERS - first_fold) / self.folds.len()).min(4)
@@ -1966,7 +1982,7 @@ impl Kernel {
 
     /// The registers of the values and the first of the folds' (see `lanes::registers`).
     fn registers(&self) -> (Vec<usize>, usize) {
-        let ends: Vec<usize> = self.stores.iter().map(|(_, v)| *v).chain(self.folds.iter().map(|f| f.value)).chain(self.stops.iter().copied()).collect();
+        let ends: Vec<usize> = self.stores.iter().map(|(_, v)| *v).chain(self.folds.iter().map(|f| f.value)).chain(self.stops.iter().copied()).chain(self.lag.map(|lag| lag.kept)).collect();
         lanes::registers(&self.values, &lane_rounds(&self.values), &ends)
     }
 
@@ -2073,15 +2089,16 @@ struct Plan<'e> {
     lane: u8,
     /// whether its lanes are `f32`s or doubles (see `reals`)
     real: bool,
-    /// values a round isn't done with, nor any after it, if a lane of one has a bit set: see `Kernel::stops`
+    /// values a round isn't done with, nor any after it, if a lane of one has its first bit set: see `Kernel::stops`
     stops: Vec<usize>,
     /// the sums the loop's body comes to: see `lanes::Ahead`
     ahead: Vec<lanes::Ahead<'e>>,
+    lag: Option<blocks::Lag>,
 }
 
 impl<'e> Plan<'e> {
     fn new(counter: &'e str, limit: &'e Expr, inclusive: bool) -> Self {
-        Plan { counter, limit, inclusive, size: 0, refs: Vec::new(), nulls: Vec::new(), values: Vec::new(), stores: Vec::new(), folds: Vec::new(), float: false, temps: Vec::new(), stored: Vec::new(), store_at: Vec::new(), late: Vec::new(), held: 0, after: Vec::new(), lane: 0, real: false, stops: Vec::new(), ahead: Vec::new() }
+        Plan { counter, limit, inclusive, size: 0, refs: Vec::new(), nulls: Vec::new(), values: Vec::new(), stores: Vec::new(), folds: Vec::new(), float: false, temps: Vec::new(), stored: Vec::new(), store_at: Vec::new(), late: Vec::new(), held: 0, after: Vec::new(), lane: 0, real: false, stops: Vec::new(), ahead: Vec::new(), lag: None }
     }
 
     /// The bytes from one element of its arrays to the next.
@@ -7854,7 +7871,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.emit(Ins::Mov { dst: counter, src: Op::I(0) });
                 let cpu = Cpu::Avx2;
                 self.depth += 1;
-                self.emit(Ins::Vector(Box::new(Kernel { cpu, size: 8, held: 8, real: false, lanes: 4, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(whole / 32 * 4 - 4)], arrays, values, stores: vec![(0, 0)], folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None })));
+                self.emit(Ins::Vector(Box::new(Kernel { cpu, size: 8, held: 8, real: false, lanes: 4, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(whole / 32 * 4 - 4)], arrays, values, stores: vec![(0, 0)], folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None, lag: None })));
                 self.depth -= 1;
                 if whole % 32 != 0 {
                     let from = from.as_ref().map(|(base, disp)| Addr::at(base.clone(), disp + whole - 16));
@@ -10072,6 +10089,12 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// (`s += a[i]`, `s = max(s, a[i])`, `if (a[i] > s) s = a[i]`, `if (a[i] == k) s++`). It may
     /// check that pointers it uses aren't null. Ints or bytes, as long as every array has the same.
     fn vector_plan<'e>(&self, cond: &'e Option<Expr>, body: &'e [IRNode], step: &'e [IRNode]) -> Option<Plan<'e>> {
+        // (with a variable made of what the round before left in it, where that's what's in the way)
+        let chained = self.cg.cpu == Cpu::Avx2 && !self.f.small && !self.f.digits;
+        self.vector_plan_of(cond, body, step, false).or_else(|| if chained { self.vector_plan_of(cond, body, step, true) } else { None })
+    }
+
+    fn vector_plan_of<'e>(&self, cond: &'e Option<Expr>, body: &'e [IRNode], step: &'e [IRNode], chained: bool) -> Option<Plan<'e>> {
         let (counter, limit, inclusive) = self.counted_up(cond, step)?;
         let mut changed = HashSet::default();
         assigned_names(body, &mut changed);
@@ -10094,7 +10117,24 @@ impl<'c, 'a> Lower<'c, 'a> {
                 written.extend(if name == COPY { args.first() } else { args.last() }.and_then(wide_variable));
             }
         }
-        for node in body.iter().filter(|n| !marker(n)) {
+        let chain = if chained {
+            let locals = body.iter().filter_map(|n| if let IRNode::VarDecl(locals) = n { Some(locals) } else { None }).flatten();
+            let ints = locals.filter(|l| l.init.is_none() && l.data.is_none() && self.cg.types.of(&Expr::Variable(l.name.clone())).resolved() == Ty::Int).map(|l| l.name.as_str()).collect();
+            let found = self.chain(body, &ints, &mut plan, &changed)?;
+            plan.temps.clear();
+            plan.temps.push((found.name, found.before));
+            own.insert(found.name);
+            Some(found)
+        } else {
+            None
+        };
+        for (at, node) in body.iter().enumerate().filter(|(_, n)| !marker(n)) {
+            if let Some(chain) = &chain
+                && chain.last == at
+            {
+                plan.temps.iter_mut().filter(|(name, _)| *name == chain.name).for_each(|(_, value)| *value = chain.after);
+                continue;
+            }
             // a variable folded: an int in a register, folded once and read nowhere else (the
             // loop assigns it, so no value of the kernel reads it)
             let mut fold = |plan: &mut Plan<'e>, name: &'e String, how: Fold, value: usize| {
@@ -10771,7 +10811,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let swaps = self.v(false);
         self.emit(Ins::Mov { dst: swaps, src: Op::I(0) });
         let folds = vec![Folded { how: Fold::Sum, value: 0, from: swaps, to: swaps }];
-        self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: 4, held: 4, real: false, lanes: 1, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![limit], arrays: vec![Addr::at(base, disp)], values: vec![Lanes::Load(0)], stores: vec![(0, 0)], folds, pass: Some(pass.cc), twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None })));
+        self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: 4, held: 4, real: false, lanes: 1, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![limit], arrays: vec![Addr::at(base, disp)], values: vec![Lanes::Load(0)], stores: vec![(0, 0)], folds, pass: Some(pass.cc), twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None, lag: None })));
         for (name, k) in &pass.adds {
             let old = self.read(name);
             let old = self.reg(old, false);
@@ -11008,7 +11048,8 @@ impl<'c, 'a> Lower<'c, 'a> {
         let reach = lanes * size;
         for a in 0..plan.refs.len() {
             for b in a + 1..plan.refs.len() {
-                if self.within || !self.may_overlap(&plan, a, b) || self.lists_apart(&plan, a, b, skip) {
+                let kept = |a: usize, b: usize| plan.lag.is_some_and(|lag| lag.from == a && plan.stores[0].0 == b);
+                if self.within || kept(a, b) || kept(b, a) || !self.may_overlap(&plan, a, b) || self.lists_apart(&plan, a, b, skip) {
                     continue;
                 }
                 let unlike = plan.unlike(a, b);
@@ -11111,6 +11152,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                 LanesOf::Running(op, a) => Lanes::Running(*op, *a),
                 LanesOf::Mask { cc, a, b } => Lanes::Mask { cc: *cc, a: *a, b: *b },
                 LanesOf::Ones { cc, a, b, one } => Lanes::Ones { cc: *cc, a: *a, b: *b, one: *one },
+                LanesOf::Held(fold) => Lanes::Held(*fold),
+                LanesOf::Lag => Lanes::Lag,
+                LanesOf::Joined(word, a, b, by) => Lanes::Joined(word, *a, *b, *by),
+                LanesOf::Chosen { mask, then, otherwise } => Lanes::Chosen { mask: *mask, then: *then, otherwise: *otherwise },
+                LanesOf::Ramp(by) => Lanes::Ramp(*by),
             });
         }
         let mut folds = Vec::new();
@@ -11187,7 +11233,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         // start, once more, if writing again what it wrote changes nothing; the rest isn't done
         // an element at a time)
         let again = match lasts[..] {
-            [Op::I(last)] if folds.is_empty() && plan.stops.is_empty() && self.rewritable(&plan) => Some((last, arrays.clone(), values.clone())),
+            [Op::I(last)] if folds.is_empty() && plan.stops.is_empty() && plan.lag.is_none() && self.rewritable(&plan) => Some((last, arrays.clone(), values.clone())),
             _ => None,
         };
         // (rounds from a number to a last one a whole number of rounds on: the counter is then
@@ -11206,7 +11252,8 @@ impl<'c, 'a> Lower<'c, 'a> {
         let from_end: Vec<bool> = (0..plan.refs.len()).map(|n| plan.from_end(n)).collect();
         let back = from_end.contains(&true).then(|| self.v(true));
         let mut given = Vec::new();
-        let mut kernel = Kernel { cpu: self.cg.cpu, size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds, pass: None, twice, lone: kind == Which::After || plan.lane != 0 && runtime::is_runtime(&self.inlining[0]), in_line, from_end: from_end.clone(), back, halves: None, stops: Vec::new(), stopped: None };
+        let mut kernel = Kernel { cpu: self.cg.cpu, size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds, pass: None, twice, lone: kind == Which::After || plan.lane != 0 && runtime::is_runtime(&self.inlining[0]), in_line, from_end: from_end.clone(), back, halves: None, stops: Vec::new(), stopped: None, lag: None };
+        kernel.lag = plan.lag;
         if !plan.stops.is_empty() {
             kernel.stops.clone_from(&plan.stops);
             kernel.stopped = (kernel.cpu <= Cpu::Sse2).then(|| self.v(false));
@@ -11263,7 +11310,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.compare_branch(Cc::Ge, false, Op::R(counter), Op::I(last + lanes), done, tail);
             self.start(tail);
             self.emit(Ins::Mov { dst: counter, src: Op::I(last) });
-            self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(last)], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end, back: again_back, halves: None, stops: Vec::new(), stopped: None })));
+            self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(last)], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end, back: again_back, halves: None, stops: Vec::new(), stopped: None, lag: None })));
             self.jump(done);
             self.start(done);
         }
@@ -11422,7 +11469,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let rounds = self.block();
         self.jump(rounds);
         self.start(rounds);
-        self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: 8, held: 8, real: false, lanes, float: true, stride: step, store_at: plan.store_at.clone(), counter, counter_out: counter, lasts: vec![last], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None })));
+        self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: 8, held: 8, real: false, lanes, float: true, stride: step, store_at: plan.store_at.clone(), counter, counter_out: counter, lasts: vec![last], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None, lag: None })));
         self.depth -= 1;
         self.jump(skip);
         self.start(skip);
@@ -12170,11 +12217,17 @@ impl<'c, 'a> Lower<'c, 'a> {
                     && let Some(whole) = &plan
                     && let Some(behind) = self.behind(whole)
                 {
+                    // (in registers: see `blocks::lagged`)
+                    let short = std::mem::replace(&mut self.cg.cpu, Cpu::Sse2);
+                    let lagged = planned(self).and_then(|plan| blocks::lagged(plan, &behind));
+                    if lagged.is_none() {
+                        self.cg.cpu = short;
+                    }
                     let size = whole.apart();
                     let counter = whole.counter.to_string();
                     let ranges = self.counted.clone();
                     let kept = std::mem::replace(&mut self.cg.cpu, cpu);
-                    let made = self.unroll.is_none() && self.in_blocks(&behind, size, as_written);
+                    let made = lagged.is_none() && self.unroll.is_none() && self.in_blocks(&behind, size, as_written);
                     self.cg.cpu = kept;
                     self.counted = ranges;
                     let told = matches!(behind, blocks::Behind::Told(_));
@@ -12182,7 +12235,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                         self.once = false;
                         starts.remove(&counter);
                     }
-                    if made && !told || behind.straddles(size, vector_bytes(kept)) {
+                    if lagged.is_some() {
+                        plan = lagged;
+                        wide = None;
+                    } else if made && !told || behind.straddles(size, vector_bytes(kept)) {
                         plan = None;
                         wide = None;
                     } else if behind.straddles(size, 32) {
@@ -21161,7 +21217,7 @@ fn fold_op(how: Fold) -> VBin {
         Fold::Min => VBin::Min,
         Fold::Any(_) => VBin::Or,
         Fold::Flip => VBin::Xor,
-        Fold::Most(_) | Fold::Long(_) | Fold::Row { .. } | Fold::Running => unreachable!("put together by its own instruction"),
+        Fold::Most(_) | Fold::Long(_) | Fold::Row { .. } | Fold::Running | Fold::Next => unreachable!("put together by its own instruction"),
     }
 }
 
@@ -21767,6 +21823,21 @@ impl Emit<'_, '_, '_> {
             Lanes::Mask { cc, a, b } if k.real => code.real_mask(*cc, size, width, i, place[*a], place[*b]),
             Lanes::Mask { cc, a, b } => code.mask(*cc, width, i, place[*a], place[*b]),
             Lanes::Ones { cc, a, b, one } => code.byte_ones(*cc, width, i, place[*a], place[*b], place[*one]),
+            // (there already)
+            Lanes::Held(_) => {}
+            Lanes::Lag => {
+                let (lag, older) = (k.lag.expect("what a loop reads of what it wrote"), first_fold + k.folds.len());
+                code.window(lag.over(held), held, i, older, older + 1);
+            }
+            Lanes::Joined(word, a, b, by) => code.line(format!("v{word} {}, {}, {}, {by}", reg(i), reg(place[*a]), reg(place[*b]))),
+            Lanes::Chosen { mask, then, otherwise } => code.line(format!("vpblendvb {}, {}, {}, {}", reg(i), reg(place[*otherwise]), reg(place[*then]), reg(place[*mask]))),
+            Lanes::Ramp(by) => {
+                code.line(format!("mov r11d, {}", *by as i32));
+                code.splat(width, 15, "r11d");
+                code.line(format!("lea r11, {}", CodeGen::memory(&emit.cg.d.function_symbol(LANE_NUMBERS), None, 0)));
+                code.line(format!("vpmulld {}, {}, {}", reg(i), reg(15), sized("[r11]".to_string())));
+                code.line(format!("vpaddd {0}, {0}, {1}", reg(i), reg(15)));
+            }
         } };
         // before the rounds: what stays the same, the counter's step, and the folds' first values
         // (a sum starts from the variable's value in its first lane)
@@ -21803,7 +21874,8 @@ impl Emit<'_, '_, '_> {
                         code.line(format!("movmskps {stopped}, {set}"));
                         code.line(format!("test {stopped}, {stopped}"));
                     }
-                    _ => code.line(format!("vptest {set}, {set}")),
+                    // (the first bit of each lane)
+                    _ => code.line(format!("vtestps {set}, {set}")),
                 }
                 code.line(format!("jne {done}"));
             }
@@ -21824,7 +21896,7 @@ impl Emit<'_, '_, '_> {
                 }
                 Fold::Long(_) => code.splat_wide(width, acc, self.r(fold.from, 8)),
                 Fold::Running if size == 8 => code.splat_wide(width, acc, self.r(fold.from, 8)),
-                Fold::Running => code.splat(width, acc, self.r(fold.from, 4)),
+                Fold::Running | Fold::Next => code.splat(width, acc, self.r(fold.from, 4)),
                 Fold::Sum | Fold::Bytes | Fold::Count | Fold::Flip => code.line(format!("{move_word} xmm{acc}, {}", self.r(fold.from, lane))),
                 // (in its first lane, where it stays)
                 Fold::Row { .. } => {}
@@ -21839,6 +21911,15 @@ impl Emit<'_, '_, '_> {
             code.line(format!("neg {}", self.r(back, 8)));
         }
         stop(self, &mut code, false);
+        // (what's before the first round: from where that reads on, nothing before it)
+        if let Some(lag) = k.lag {
+            let older = first_fold + k.folds.len();
+            code.line(format!("movdqu xmm{older}, {}", element(self, lag.from)));
+            code.line(format!("pslldq xmm{older}, {}", lag.over(held) * held));
+            moved.set(lag.by * held - 16);
+            code.line(format!("movdqu xmm{}, {}", older + 1, element(self, lag.from)));
+            moved.set(0);
+        }
         // one round's work, `turn` rounds on from the counter, folded into that turn's registers
         let folding = |emit: &Self, code: &mut VectorCode, turn: usize| {
             let start = code.lines.len();
@@ -21851,6 +21932,10 @@ impl Emit<'_, '_, '_> {
             for (n, fold) in k.folds.iter().enumerate() {
                 let acc = first_fold + turn * k.folds.len() + n;
                 if fold.how == Fold::Running {
+                    continue;
+                }
+                if fold.how == Fold::Next {
+                    code.line(format!("vmovdqa {}, {}", reg(acc), reg(place[fold.value])));
                     continue;
                 }
                 if let Fold::Most(most) = fold.how {
@@ -22056,9 +22141,18 @@ impl Emit<'_, '_, '_> {
                 for &(array, v) in &k.stores {
                     code.line(format!("{moving} {}, {}", element(self, array), reg(place[v])));
                 }
+                if let Some(lag) = k.lag {
+                    let older = first_fold + k.folds.len();
+                    code.line(format!("movaps xmm{older}, xmm{}", older + 1));
+                    code.line(format!("movaps xmm{}, xmm{}", older + 1, place[lag.kept]));
+                }
                 for (n, fold) in k.folds.iter().enumerate() {
                     let acc = first_fold + n;
                     if fold.how == Fold::Running {
+                        continue;
+                    }
+                    if fold.how == Fold::Next {
+                        code.line(format!("vmovdqa {}, {}", reg(acc), reg(place[fold.value])));
                         continue;
                     }
                     if let Fold::Most(most) = fold.how {
@@ -22136,7 +22230,7 @@ impl Emit<'_, '_, '_> {
                 continue;
             }
             // (in every lane)
-            if fold.how == Fold::Running {
+            if matches!(fold.how, Fold::Running | Fold::Next) {
                 code.line(format!("{move_word} {}, xmm{acc}", self.r(fold.to, lane)));
                 continue;
             }
@@ -22163,7 +22257,7 @@ impl Emit<'_, '_, '_> {
                 self.emit(&format!("cvtss2sd {0}, {0}", self.r(v, 8)));
             }
         }
-        if k.values.contains(&Lanes::Counter) {
+        if k.values.iter().any(|v| matches!(v, Lanes::Counter | Lanes::Ramp(_))) {
             self.cg.lane_numbers = true;
         }
     }

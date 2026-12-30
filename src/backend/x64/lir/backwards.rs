@@ -62,7 +62,7 @@ impl Plan<'_> {
         let read = self.values.iter().filter_map(|v| if let LanesOf::Load(n) = v { Some(*n) } else { None });
         let (back, forth): (Vec<usize>, Vec<usize>) = read.chain(self.stores.iter().map(|(n, _)| *n)).partition(|n| self.from_end(*n));
         let forth = forth.len() + usize::from(self.values.iter().any(|v| matches!(v, LanesOf::Counter)));
-        let in_order = self.values.iter().any(|v| matches!(v, LanesOf::Running(..))) || self.folds.iter().any(|(_, how, _)| matches!(how, Fold::Row { .. } | Fold::Running));
+        let in_order = self.values.iter().any(|v| matches!(v, LanesOf::Running(..) | LanesOf::Held(_))) || self.folds.iter().any(|(_, how, _)| matches!(how, Fold::Row { .. } | Fold::Running));
         let last_first = !in_order && forth < back.len();
         if if last_first { forth == 0 } else { back.is_empty() } {
             return Some(());

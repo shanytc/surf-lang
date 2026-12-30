@@ -225,6 +225,9 @@ impl Function {
         let given = if own { names[found.back as usize].clone() } else { names[0].clone() };
         let rewrite = Rewrite { rounds: &rounds, spot: &spot, names: &names[..found.back as usize], given: &given, wide: is_wide, of_ints: ty == Type::Int };
         rewrite.nodes(body);
+        if matches!(ty, Type::Int | Type::U32) {
+            rewrite.masked_after(body);
+        }
         // (what's kept moves on by a round)
         if own {
             for back in (0..found.back as usize).rev() {
@@ -642,6 +645,44 @@ impl Rewrite<'_> {
             args.iter_mut().for_each(|a| self.wide(a));
         }
         children_mut(e).into_iter().for_each(|c| self.expr(c));
+    }
+
+    /// `last = (last + a[i]) & 255; c[i] = last;` as `last = last + a[i]; c[i] = last & 255;`, where the round makes what it writes of
+    /// what rounds before wrote by nothing that carries a bit down: its low bits are the same, and the next round needn't wait for
+    /// the mask.
+    fn masked_after(&self, body: &mut [IRNode]) {
+        let kept = |e: &Expr| self.names.iter().any(|name| mentions(e, name)) || mentions(e, self.given);
+        let Some(at) = body.iter().position(|n| matches!(n, IRNode::Assign { name, .. } if name == self.given)) else { return };
+        // (nothing else reads what's kept, nor what's written once it is)
+        let elsewhere = body.iter().enumerate().any(|(i, node)| {
+            let mut read = false;
+            super::operators::each_expr(std::slice::from_ref(node), &mut |e| read |= matches!(e, Expr::Variable(v) if v == self.given || self.names.contains(v)));
+            read && i != at && !(i == at + 1 && matches!(node, IRNode::Store { dst, value: Expr::Variable(v) } if v == self.given && !kept(dst)))
+        });
+        let [IRNode::Assign { value, .. }, IRNode::Store { value: written, .. }, ..] = &mut body[at..] else { return };
+        let Expr::Binary { left, op: Token::Ampersand, right } = bare(value) else { return };
+        let (sum, mask) = if matches!(**right, Expr::Literal(_)) { (left, right) } else { (right, left) };
+        let low = matches!(**mask, Expr::Literal(Literal::Int(m)) if m > 0 && (m & (m + 1)) == 0);
+        if elsewhere || !low || !self.by_low_bits(sum) {
+            return;
+        }
+        let (sum, mask) = ((**sum).clone(), (**mask).clone());
+        *written = Expr::Binary { left: Part::new(Expr::Variable(self.given.to_string())), op: Token::Ampersand, right: Part::new(mask) };
+        *value = self.sum(sum);
+    }
+
+    /// Whether each of `e`'s bits comes of those of what's kept that are no higher.
+    fn by_low_bits(&self, e: &Expr) -> bool {
+        if !self.names.iter().any(|name| mentions(e, name)) {
+            return true;
+        }
+        match e {
+            Expr::Variable(_) => true,
+            Expr::At { expr, .. } | Expr::Cast { expr, ty: Type::Int | Type::U32 } | Expr::Unary { op: Token::Minus | Token::Tilde, expr } => self.by_low_bits(expr),
+            Expr::Binary { left, op: Token::Plus | Token::Minus | Token::Star | Token::Ampersand | Token::Pipe | Token::Caret, right } => self.by_low_bits(left) && self.by_low_bits(right),
+            Expr::Binary { left, op: Token::Shl, right } => matches!(**right, Expr::Literal(Literal::Int(0..=31))) && self.by_low_bits(left),
+            _ => false,
+        }
     }
 
     /// The sum `e` of ints as what the last round wrote and the rest: `last + (a[i] + b[i])` for `last + a[i] + b[i]` (see
