@@ -16,6 +16,9 @@ const NAMED: [&str; 2] = ["heap", "deque"];
 const LIBRARIES: [&str; 18] =
     ["result", "search", "heap", "deque", "ranges", "vectors", "lists", "texts", "arrays", "maps", "sets", "tuples", "complex", "matrix", "threads", "bignum", "decimal", "fraction"];
 
+/// The others, whose functions' code goes with the program's (see `libraries::beside`).
+const BESIDE: [&str; 6] = ["bits", "random", "orders", "ordering", "args", "clongs"];
+
 /// What the function that stands for a type's method starts with: `xs.sort()` is `list_sort(xs)` (see
 /// `generics::LIBRARY_PREFIXES`).
 const PREFIXES: [&str; 13] = ["list_", "map_", "set_", "matrix_", "text_", "__sf_number_", "channel_", "par_", "par_mut_", "par_range_", "pool_", "array_", "vector_"];
@@ -204,8 +207,9 @@ fn libraries() {
     table(&mut out, "CALLED", "&[u16]", &called.iter().map(|(name, all)| (name.clone(), list(all))).collect());
     let all: Vec<String> = named.iter().map(|s| format!("({:?}, {})", s.name, list(&names(&s.words)))).collect();
     writeln!(out, "pub static NAMED: [(&str, &[u8]); {}] = [{}];", all.len(), all.join(", ")).unwrap();
-    let (mut structs, mut own) = (BTreeMap::new(), BTreeMap::new());
-    for file in LIBRARIES {
+    let (mut structs, mut own, mut beside) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    for file in LIBRARIES.into_iter().chain(BESIDE) {
+        let (structs, own) = if BESIDE.contains(&file) { (&mut BTreeMap::new(), &mut beside) } else { (&mut structs, &mut own) };
         for line in read(file).lines() {
             let word = |rest: &str| rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<String>();
             let inner = line.trim_start();
@@ -219,6 +223,7 @@ fn libraries() {
     }
     table(&mut out, "STRUCTS", "()", &structs);
     table(&mut out, "OWN", "()", &own);
+    table(&mut out, "BESIDE", "()", &beside);
     let path = std::path::Path::new(&std::env::var("OUT_DIR").expect("cargo's OUT_DIR")).join("libraries.rs");
     std::fs::write(&path, out).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }

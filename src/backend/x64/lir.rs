@@ -1720,7 +1720,7 @@ enum Which {
 }
 
 /// How many rounds with AVX2 are worth asking whether the CPU has it: a loop with fewer goes straight on to SSE2's.
-const WORTH_ASKING: i64 = 4;
+const WORTH_ASKING: i64 = 3;
 
 /// The global that holds the numbers 0 to 15, 4 bytes each: what a vector of a loop's counter
 /// adds to its lanes (see `Lanes::Counter`).
@@ -7764,12 +7764,13 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.emit(Ins::Move16 { to: Addr::at(to.clone(), to_disp + at), from });
             }
         } else {
-            // (many: 32 at a time where the CPU can, a store a cycle either way, else four a turn)
-            let many = whole >= 256 && self.cg.opt >= Opt::O2 && !self.f.small;
+            // (many, but not what's done once: four a turn, and in a loop 32 at a time where the CPU can, a store a cycle
+            // either way)
+            let many = whole >= 256 && self.cg.opt >= Opt::O2 && !self.f.small && (self.depth > 0 || self.function != "main");
             let turn = if many { 64 } else { 16 };
             let turns = whole / turn * turn;
             let done = self.block();
-            if many && (self.cg.wider || self.cg.cpu >= Cpu::Avx2) {
+            if many && self.depth > 0 && (self.cg.wider || self.cg.cpu >= Cpu::Avx2) {
                 let plain = self.block();
                 if self.cg.cpu < Cpu::Avx2 {
                     let has = self.block();
@@ -10739,10 +10740,17 @@ impl<'c, 'a> Lower<'c, 'a> {
         // (or that could go past the last int when it's added to)
         let limit = self.expr(plan.limit);
         if kind == Which::Wider {
-            let last = self.wide_plus(limit, i64::from(plan.inclusive) - WORTH_ASKING * lanes);
-            let last = self.operand_of(last);
+            let less = i64::from(plan.inclusive) - WORTH_ASKING * lanes;
             let (many, has) = (self.block(), self.block());
-            self.compare_branch(Cc::Le, true, Op::R(at), last, many, skip);
+            match (&start, self.wide(limit)) {
+                // (from a number on: the limit is so many or more)
+                (Some(from), Op::R(limit)) => self.compare_branch(Cc::Ge, true, Op::R(limit), Op::I(from - less), many, skip),
+                (_, limit) => {
+                    let last = self.wide_plus(limit, less);
+                    let last = self.operand_of(last);
+                    self.compare_branch(Cc::Le, true, Op::R(at), last, many, skip);
+                }
+            }
             self.start(many);
             self.if_avx2(has, skip);
             self.start(has);
@@ -10776,8 +10784,13 @@ impl<'c, 'a> Lower<'c, 'a> {
         if let Some(least) = numbers.iter().min() {
             lasts.retain(|l| !matches!(l, Op::I(c) if c > least));
         }
+        let whole = lasts[0];
         let lasts: Vec<Op> = lasts.into_iter().map(|l| self.operand_of(l)).collect();
         for last in &lasts {
+            // (a round, where there are more than that)
+            if kind == Which::Wider && *last == whole {
+                continue;
+            }
             let next = self.block();
             self.compare_branch(Cc::Le, true, Op::R(at), *last, next, skip);
             self.start(next);

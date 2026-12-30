@@ -85,7 +85,7 @@ fn fields(f: &Func, body: &HashSet<B>, names: &HashSet<V>) -> Option<Vec<(i64, H
         let often = usize::from(!rare(&f.blocks[b]));
         for ins in &f.blocks[b].ins {
             let how = match ins {
-                Ins::Vector(_) | Ins::Params(_) => return None,
+                Ins::Params(_) => return None,
                 Ins::Load { dst, addr, size, .. } if mine(addr) => ((*size == 4 && !f.wide[*dst]) || (*size == 8 && f.wide[*dst])).then_some((addr, (*size, false), false)),
                 Ins::Store { addr, src, size } if mine(addr) => {
                     let whole = match src {
@@ -182,6 +182,10 @@ pub(super) fn own_fields(f: &mut Func) {
         return;
     }
     let (cells, named) = made_here(f);
+    if never_null(f, &named) {
+        f.clean();
+        tidy(f);
+    }
     // (the loops around others first: what's in registers through one is so in those inside it)
     for head in f.heads.clone() {
         let head = entered(f, head);
@@ -191,6 +195,23 @@ pub(super) fn own_fields(f: &mut Func) {
             held.insert(cell);
         }
     }
+}
+
+/// The tests of whether a new place's address, in registers `named`, is null answered: its maker has written there. Whether
+/// there were any (`if xs != null { read its fields }` before a loop).
+fn never_null(f: &mut Func, named: &[HashSet<V>]) -> bool {
+    let (_, writes) = counts(f);
+    let new = |v: &V| writes[*v] == 1 && named.iter().any(|names| names.contains(v));
+    let mut any = false;
+    for b in f.order.clone() {
+        if let Term::Br { cc: cc @ (Cc::E | Cc::Ne), cmp: Cmp::Regs(v, Op::I(0)), yes, no, .. } = f.blocks[b].term
+            && new(&v)
+        {
+            f.blocks[b].term = Term::Jmp(if cc == Cc::Ne { yes } else { no });
+            any = true;
+        }
+    }
+    any
 }
 
 /// The registers with the address of a place this function made and nothing else can have, all through it: each with
@@ -285,6 +306,27 @@ fn one_held(f: &mut Func, head: B, cells: &[V], named: &[HashSet<V>], held: &Has
     None
 }
 
+/// The register that was given the `size` bytes at `disp` of the place whose address is in `names`, on the one way there is
+/// from there to a loop come to from `outside`, if nothing on it could change either.
+fn read_before(f: &Func, outside: &[B], names: &HashSet<V>, disp: i64, size: u8) -> Option<V> {
+    let [mut b] = outside[..] else { return None };
+    let (_, writes) = counts(f);
+    let before = preds(f);
+    for _ in 0..16 {
+        for ins in f.blocks[b].ins.iter().rev() {
+            match ins {
+                Ins::Load { dst, addr: Addr { base: Base::Reg(v), index: None, disp: at }, size: bytes, .. } if names.contains(v) && *at == disp && *bytes == size => return (writes[*dst] == 1).then_some(*dst),
+                Ins::Load { .. } | Ins::FLoad { .. } | Ins::Null { .. } | Ins::Range { .. } => {}
+                ins if ins.pure() => {}
+                _ => return None,
+            }
+        }
+        let Some([only]) = before.get(&b).map(Vec::as_slice) else { return None };
+        b = *only;
+    }
+    None
+}
+
 /// `fields` of the place at `cell` in registers through the loop of `head`.
 fn through(f: &mut Func, head: B, body: &HashSet<B>, outside: &[B], cell: V, names: &HashSet<V>, fields: &[(i64, How, bool, usize)]) {
     let weight = (f.blocks[head].weight / 8).max(1);
@@ -296,6 +338,15 @@ fn through(f: &mut Func, head: B, body: &HashSet<B>, outside: &[B], cell: V, nam
     let read = |&(disp, (size, float), _, r): &(i64, How, bool, V)| if float { Ins::FLoad { dst: r, addr: at(disp), single: false } } else { Ins::Load { dst: r, addr: at(disp), size, signed: true } };
     let writes: Vec<Ins> = regs.iter().filter(|r| r.2).map(write).collect();
     let reads: Vec<Ins> = regs.iter().map(read).collect();
+    // (one the loop only reads, and a register has already as the loop is come to: that)
+    let first: Vec<Ins> = regs
+        .iter()
+        .zip(&reads)
+        .map(|(&(disp, (size, float), written, r), read)| match (float || written).then_some(None).unwrap_or_else(|| read_before(f, outside, names, disp, size)) {
+            Some(v) => Ins::Mov { dst: r, src: Op::R(v) },
+            None => read.clone(),
+        })
+        .collect();
     for &b in body {
         let old = std::mem::take(&mut f.blocks[b].ins);
         let mut new = Vec::with_capacity(old.len());
@@ -337,7 +388,7 @@ fn through(f: &mut Func, head: B, body: &HashSet<B>, outside: &[B], cell: V, nam
         f.order.insert(place, out);
     }
     // the way in: each read first
-    f.blocks.push(Block { ins: reads, term: Term::Jmp(head), weight });
+    f.blocks.push(Block { ins: first, term: Term::Jmp(head), weight });
     let pre = f.blocks.len() - 1;
     let after = match outside[..] {
         [only] if matches!(f.blocks[only].term, Term::Jmp(_)) => Some(only),

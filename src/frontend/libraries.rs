@@ -70,6 +70,11 @@ pub fn function(name: &str) -> bool {
     OWN.get(name.split('<').next().unwrap_or(name)).is_some()
 }
 
+/// Whether function `name` is one of those of Surf's libraries whose code goes with the program's (`random.sf`, ...).
+pub fn beside(name: &str) -> bool {
+    BESIDE.get(name.split('<').next().unwrap_or(name)).is_some()
+}
+
 /// Whether library `file` is one whose functions are read as they're needed.
 pub fn read_in_part(file: &str) -> bool {
     FILES.contains(&file)

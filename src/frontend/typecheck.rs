@@ -2389,7 +2389,7 @@ impl Checker<'_> {
     /// anywhere, a private one in `owner`'s methods, a protected one also in those of structs
     /// made from it. (What's private in the library's own structs is for all of the library.)
     fn may_use(&self, owner: &str, access: Access, from: &str) -> bool {
-        if access != Access::Public && self.of_library(owner) && (super::runtime::is_runtime(from) || super::preprocess::library_code(from)) {
+        if access != Access::Public && self.of_library(owner) && (super::runtime::is_runtime(from) || super::preprocess::library_code(from) || super::libraries::beside(from)) {
             return true;
         }
         let from_owner = structs::method_parts(from).map(|(o, _)| o);
