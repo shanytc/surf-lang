@@ -279,13 +279,19 @@ def main():
 
 def known_as(p, v, name, level, cpu, line, tmp):
     """What a rival's numbers are kept by: the program and setting, and what they'd be others with (its source, flags and compiler)."""
+    compiler = Path(shutil.which(line[0])).stat()
+    made_by = "\0".join([*(part.replace(str(tmp), "") for part in line[1:]), str(compiler.st_size), str(int(compiler.st_mtime))])
+    return f"{known_before(sys.platform, p, v, name, level, cpu)} {hashlib.sha1(made_by.encode()).hexdigest()[:12]}"
+
+
+def known_before(platform, p, v, name, level, cpu):
+    """The same without the flags and the compiler: numbers from the tables made before they were kept."""
     kinds = {"Rust": ["rs"], "Zig": ["zig"], "Blood": ["blood"]}.get(name.split()[0], ["c", "cpp", "h"])
     said = hashlib.sha1()
     for source in sorted(f for kind in kinds for f in (ROOT / "bench" / p).glob(f"*.{kind}")):
         said.update(source.read_bytes().replace(b"\r\n", b"\n"))
-    compiler = Path(shutil.which(line[0])).stat()
-    said.update("\0".join([*(part.replace(str(tmp), "") for part in line[1:]), str(compiler.st_size), str(int(compiler.st_mtime))]).encode())
-    return f"{sys.platform} {p} {v} {name} -{level} {cpu} {said.hexdigest()[:16]}"
+    # (the rivals' programs for any CPU are those for SSE2)
+    return f"{platform} {p} {v} {name} -{level} {'sse2' if cpu == 'any' else cpu} {said.hexdigest()[:12]}"
 
 
 def compare(surf, programs, level, cpu, times_run, rivals=None, again=False):
@@ -311,8 +317,9 @@ def compare(surf, programs, level, cpu, times_run, rivals=None, again=False):
                         continue
                     if not name.startswith("Surf"):
                         keys[name] = known_as(p, v, name, level, cpu, line, tmp)
-                        if keys[name] in known and not again:
-                            kept[name] = known[keys[name]]
+                        before = known.get(keys[name]) or known.get(known_before(sys.platform, p, v, name, level, cpu))
+                        if before and not again:
+                            kept[name] = before
                             continue
                     # (built three times, the quickest counted: the first reads the compiler from the disk;
                     # Blood and Zig, which keep what they made, once)
@@ -343,19 +350,19 @@ def compare(surf, programs, level, cpu, times_run, rivals=None, again=False):
                     # (Linux's count of the most leaves out up to 256 KB of each kind of memory)
                     memory.update((name, max(most, run(exes[name], "held")[1])) for name, most in memory.items() if most < 8)
                 said = {name: hashlib.sha1(r[0][2].encode()).hexdigest() for name, r in runs.items() if r}
-                said.update((name, numbers["said"]) for name, numbers in kept.items())
+                said.update((name, numbers["said"]) for name, numbers in kept.items() if numbers["said"])
                 right = statistics.mode(said.values()) if said else None
                 label = p + (" (variation)" if v else "")
                 rows = [[label], [label], [label], [label]]
                 for name, _ in made:
-                    if name not in results and said[name] != right:
+                    if name not in results and said.get(name, right) != right:
                         results[name] = "wrong"
                     if name in results:
                         cells = [results[name]] * 4
                     else:
                         numbers = kept.get(name) or {"ms": statistics.median(r[0] for r in runs[name]), "memory": memory[name], "size": Path(exes[name]).stat().st_size / 1000,
                                                      "build": took[name] * 1000, "said": said[name], "runs": times_run, "day": datetime.date.today().isoformat()}
-                        if name in keys:
+                        if name in keys and name not in kept:
                             known[keys[name]] = numbers
                         ms, most, size = numbers["ms"], numbers["memory"], numbers["size"]
                         cells = [f"{ms:,.{int(ms < 10)}f}", f"{most:,.{1 + int(most < 1)}f}", f"{size:,.{int(size < 10)}f}", f"{numbers['build']:,.0f}"]
