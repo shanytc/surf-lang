@@ -17,6 +17,9 @@
 //! s += a[i]; c[i] = s;    40 real numbers: 53 -> 47 ms, 3,000,000 times
 //! h = (h ^ a[i]) * P      12 bytes: 19.4 -> 17.5 cycles
 //! ```
+//!
+//! The last kind takes four rounds a turn where there are as many (16.5): its products wait in one of the processor's queues, and the
+//! less there is besides them, the more of what comes after the loop is begun before it's done.
 use super::*;
 
 /// The most instructions of a loop, its count one of them, and the fewest rounds worth it.
@@ -37,6 +40,8 @@ struct Loop {
     rounds: Option<i64>,
     /// the counter in 64 bits, made in each round, if it's that addresses are made with
     copies: Vec<V>,
+    /// whether each round waits for the one before, and writes nothing
+    waits: bool,
 }
 
 /// Whether nothing `block` writes to memory is where it reads, but by the way of another register.
@@ -125,8 +130,9 @@ fn found(f: &Func, b: B, (reads, writes): (&[u32], &[u32]), left: &HashSet<V>) -
     // (but one of real numbers: see above. Nor is what it wrote read a round or a few later, from memory: that would be slower)
     let reals = !f.of_runtime && block.ins.iter().any(|ins| ins.defs().iter().any(|d| f.float[*d]));
     // (and one that only reads, to work out a number from all there is, one after another: a hash)
-    let reads_only = !f.of_runtime && block.ins.iter().any(|ins| matches!(ins, Ins::Load { .. })) && !block.ins.iter().any(|ins| matches!(ins, Ins::Store { .. } | Ins::FStore { .. } | Ins::MemBin { .. }));
-    if done[1].saturating_sub(done[0]) > WAITING && !(reals && apart(block) || reads_only) {
+    let reads_only = !f.of_runtime && block.ins.iter().any(|ins| matches!(ins, Ins::Load { .. })) && !block.ins.iter().any(Ins::stores);
+    let waits = done[1].saturating_sub(done[0]) > WAITING;
+    if waits && !(reals && apart(block) || reads_only) {
         return None;
     }
     // (what the counter starts from each time the loop is entered: a number it's given on the only way there)
@@ -152,7 +158,7 @@ fn found(f: &Func, b: B, (reads, writes): (&[u32], &[u32]), left: &HashSet<V>) -
         // (one less than what the counter is below: a number still)
         Op::R(_) => by == 1,
     };
-    (fits && rounds.is_none_or(|n| n >= FEWEST)).then(|| Loop { counter, at, by, bound: bound.clone(), wide, out, rounds, copies })
+    (fits && rounds.is_none_or(|n| n >= FEWEST)).then(|| Loop { counter, at, by, bound: bound.clone(), wide, out, rounds, copies, waits: waits && reads_only })
 }
 
 /// `ins`, some rounds of a loop, where what's handed on from round to round (`before = last; last = next;`) isn't copied in each: the
@@ -214,7 +220,7 @@ pub(super) fn by_two(f: &mut Func) {
         if f.scouts.iter().any(|(at, all)| *at == b || all.contains(&b)) {
             continue;
         }
-        let Some(Loop { counter, at, by, bound, wide, out, rounds, copies }) = found(f, b, (&reads, &writes), &left) else { continue };
+        let Some(Loop { counter, at, by, bound, wide, out, rounds, copies, waits }) = found(f, b, (&reads, &writes), &left) else { continue };
         let ins = f.blocks[b].ins.clone();
 
         // what's made in a round for that round alone has a register of its own in the second
@@ -237,7 +243,7 @@ pub(super) fn by_two(f: &mut Func) {
             ins.iter()
                 .enumerate()
                 // (the counter's copy is made once)
-                .filter(|(i, one)| *i != at && !(n == 1 && one.defs().iter().any(|d| copies.contains(d))))
+                .filter(|(i, one)| *i != at && !(n >= 1 && one.defs().iter().any(|d| copies.contains(d))))
                 .map(|(i, one)| {
                     let mut one = one.clone();
                     let on = |v: V| if v == counter { (n + i64::from(i > at)) * by } else if copies.contains(&v) { n * by } else { 0 };
@@ -249,7 +255,7 @@ pub(super) fn by_two(f: &mut Func) {
                             addr.disp += on(v) * scale;
                         }
                     }
-                    if n == 1 {
+                    if n >= 1 {
                         one.uses_mut().into_iter().for_each(|v| *v = *names.get(v).unwrap_or(v));
                         one.defs_mut().into_iter().for_each(|v| *v = *names.get(v).unwrap_or(v));
                     }
@@ -259,7 +265,7 @@ pub(super) fn by_two(f: &mut Func) {
         };
         let (first, second) = (round(0), round(1));
         // (nothing stored, and what's carried on from round to round read and written by one instruction: each beside its other)
-        let beside = !ins.iter().any(|i| matches!(i, Ins::Store { .. } | Ins::MemBin { .. }))
+        let beside = !ins.iter().any(Ins::stores)
             && ins.iter().enumerate().filter(|(i, _)| *i != at).flat_map(|(i, one)| one.defs().into_iter().map(move |d| (i, d))).filter(|(_, d)| !names.contains_key(d) && !copies.contains(d)).all(|(i, d)| {
                 ins.iter().enumerate().all(|(k, other)| k == i || !other.writes(d) && !other.reads(d))
             });
@@ -272,6 +278,8 @@ pub(super) fn by_two(f: &mut Func) {
             renamed(f, &all, &stays).unwrap_or(all)
         };
         both.push(Ins::Bin { op: BinOp::Add, wide, dst: counter, a: counter, b: Op::I(2 * by) });
+        let mut four: Vec<Ins> = (0..4).flat_map(&round).collect();
+        four.push(Ins::Bin { op: BinOp::Add, wide, dst: counter, a: counter, b: Op::I(4 * by) });
 
         let weight = f.blocks[b].weight;
         let less = (weight / 8).max(1);
@@ -285,7 +293,7 @@ pub(super) fn by_two(f: &mut Func) {
                 two
             }
             _ => {
-                let (enter, last) = (two + 1, two + 2);
+                let (mut enter, last) = (two + 1, two + 2);
                 // (whether there's a second round, just as the loop would find out)
                 let next = f.fresh(wide, false);
                 let mut start = vec![Ins::Bin { op: BinOp::Add, wide, dst: next, a: counter, b: Op::I(by) }];
@@ -302,6 +310,23 @@ pub(super) fn by_two(f: &mut Func) {
                 f.blocks.push(Block { ins: start, term, weight: less });
                 f.blocks.push(Block { ins: Vec::new(), term: test(bound.clone(), b, out), weight: less });
                 new = vec![enter, two, last];
+                if let (true, Op::R(to)) = (waits, &bound) {
+                    // (four at once first, as long as there are as many: how many are left is above 0, and a number without a
+                    // sign, however far from each other the two are; the counter and 3 may be past the last int)
+                    let (many, four_at_once, rest) = (last + 1, last + 2, last + 3);
+                    let (rounds, limit) = (f.fresh(wide, false), f.fresh(wide, false));
+                    let start = vec![
+                        Ins::Bin { op: BinOp::Sub, wide, dst: rounds, a: *to, b: Op::R(counter) },
+                        Ins::Bin { op: BinOp::Add, wide, dst: limit, a: *to, b: Op::I(-3 * by) },
+                    ];
+                    let term = Term::Br { cc: Cc::Ae, wide, cmp: Cmp::Regs(rounds, Op::I(4)), yes: four_at_once, no: enter };
+                    f.blocks.push(Block { ins: start, term, weight: less });
+                    f.blocks.push(Block { ins: four, term: test(Op::R(limit), four_at_once, rest), weight });
+                    f.blocks.push(Block { ins: Vec::new(), term: test(bound.clone(), enter, out), weight: less });
+                    f.blocks[two].weight = less;
+                    new = vec![many, four_at_once, rest, enter, two, last];
+                    enter = many;
+                }
                 enter
             }
         };

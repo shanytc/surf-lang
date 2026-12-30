@@ -40,7 +40,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
                 last[*b] = i;
                 last[*one] = i;
             }
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => last[*a] = i,
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Abs(a) | LanesOf::Running(_, a) => last[*a] = i,
             LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Number(_) | LanesOf::Counter | LanesOf::Held(_) | LanesOf::Ramp(_) | LanesOf::Lag => {}
         }
     }
@@ -77,7 +77,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
             LanesOf::Mask { b, .. } => Some(*b).filter(|b| done(*b)),
             LanesOf::Joined(_, a, b, _) => [*a, *b].into_iter().find(|v| done(*v)),
             LanesOf::Chosen { mask, then, otherwise } => [*otherwise, *then, *mask].into_iter().find(|v| done(*v)),
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => Some(*a).filter(|a| done(*a)),
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Abs(a) | LanesOf::Running(_, a) => Some(*a).filter(|a| done(*a)),
             _ => None,
         };
         reg[i] = match given {
@@ -95,7 +95,7 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
                 over(*b);
             }
             LanesOf::Chosen { mask, then, otherwise } => [mask, then, otherwise].into_iter().for_each(|v| over(*v)),
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => over(*a),
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Abs(a) | LanesOf::Running(_, a) => over(*a),
             _ => {}
         }
         // (one nothing uses)
@@ -234,6 +234,23 @@ impl Lower<'_, '_> {
                 if (a, b) == (otherwise, then) {
                     return valued(plan, LanesOf::Bin(other, a, b));
                 }
+            }
+        }
+        // (`x` or `0 - x`, whichever isn't below 0)
+        if let LanesOf::Mask { cc, a, b } = plan.values[mask]
+            && plan.size == 4
+        {
+            let less = |plan: &Plan<'e>, v: usize, x: usize| matches!(plan.values[v], LanesOf::Bin(VBin::Sub, n, y) if y == x && zero(plan, n));
+            let (x, below) = match cc {
+                Cc::L | Cc::Le if zero(plan, b) => (a, true),
+                Cc::G | Cc::Ge if zero(plan, b) => (a, false),
+                Cc::G | Cc::Ge if zero(plan, a) => (b, true),
+                Cc::L | Cc::Le if zero(plan, a) => (b, false),
+                _ => (mask, false),
+            };
+            let (negative, positive) = if below { (then, otherwise) } else { (otherwise, then) };
+            if positive == x && less(plan, negative, x) {
+                return valued(plan, LanesOf::Abs(x));
             }
         }
         if zero(plan, otherwise) {
@@ -444,7 +461,7 @@ pub(super) fn valued<'e>(plan: &mut Plan<'e>, value: LanesOf<&'e Expr>) -> usize
         (LanesOf::Number(a), LanesOf::Number(b)) => a == b,
         (LanesOf::Load(a), LanesOf::Load(b)) => a == b,
         (LanesOf::Shift { way, a, by }, LanesOf::Shift { way: w, a: c, by: k }) => way == w && a == c && by == k,
-        (LanesOf::Not(a), LanesOf::Not(b)) | (LanesOf::Root(a), LanesOf::Root(b)) => a == b,
+        (LanesOf::Not(a), LanesOf::Not(b)) | (LanesOf::Root(a), LanesOf::Root(b)) | (LanesOf::Abs(a), LanesOf::Abs(b)) => a == b,
         (LanesOf::Mask { cc, a, b }, LanesOf::Mask { cc: k, a: c, b: d }) => cc == k && a == c && b == d,
         (LanesOf::Joined(op, a, b, n), LanesOf::Joined(p, c, d, m)) => op == p && a == c && b == d && n == m,
         (LanesOf::Chosen { mask, then, otherwise }, LanesOf::Chosen { mask: m, then: t, otherwise: o }) => mask == m && then == t && otherwise == o,

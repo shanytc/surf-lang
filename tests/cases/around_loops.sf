@@ -1,0 +1,167 @@
+// What comes before and after a loop done several elements at a time, and what's kept in registers over it.
+fn add(a: list[int], b: list[int], c: list[int], n: int) {
+    for i in 0..n { c[i] = a[i] + b[i]; }
+}
+fn least(a: list[int], c: list[int], n: int, k: int) {
+    for i in 0..n { c[i] = if a[i] < k { a[i] } else { k }; }
+}
+fn most(a: list[int], b: list[int], c: list[int], n: int) {
+    for i in 0..n { if a[i] > b[i] { c[i] = a[i]; } else { c[i] = b[i]; } }
+}
+fn apart(a: list[int], b: list[int], n: int) -> int {
+    let s = 0;
+    for i in 0..n { let d = a[i] - b[i]; if d < 0 { d = 0 - d; } s += d; }
+    return s;
+}
+fn without_sign(a: list[int], c: list[int], n: int) {
+    for i in 0..n { let d = a[i]; if d > 0 { c[i] = d; } else { c[i] = 0 - d; } }
+}
+fn turned(a: list[f64], c: list[f64], n: int) {
+    for i in 0..n { c[i] = a[n - 1 - i]; }
+}
+fn fill(c: list[f32], n: int, k: f32) {
+    for i in 0..n { c[i] = k; }
+}
+fn hash(a: list[u8], from: int, to: int) -> u32 {
+    let h: u32 = 2166136261;
+    for i in from..to { h = (h ^ a[i] as u32) * 16777619; }
+    return h;
+}
+fn far_hash(a: list[u8], from: int, to: int, less: int) -> u32 {
+    let h: u32 = 2166136261;
+    for i in from..to { h = (h ^ a[i - less] as u32) * 16777619; }
+    return h;
+}
+fn sum(a: list[int], n: int) -> u32 {
+    let s: u32 = 0;
+    for i in 0..n { s = s * 31 + a[i] as u32; }
+    return s;
+}
+fn moved_on(c: *f64, a: *f64, n: int, k: f64) { for i in 0..n { c[i + 1] = a[i] * k; } }
+fn moved_on32(c: *f32, a: *f32, n: int, k: f32) { for i in 0..n { c[i + 1] = a[i] * k; } }
+fn moved(c: *f64, a: *f64, n: int) { for i in 0..n { c[i + 1] = a[i]; } }
+fn halved(c: list[f64], a: list[f64], n: int) { for i in 0..n { c[i + 1] = a[i] * 0.5; } }
+fn raised(c: list[int], a: list[int], n: int) { for i in 0..n { c[i + 1] = a[i] + 3; } }
+fn how_far(a: list[int], b: list[int], c: list[int], n: int) -> int {
+    let i = 0;
+    while i < n { c[i] = a[i] * 3 - b[i]; i += 1; }
+    return i;
+}
+
+fn main() {
+    let a: list[int] = [];
+    let b: list[int] = [];
+    let c: list[int] = [];
+    let u: list[u8] = [];
+    let x: list[f64] = [];
+    let y: list[f64] = [];
+    let f: list[f32] = [];
+    for i in 0..64 {
+        a.push((i * 7919) % 1009 - 500);
+        b.push((i * 104729) % 997 - 400);
+        c.push(0);
+        u.push(((i * 37) % 251) as u8);
+        x.push(i as f64 * 1.25 - 7.5);
+        y.push(0.0);
+        f.push(0.0);
+    }
+
+    // remainders and quotients of numbers from 0 up, and of any
+    let s = 0;
+    for r in 0..5000 {
+        s = (s * 7 + r % 1000 + 1) % 1000003;
+        s = (s * 3 + r % 7 + r div 7) % 1000003;
+        s = (s * 5 + (r * 401) % 641) % 1000003;
+        let any = (r - 2500) * 858993;
+        s = (s * 3 + any % 1000 + any % 7 - any div 1000) % 1000003;
+    }
+    printf("%d\n", s);
+
+    // taken from a number that has all the bits, one that hasn't, and -1
+    let t = 0;
+    for r in 0..300 {
+        t = (t * 5 + (1199 - (r & 1)) + (255 - (r & 255)) * 3) % 1000003;
+        t = (t * 5 + (6 - (r & 3)) + (-1 - (r & 7)) * 3 + (8 - (r & 7))) % 1000003;
+    }
+    printf("%d\n", t);
+
+    for n in 0..41 {
+        // each length, over a list of its own and over what it's read from
+        add(a, b, c, n);
+        let one = sum(c, 64);
+        let p: list[int] = [];
+        let q: list[int] = [];
+        for i in 0..64 { p.push(a[i]); q.push(b[i]); }
+        add(p, q, p, n);
+        let two = sum(p, 64);
+        add(p, q, q, n);
+        let three = sum(q, 64);
+        add(p, p, p, n);
+        let four = sum(p, 64);
+        printf("%d: %u %u %u %u\n", n, one, two, three, four);
+
+        least(a, c, n, 100);
+        let five = sum(c, 64);
+        least(p, p, n, 50);
+        let six = sum(p, 64);
+        most(a, b, c, n);
+        let seven = sum(c, 64);
+        most(p, q, q, n);
+        let eight = sum(q, 64);
+        most(p, p, p, n);
+        printf("%u %u %u %u %u %d\n", five, six, seven, eight, sum(p, 64), apart(a, b, n));
+
+        without_sign(a, c, n);
+        let nine = sum(c, 64);
+        without_sign(p, p, n);
+        printf("%u %u %d\n", nine, sum(p, 64), how_far(a, b, c, n));
+
+        printf("%u %u %u\n", hash(u, 0, n), hash(u, n div 2, n), hash(u, n, 3));
+        printf("%u\n", far_hash(u, 2147483647 - n, 2147483647, 2147483647 - n));
+    }
+
+    // totals of real numbers, over loops that use the registers they could be in
+    let (t1, t2, t3, t4, t5, t6, t7, t8) = (0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5);
+    for r in 0..100 {
+        let n = r % 40 + 1;
+        turned(x, y, n);
+        t1 = t1 * 0.5 + y[n - 1];
+        t2 = t2 * 0.25 + y[0];
+        fill(f, n, (r % 5) as f32);
+        t3 = t3 * 0.75 + f[n - 1] as f64;
+        t4 = t4 + t1 * 0.125;
+        most(a, b, c, n);
+        t5 = t5 * 0.5 + c[n - 1] as f64;
+        t6 = t6 - t2;
+        t7 = t7 * 0.5 + apart(a, b, n) as f64;
+        t8 = t8 + t3;
+    }
+    printf("%.9f %.9f %.9f %.9f %.9f %.9f %.9f %.9f\n", t1, t2, t3, t4, t5, t6, t7, t8);
+
+    // each round reads what the one before wrote, where one array is both
+    let v: [f64; 64];
+    let w: [f32; 64];
+    for n in 0..30 {
+        for i in 0..64 { v[i] = i as f64 * 1024.0 + 4096.0; w[i] = i as f32 * 512.0 + 2048.0; }
+        moved_on(&v[0], &v[0], n, 0.5);
+        moved_on32(&w[0], &w[0], n, 0.5);
+        for i in 0..32 { printf("%.17g %.9g ", v[i], w[i] as f64); }
+        moved(&v[0], &v[0], n);
+        moved_on(&v[32], &v[0], n, 0.25);
+        let r: list[f64] = [];
+        let q: list[int] = [];
+        for i in 0..32 { r.push(v[i + 32] + i as f64); q.push(i * 100); }
+        halved(r, r, n);
+        raised(q, q, n);
+        for i in 0..32 { printf("%.17g %.17g %d ", v[i], r[i], q[i]); }
+        printf("\n");
+    }
+
+    // the least int has no number without its sign
+    let e: list[int] = [];
+    let g: list[int] = [];
+    for i in 0..20 { e.push(-2147483647 - 1 + (i div 3)); g.push(0); }
+    without_sign(e, g, 20);
+    for i in 0..20 { printf("%d ", g[i]); }
+    printf("\n");
+}

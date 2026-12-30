@@ -260,24 +260,107 @@ fn float_allocatable(f: &Func) -> u32 {
 /// Every vector register.
 const ALL_XMM: u32 = 0xFFFF << XMM;
 
-/// The vector registers the vector loops of `f` use, read from their code: it's written once to look at, and thrown away.
+/// The vector registers the vector loops of `f` use.
 fn kernels_registers(cg: &mut CodeGen, f: &Func, reg: &[u8], slot_at: &[i64]) -> u32 {
     let mut found = 0;
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
-        let Ins::Vector(k) = ins else { continue };
-        let (start, labels) = (cg.out.len(), cg.labels);
-        let (unclean, natural, bytes) = (vec![true; f.wide.len()], vec![false; f.wide.len()], vec![false; f.wide.len()]);
-        Emit { cg, f, reg, unclean, natural, slot_at: slot_at.to_vec(), frame: 0, saved: Vec::new(), saved_xmm: Vec::new(), compared: None, windows: true, tail: false, in_tail: false, xmm0_zero: false, bytes }.kernel(k);
-        cg.labels = labels;
-        // (`xmm7`, `ymm7` and `zmm7` are one)
-        for (at, _) in cg.out[start..].match_indices("mm") {
-            let digits: String = cg.out[start + at + 2..].chars().take_while(char::is_ascii_digit).collect();
-            if let Ok(n @ 0..=15) = digits.parse::<u8>() {
-                found |= bit(XMM + n);
+        if let Ins::Vector(k) = ins {
+            let these = kernel_registers(cg, f, reg, slot_at, k);
+            // (what was said of it before registers were chosen holds: values are kept in the others)
+            let mut read = Few::new();
+            k.uses(&mut read);
+            let read = read.iter().filter(|v| reg[**v] != NONE).fold(0, |m, v| m | bit(reg[*v]));
+            assert!(k.changes == 0 || these & !(k.changes | read) == 0, "internal error: a vector loop uses other registers than it said");
+            found |= these;
+        }
+    }
+    found
+}
+
+/// Has each vector loop of `f` say which vector registers it uses, for what's kept in others while it runs: a sum of doubles that
+/// goes on through a program's loops needn't go to memory and back for each. (Which they are doesn't depend on those the values
+/// around it get.)
+fn kernels_changes(cg: &mut CodeGen, f: &mut Func) {
+    let reg: Vec<u8> = f.float.iter().map(|float| if *float { XMM } else { RAX }).collect();
+    if !f.float.contains(&true) {
+        return;
+    }
+    let slot_at = vec![0; f.slots.len()];
+    for b in f.order.clone() {
+        for at in 0..f.blocks[b].ins.len() {
+            let Ins::Vector(k) = &f.blocks[b].ins[at] else { continue };
+            let changes = kernel_registers(cg, f, &reg, &slot_at, k) | 0b111 << (XMM + 13);
+            if let Ins::Vector(k) = &mut f.blocks[b].ins[at] {
+                k.changes = changes;
             }
         }
-        cg.out.truncate(start);
     }
+}
+
+/// Finds the vector loops of `f` after which nothing reads where the counter got to: it isn't written then.
+fn counters_unread(f: &mut Func) {
+    if !f.order.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| matches!(ins, Ins::Vector(_)))) {
+        return;
+    }
+    let ends = liveness(f);
+    for b in f.order.clone() {
+        let mut live = ends[b].clone();
+        let mut leaves = None;
+        if let Some(Ins::Vector(k)) = f.blocks[b].ins.last()
+            && k.finishes
+        {
+            // (the test of whether the counter is below the loop's end: here, or where it's gone on to)
+            let test = match f.blocks[b].term {
+                Term::Jmp(to) if f.blocks[to].ins.is_empty() => &f.blocks[to].term,
+                ref term => term,
+            };
+            let out = match test {
+                Term::Br { cc: Cc::L, cmp: Cmp::Regs(counter, _), no, .. } if *counter == k.counter_out => Some(*no),
+                Term::Br { cc: Cc::Ge, cmp: Cmp::Regs(counter, _), yes, .. } if *counter == k.counter_out => Some(*yes),
+                _ => None,
+            };
+            leaves = out.filter(|out| {
+                let mut live = ends[*out].clone();
+                f.blocks[*out].term.each_use(|v| put(&mut live, v));
+                for ins in f.blocks[*out].ins.iter().rev() {
+                    ins.defs().iter().for_each(|d| take(&mut live, *d));
+                    ins.each_use(|v| put(&mut live, v));
+                }
+                !has(&live, k.counter_out)
+            });
+        }
+        let block = &mut f.blocks[b];
+        if let Some(Ins::Vector(k)) = block.ins.last_mut() {
+            k.leaves = leaves;
+        }
+        block.term.each_use(|v| put(&mut live, v));
+        for ins in block.ins.iter_mut().rev() {
+            if let Ins::Vector(k) = ins {
+                k.unread = !has(&live, k.counter_out);
+            }
+            for d in ins.defs() {
+                take(&mut live, d);
+            }
+            ins.each_use(|v| put(&mut live, v));
+        }
+    }
+}
+
+/// The vector registers vector loop `k` of `f` uses, read from its code: it's written once to look at, and thrown away.
+fn kernel_registers(cg: &mut CodeGen, f: &Func, reg: &[u8], slot_at: &[i64], k: &Kernel) -> u32 {
+    let mut found = 0;
+    let (start, labels) = (cg.out.len(), cg.labels);
+    let (unclean, natural, bytes) = (vec![true; f.wide.len()], vec![false; f.wide.len()], vec![false; f.wide.len()]);
+    Emit { cg, f, reg, unclean, natural, slot_at: slot_at.to_vec(), frame: 0, saved: Vec::new(), saved_xmm: Vec::new(), compared: None, windows: true, tail: false, in_tail: false, xmm0_zero: false, bytes, leaving: None }.kernel(k);
+    cg.labels = labels;
+    // (`xmm7`, `ymm7` and `zmm7` are one)
+    for (at, _) in cg.out[start..].match_indices("mm") {
+        let digits: String = cg.out[start + at + 2..].chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(n @ 0..=15) = digits.parse::<u8>() {
+            found |= bit(XMM + n);
+        }
+    }
+    cg.out.truncate(start);
     found
 }
 
@@ -1005,6 +1088,14 @@ impl Ins {
         matches!(self, Ins::Load { .. } | Ins::FLoad { .. } | Ins::BinMem { .. } | Ins::FBinMem { .. })
     }
 
+    /// Whether it can write to memory: what's read from there before it can't be read after it.
+    fn stores(&self) -> bool {
+        matches!(
+            self,
+            Ins::Store { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::MemBin { .. } | Ins::Move16 { .. } | Ins::Fill { .. } | Ins::Utf8 { .. } | Ins::Call { .. } | Ins::Params(_) | Ins::Vector(_) | Ins::Wide(_)
+        )
+    }
+
     /// Whether `v` is written.
     fn writes(&self, v: V) -> bool {
         self.defs().iter().any(|d| *d == v)
@@ -1655,7 +1746,7 @@ fn lane_rounds<S>(values: &[LanesOf<S>]) -> Vec<bool> {
             LanesOf::Splat(_) | LanesOf::Number(_) | LanesOf::Ramp(_) => false,
             LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Ones { a, b, .. } | LanesOf::Joined(_, a, b, _) => rounds[*a] || rounds[*b],
             LanesOf::Chosen { mask, then, otherwise } => rounds[*mask] || rounds[*then] || rounds[*otherwise],
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => rounds[*a],
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Abs(a) | LanesOf::Running(_, a) => rounds[*a],
         };
     }
     rounds
@@ -1780,6 +1871,8 @@ enum LanesOf<S> {
     Not(usize),
     /// the square root
     Root(usize),
+    /// (32-bit ints) without its sign
+    Abs(usize),
     /// a variable's sum as it is after each lane's part of this value is added, one lane after another (`s += a[i]; c[i] = s;`): of
     /// the fold that has this value, which keeps the sum so far in every lane
     Running(VBin, usize),
@@ -1814,7 +1907,7 @@ impl<S> LanesOf<S> {
         match self {
             LanesOf::Bin(_, a, b) | LanesOf::Plain(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Joined(_, a, b, _) => [a, b].into_iter().for_each(f),
             LanesOf::Ones { a, b, one, .. } | LanesOf::Chosen { mask: a, then: b, otherwise: one } => [a, b, one].into_iter().for_each(f),
-            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Running(_, a) => f(a),
+            LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Abs(a) | LanesOf::Running(_, a) => f(a),
             LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Counter | LanesOf::Number(_) | LanesOf::Held(_) | LanesOf::Ramp(_) | LanesOf::Lag => {}
         }
     }
@@ -1930,6 +2023,17 @@ struct Kernel {
     to_end: Option<Vec<usize>>,
     /// what the counter is before the first round, if that's known
     start: Option<i64>,
+    /// there's at least one round before the last one: that was tested before it (with `to_end`)
+    several: bool,
+    /// nothing reads where the counter got to (see `counters_unread`)
+    unread: bool,
+    /// after the last one (see `to_end`) nothing's left of the loop; and where it goes on to from there, where that's known and
+    /// doesn't read the counter: no need to work out where it got to, and to test that it's the end
+    finishes: bool,
+    leaves: Option<B>,
+    /// the vector registers its code writes to, found right before registers are chosen (see `kernels_changes`); 0: not known,
+    /// all of them
+    changes: u32,
 }
 
 impl Kernel {
@@ -1989,7 +2093,10 @@ impl Kernel {
         } else {
             1
         };
-        if self.halves.is_some() { turns & !1 } else { turns }
+        let turns = if self.halves.is_some() { turns & !1 } else { turns };
+        // (as many rounds as there are, known here, and too few for two turns: see `Emit::kernel`)
+        let few = |last: &Op| matches!((self.start, last), (Some(start), Op::I(last)) if start + (2 * turns as i64 - 1) * self.lanes > *last);
+        if !self.twice && self.lasts.iter().any(few) { 1 } else { turns }
     }
 
     /// The registers of the values and the first of the folds' (see `lanes::registers`).
@@ -4543,8 +4650,12 @@ struct Lower<'c, 'a> {
     /// the number the counter of the loop about to be done several elements at a time starts
     /// from, if it's one (see `vectorized`)
     vector_start: Option<i64>,
+    /// what the counters of loops without their lists' checks start from, where that's a number (see `stmt_in`)
+    handed_on: HashMap<String, i64>,
     /// what comes after the loop whose rounds are being made: where they go on if they've done all of it
     after_all: Option<B>,
+    /// where to go on from rounds after which a few elements are left, and only if two arrays turn out to be one: the loop itself
+    after_most: Option<B>,
     /// whether the rounds made last leave nothing to those that come after them
     did_all: bool,
     /// how many rounds with AVX2 are worth asking for: `WORTH_ASKING`, or one where no others come after them
@@ -4646,7 +4757,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             free_choices: false,
             heap_child: None,
             innermost: Vec::new(),
-            vector_start: None, after_all: None, did_all: false, worth_asking: WORTH_ASKING,
+            vector_start: None, handed_on: HashMap::default(), after_all: None, after_most: None, did_all: false, worth_asking: WORTH_ASKING,
             within: false,
             exit: 0,
             result: 0,
@@ -7352,7 +7463,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         const FAR: usize = 24;
         for node in nodes[..at].iter().rev().take(FAR) {
             match node {
-                IRNode::Assign { name, value } => match (number(value), value) {
+                IRNode::Assign { name, value } => match (number(value).or_else(|| self.handed_on.get(name).copied().filter(|_| matches!(value, Expr::Variable(_)))), value) {
                     (Some(c), _) => {
                         if !starts.contains_key(name) && !unknown.contains(name) && !same.iter().any(|(to, _)| *to == name) {
                             starts.insert(name.clone(), c);
@@ -7739,6 +7850,16 @@ impl<'c, 'a> Lower<'c, 'a> {
             let (l, r) = (self.expr(&a), self.expr(&b));
             return self.compare(cc, false, l, r);
         }
+        // (`1199 - (i & 1)`: the bits taken away are all there, so they're turned round)
+        if *op == Token::Minus
+            && (&lt, &rt) == (&Ty::Int, &Ty::Int)
+            && let (Some(from), Expr::Binary { op: Token::Ampersand, right: mask, .. }) = (CodeGen::constant(left), right)
+            && let Some(mask) = CodeGen::constant(mask)
+            && mask >= 0
+            && from & mask == mask
+        {
+            return self.binary(right, &Token::Caret, left, at);
+        }
         // (a pointer moved by a product: see `far`)
         let moved = matches!(op, Token::Plus | Token::Minus) && lt.is_ptr() != rt.is_ptr();
         let mut side = |e: &Expr| match e {
@@ -7973,7 +8094,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.emit(Ins::Mov { dst: counter, src: Op::I(0) });
                     let cpu = Cpu::Avx2;
                     self.depth += 1;
-                    self.emit(Ins::Vector(Box::new(Kernel { cpu, size: 8, held: 8, real: false, lanes: 4, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(whole / 32 * 4 - 4)], arrays, values, stores: vec![(0, 0)], folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None, lag: None, parts: Vec::new(), to_end: None, start: None })));
+                    self.emit(Ins::Vector(Box::new(Kernel { cpu, size: 8, held: 8, real: false, lanes: 4, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(whole / 32 * 4 - 4)], arrays, values, stores: vec![(0, 0)], folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None, lag: None, parts: Vec::new(), to_end: None, start: None, several: false, unread: false, finishes: false, leaves: None, changes: 0 })));
                     self.depth -= 1;
                     if whole % 32 != 0 {
                         let from = from.as_ref().map(|(base, disp)| Addr::at(base.clone(), disp + whole - 16));
@@ -10927,7 +11048,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let swaps = self.v(false);
         self.emit(Ins::Mov { dst: swaps, src: Op::I(0) });
         let folds = vec![Folded { how: Fold::Sum, value: 0, from: swaps, to: swaps }];
-        self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: 4, held: 4, real: false, lanes: 1, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![limit], arrays: vec![Addr::at(base, disp)], values: vec![Lanes::Load(0)], stores: vec![(0, 0)], folds, pass: Some(pass.cc), twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None, lag: None, parts: Vec::new(), to_end: None, start: None })));
+        self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: 4, held: 4, real: false, lanes: 1, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![limit], arrays: vec![Addr::at(base, disp)], values: vec![Lanes::Load(0)], stores: vec![(0, 0)], folds, pass: Some(pass.cc), twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None, lag: None, parts: Vec::new(), to_end: None, start: None, several: false, unread: false, finishes: false, leaves: None, changes: 0 })));
         for (name, k) in &pass.adds {
             let old = self.read(name);
             let old = self.reg(old, false);
@@ -11310,6 +11431,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 LanesOf::Shift { way, a, by } => Lanes::Shift { way: *way, a: *a, by: *by },
                 LanesOf::Not(a) => Lanes::Not(*a),
                 LanesOf::Root(a) => Lanes::Root(*a),
+                LanesOf::Abs(a) => Lanes::Abs(*a),
                 LanesOf::Running(op, a) => Lanes::Running(*op, *a),
                 LanesOf::Mask { cc, a, b } => Lanes::Mask { cc: *cc, a: *a, b: *b },
                 LanesOf::Ones { cc, a, b, one } => Lanes::Ones { cc: *cc, a: *a, b: *b, one: *one },
@@ -11413,17 +11535,21 @@ impl<'c, 'a> Lower<'c, 'a> {
         let from_end: Vec<bool> = (0..plan.refs.len()).map(|n| plan.from_end(n)).collect();
         let back = from_end.contains(&true).then(|| self.v(true));
         let mut given = Vec::new();
-        let mut kernel = Kernel { cpu: self.cg.cpu, size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds, pass: None, twice, lone: kind == Which::After || plan.lane != 0 && runtime::is_runtime(&self.inlining[0]), in_line, from_end: from_end.clone(), back, halves: None, stops: Vec::new(), stopped: None, lag: None, parts: Vec::new(), to_end: None, start: None };
+        let mut kernel = Kernel { cpu: self.cg.cpu, size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds, pass: None, twice, lone: kind == Which::After || plan.lane != 0 && runtime::is_runtime(&self.inlining[0]), in_line, from_end: from_end.clone(), back, halves: None, stops: Vec::new(), stopped: None, lag: None, parts: Vec::new(), to_end: None, start: None, several: false, unread: false, finishes: false, leaves: None, changes: 0 };
         kernel.lag = plan.lag;
         kernel.parts = parts;
         if to_end.is_some() {
+            // (three rounds or more were asked for, see above, by the loop's limit)
+            kernel.several = kind == Which::Wider && self.worth_asking >= 2 && kernel.lasts.len() == 1;
+            kernel.finishes = kernel.lasts.len() == 1 && kernel.parts.is_empty() && kernel.folds.is_empty() && plan.stops.is_empty();
             kernel.lasts = self.least_of(&kernel.lasts);
         }
         // (the counter isn't where it started after rounds with AVX2, if they leave any)
         kernel.start = start.filter(|start| (0..1 << 30).contains(start) && (kind != Which::After || self.did_all));
         // (then nothing's left for fewer lanes or for the loop itself: past them)
         let all = self.after_all.is_some() && to_end.as_ref().is_some_and(|same| same.is_empty() && kernel.parts.is_empty());
-        self.did_all = all;
+        let almost = kind == Which::Wider && self.after_most.is_some() && to_end.is_some() && kernel.parts.is_empty();
+        self.did_all = all || almost;
         kernel.to_end = to_end;
         if !plan.stops.is_empty() {
             kernel.stops.clone_from(&plan.stops);
@@ -11481,12 +11607,12 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.compare_branch(Cc::Ge, false, Op::R(counter), Op::I(last + lanes), done, tail);
             self.start(tail);
             self.emit(Ins::Mov { dst: counter, src: Op::I(last) });
-            self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(last)], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end, back: again_back, halves: None, stops: Vec::new(), stopped: None, lag: None, parts: Vec::new(), to_end: None, start: None })));
+            self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: plan.size, held: size, real: plan.real, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(last)], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end, back: again_back, halves: None, stops: Vec::new(), stopped: None, lag: None, parts: Vec::new(), to_end: None, start: None, several: false, unread: false, finishes: false, leaves: None, changes: 0 })));
             self.jump(done);
             self.start(done);
         }
         self.depth -= 1;
-        self.jump(self.after_all.filter(|_| all).unwrap_or(skip));
+        self.jump(self.after_all.filter(|_| all).or(self.after_most.filter(|_| almost)).unwrap_or(skip));
         self.start(skip);
         anywhere
     }
@@ -11640,7 +11766,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let rounds = self.block();
         self.jump(rounds);
         self.start(rounds);
-        self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: 8, held: 8, real: false, lanes, float: true, stride: step, store_at: plan.store_at.clone(), counter, counter_out: counter, lasts: vec![last], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None, lag: None, parts: Vec::new(), to_end: None, start: None })));
+        self.emit(Ins::Vector(Box::new(Kernel { cpu: self.cg.cpu, size: 8, held: 8, real: false, lanes, float: true, stride: step, store_at: plan.store_at.clone(), counter, counter_out: counter, lasts: vec![last], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None, twice: false, lone: false, in_line: None, from_end: Vec::new(), back: None, halves: None, stops: Vec::new(), stopped: None, lag: None, parts: Vec::new(), to_end: None, start: None, several: false, unread: false, finishes: false, leaves: None, changes: 0 })));
         self.depth -= 1;
         self.jump(skip);
         self.start(skip);
@@ -12282,6 +12408,17 @@ impl<'c, 'a> Lower<'c, 'a> {
     fn stmt_in(&mut self, nodes: &[IRNode], i: usize) -> Vec<(String, (i64, i64))> {
         let node = &nodes[i];
         let mut kept_after = Vec::new();
+        // (the copy of a loop through lists without their checks counts with a variable of its own, given what the loop's
+        // counter starts from: see `list_loops`)
+        if let IRNode::If { then_branch, .. } = node
+            && let Some(IRNode::Assign { name, value: Expr::Variable(counter) }) = then_branch.first()
+            && name.contains(crate::frontend::list_loops::NATURAL)
+        {
+            match self.starts(nodes, i).get(counter) {
+                Some(c) => self.handed_on.insert(name.clone(), *c),
+                None => self.handed_on.remove(name),
+            };
+        }
         // (a loop that only counts up to the 0 after text written in the code: its length)
         if let Some((n, length)) = self.text_length(nodes, i) {
             self.assign(&n, Op::I(length));
@@ -12432,13 +12569,15 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.within = block;
                     let out = self.block();
                     self.after_all = none.is_none().then_some(out);
+                    let rest = (none.is_none() && wide.is_some() && plan.is_some()).then(|| self.block());
+                    self.after_most = rest;
                     self.did_all = false;
                     if let Some(plan) = wide {
                         self.vector_start = starts.get(plan.counter).copied();
                         anywhere = self.for_avx2(|lower| lower.vectorized(plan, Which::Wider));
                     }
                     if let Some(plan) = plan {
-                        self.vector_start = starts.get(plan.counter).copied().filter(|_| !anywhere);
+                        self.vector_start = starts.get(plan.counter).copied().filter(|_| !anywhere || self.did_all);
                         self.vectorized(plan, kind);
                     }
                     self.within = false;
@@ -12449,6 +12588,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                     }
                     self.cg.cpu = cpu;
                     self.after_all = None;
+                    self.after_most = None;
+                    if let Some(rest) = rest {
+                        self.jump(rest);
+                        self.start(rest);
+                    }
                     self.one_at_a_time(node);
                     self.jump(out);
                     self.start(out);
@@ -17852,7 +17996,7 @@ fn known_zero(f: &mut Func) {
                     && body.iter().all(|x| {
                         f.blocks[*x].ins.iter().all(|ins| match ins {
                             Ins::Store { src: Op::I(0), .. } | Ins::Move16 { from: None, .. } | Ins::Fill { from: None, byte: 0, .. } => true,
-                            Ins::Store { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::MemBin { .. } | Ins::Move16 { .. } | Ins::Fill { .. } | Ins::Call { .. } | Ins::Vector(_) | Ins::Wide(_) | Ins::Params(_) | Ins::Utf8 { .. } => false,
+                            other if other.stores() => false,
                             other => other.uses().iter().all(|v| !alias.contains_key(v)) || matches!(other, Ins::Load { .. } | Ins::FLoad { .. }),
                         })
                     });
@@ -19084,7 +19228,7 @@ fn reuse(f: &mut Func) {
                     for x in &body {
                         for ins in &f.blocks[*x].ins {
                             written.extend(ins.defs());
-                            memory |= matches!(ins, Ins::Store { .. } | Ins::MemBin { .. } | Ins::FStore { .. } | Ins::Move16 { .. } | Ins::Fill { .. } | Ins::Call { .. } | Ins::Vector(_) | Ins::Wide(_));
+                            memory |= ins.stores();
                         }
                     }
                     let same = |a: &(Known, V), b: &(Known, V)| a.1 == b.1 && (a.0 == b.0 || matches!((&a.0, &b.0), (Known::Null(x), Known::Null(y)) if x == y));
@@ -19217,7 +19361,7 @@ fn reuse(f: &mut Func) {
             // taken, only a write to it, by name; any other place, any write or call but those)
             let private = |addr: &Addr| matches!(addr.base, Base::Slot(slot) if !addressed.contains(&slot));
             let written = match &ins {
-                Ins::Store { addr, .. } | Ins::MemBin { addr, .. } | Ins::FStore { addr, .. } | Ins::Move16 { to: addr, .. } => Some(addr),
+                Ins::Store { addr, .. } | Ins::MemBin { addr, .. } | Ins::FStore { addr, .. } | Ins::PairStore { addr, .. } | Ins::Move16 { to: addr, .. } => Some(addr),
                 _ => None,
             };
             let bytes = match &ins {
@@ -19240,7 +19384,8 @@ fn reuse(f: &mut Func) {
                 (_, Some(to)) if apart(read, size, to) => false,
                 (_, Some(to)) if private(to) => read.base == to.base,
                 (_, Some(_)) => !private(read),
-                _ => false,
+                // (a block of memory filled or copied: where it is is an address in a register)
+                (other, None) => other.stores() && !private(read),
             };
             let reads = known_reads;
             // (nor a number across a call: kept, it would take a register the function saves)
@@ -19453,8 +19598,7 @@ fn fuse_double(ins: &mut [Ins], at: usize, value: V, mem: FMem) -> bool {
     for next in &mut ins[at + 1..] {
         if !next.reads(value) {
             let kept = matches!(mem, FMem::Bits(_))
-                || !(matches!(next, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Move16 { .. } | Ins::Params(_) | Ins::Vector(_) | Ins::Wide(_) | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::Utf8 { .. } | Ins::Fill { .. })
-                    || next.defs().iter().any(|d| made_of.contains(d)));
+                || !(next.stores() || next.defs().iter().any(|d| made_of.contains(d)));
             if kept {
                 continue;
             }
@@ -19619,7 +19763,7 @@ fn fuse(f: &mut Func) {
                     reader = Some(j);
                     break;
                 }
-                if matches!(next, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Move16 { .. } | Ins::Params(_) | Ins::Vector(_) | Ins::Wide(_) | Ins::FStore { .. } | Ins::PairStore { .. }) || next.defs().iter().any(|d| made_of.contains(d)) {
+                if next.stores() || next.defs().iter().any(|d| made_of.contains(d)) {
                     break;
                 }
             }
@@ -19946,9 +20090,9 @@ impl Graph {
                             g.hints[*ret].push(hint(if f.float[*ret] { XMM } else { RAX }));
                         }
                     }
-                    // (a loop done in vector registers uses them all; a 16-byte move goes through xmm0)
+                    // (a loop done in vector registers uses those it says, or all; a 16-byte move goes through xmm0)
                     Ins::Vector(k) => {
-                        changed = ALL_XMM;
+                        changed = if k.changes == 0 { ALL_XMM } else { k.changes };
                         // (and the halves' registers are written while the rest are still read)
                         for d in k.halves.iter().flatten().chain(&k.back).chain(&k.stopped) {
                             for u in uses.iter().filter(|u| !f.float[**u]) {
@@ -20331,11 +20475,53 @@ impl Graph {
                         reg[u] = to;
                     }
                 }
+                changed |= reg[v] == from && self.settle_together(reg, v, &gain, allowed, f);
             }
             if !changed {
                 break;
             }
         }
+    }
+
+    /// A value and those it's copied from or to that are in its register, moved all at once to the register of one that's
+    /// copied from or to one of them: `i = 1199 - k`, copied to be checked as an index and made 64 bits, where one of the two
+    /// alone would leave as many moves. Whether that saved any.
+    fn settle_together(&self, reg: &mut [u8], v: V, gain: &dyn Fn(&[u8], V, u8) -> u64, allowed: &dyn Fn(V) -> u32, f: &Func) -> bool {
+        const MOST: usize = 12;
+        let from = reg[v];
+        let apart = |reg: &[u8], h: &Hint| if let Hint::Same(o) = h { Some(reg[*o]).filter(|r| *r != NONE && *r != from) } else { None };
+        // (each group is looked at once, for what one of them could be with)
+        let Some(to) = self.hints[v].iter().find_map(|h| apart(reg, h)) else { return false };
+        let mut group = vec![v];
+        let mut at = 0;
+        while at < group.len() {
+            for h in &self.hints[group[at]] {
+                if let Hint::Same(o) = h
+                    && reg[*o] == from
+                    && !group.contains(o)
+                {
+                    group.push(*o);
+                }
+            }
+            at += 1;
+            if group.len() > MOST {
+                return false;
+            }
+        }
+        if group.len() < 2 || f.small && (8..16).contains(&to) && from < 8 {
+            return false;
+        }
+        if group.iter().any(|m| allowed(*m) & bit(to) == 0 || ones(&self.with[*m]).any(|u| reg[u] == to)) {
+            return false;
+        }
+        let saves = |reg: &[u8], r: u8| group.iter().map(|m| gain(reg, *m, r)).sum::<u64>();
+        let before = saves(reg, from);
+        group.iter().for_each(|m| reg[*m] = to);
+        if saves(reg, to) > before {
+            return true;
+        }
+        group.iter().for_each(|m| reg[*m] = from);
+        false
     }
 }
 
@@ -20424,6 +20610,8 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
         // (a float: read and written as a double)
         let load = |dst: V| if float { Ins::FLoad { dst, addr: Addr::slot(slot), single: false } } else { Ins::Load { dst, addr: Addr::slot(slot), size, signed: true } };
         let store = |src: V| if float { Ins::FStore { addr: Addr::slot(slot), src, single: false } } else { Ins::Store { addr: Addr::slot(slot), src: Op::R(src), size } };
+        // (what a loop done in vector registers counts with is nothing after it: not kept)
+        let kept = f.blocks.iter().any(|block| block.term.reads(v) || block.ins.iter().any(|ins| ins.reads(v)));
         for b in 0..f.blocks.len() {
             let mut ins_out = Vec::new();
             for mut ins in std::mem::take(&mut f.blocks[b].ins) {
@@ -20461,7 +20649,7 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
                 }
                 ins.defs_mut().into_iter().filter(|d| **d == v).for_each(|d| *d = held);
                 ins_out.push(ins);
-                if set {
+                if set && kept {
                     ins_out.push(store(held));
                 }
             }
@@ -21006,15 +21194,18 @@ impl VectorCode {
             match op {
                 VBin::Mul => self.product(d, a, b, false),
                 VBin::Max | VBin::Min => {
-                    // where `a` is the one wanted, `a`; elsewhere `b`
+                    if a == b {
+                        return self.copy(d, a);
+                    }
+                    // where `a` is the one wanted, `a`; elsewhere `b` (either may be the other: `d` is `a` from here on)
+                    let (a, b) = if d == b { (b, a) } else { (a, b) };
                     let (high, low) = if op == VBin::Max { (a, b) } else { (b, a) };
                     self.line(format!("movdqa xmm15, xmm{high}"));
                     self.line(format!("pcmpgtd xmm15, xmm{low}"));
-                    self.line("movdqa xmm14, xmm15".to_string());
-                    self.line(format!("pand xmm14, xmm{a}"));
+                    self.copy(d, a);
+                    self.line(format!("pand xmm{d}, xmm15"));
                     self.line(format!("pandn xmm15, xmm{b}"));
-                    self.line("por xmm15, xmm14".to_string());
-                    self.line(format!("movdqa xmm{d}, xmm15"));
+                    self.line(format!("por xmm{d}, xmm15"));
                 }
                 _ => {
                     let word = match op {
@@ -21415,6 +21606,8 @@ struct Emit<'c, 'a, 'f> {
     unclean: Vec<bool>,
     /// (see `not_negative`)
     natural: Vec<bool>,
+    /// where the vector loop that's written goes on to after its last round (see `Kernel::leaves`)
+    leaving: Option<String>,
     /// where each place in the frame is, from rsp
     slot_at: Vec<i64>,
     /// the bytes the frame takes below the saved registers
@@ -21962,6 +22155,15 @@ impl Emit<'_, '_, '_> {
                 let kind = if size == 4 { "ps" } else { "pd" };
                 code.line(format!("{}sqrt{kind} {}, {}", if cpu == Cpu::Sse2 { "" } else { "v" }, reg(i), reg(place[*a])));
             }
+            // (every bit turned round where it's below 0, and 1 added there)
+            Lanes::Abs(a) if cpu == Cpu::Sse2 => {
+                code.line(format!("movdqa xmm15, {}", reg(place[*a])));
+                code.line("psrad xmm15, 31".to_string());
+                code.copy(i, place[*a]);
+                code.line(format!("pxor {}, xmm15", reg(i)));
+                code.line(format!("psubd {}, xmm15", reg(i)));
+            }
+            Lanes::Abs(a) => code.line(format!("vpabsd {}, {}", reg(i), reg(place[*a]))),
             Lanes::Bin(op, a, b) => {
                 // (in the register of the second, those that are the same either way round)
                 let turned = place[*b] == i;
@@ -22173,7 +22375,7 @@ impl Emit<'_, '_, '_> {
         // (the last round to the loop's end, and past what's done of less than one)
         let to_end = k.to_end.as_ref().filter(|same| same.iter().all(|n| self.kernel_array(k, *n).1 == self.kernel_array(k, k.stores[0].0).1));
         let (ending, ended, single) = (self.cg.new_label(), self.cg.new_label(), self.cg.new_label());
-        let strict = to_end.is_some_and(Vec::is_empty);
+        let strict = to_end.is_some();
         let end = |emit: &Self| if let Op::R(v) = k.lasts[0] { emit.r(v, 8).to_string() } else if let Op::I(c) = k.lasts[0] { c.to_string() } else { unreachable!("a limit") };
         // (there may be too little for one, but enough for less than one: see `parts`)
         if !k.parts.is_empty() {
@@ -22193,10 +22395,10 @@ impl Emit<'_, '_, '_> {
         let turns = k.turns(first_fold, self.f.small);
         if turns > 1 {
             let ahead = if k.halves.is_some() { 0 } else { (turns as i64 - 1) * k.lanes };
-            // (too little for one turn: straight on to the rounds one by one, with nothing set up for the others nor put together
-            // after them)
+            // (too little for two turns: straight on to the rounds one by one, with nothing set up for the others nor put together
+            // after them, which take longer than one turn is faster by)
             if !alone {
-                let more = (turns as i64 - 1) * k.lanes;
+                let more = (2 * turns as i64 - 1) * k.lanes;
                 for last in &k.lasts {
                     match (k.start, last) {
                         (Some(start), Op::R(v)) => {
@@ -22353,7 +22555,7 @@ impl Emit<'_, '_, '_> {
             // two cycles a round, not one: a sum twice the time)
             if let Some(same) = &k.in_line {
                 // (few rounds are done sooner than an array is lined up: 12 numbers of 64 bits in 3 rounds, or that and 4)
-                let few = self.cg.new_label();
+                let few = if k.several { top.clone() } else { self.cg.new_label() };
                 if let (Some(start), false) = (k.start, self.f.small) {
                     self.emit(&format!("cmp {}, {}", end(self), start + FEW_ROUNDS * k.lanes));
                     self.emit(&format!("jl {few}"));
@@ -22376,8 +22578,8 @@ impl Emit<'_, '_, '_> {
                     code.line(format!("{moving} {}, {}", element(self, array), reg(place[v])));
                 }
                 code.read_in_place(0);
-                self.on_to_a_line(k, width, &mut code, &if strict { format!("jge {ending}") } else { format!("jg {}", if to_end.is_some() { &ending } else { &done }) });
-                if !self.f.small {
+                self.on_to_a_line(k, width, &mut code, &if strict { format!("jge {ending}") } else { format!("jg {done}") });
+                if !self.f.small && !k.several {
                     if strict {
                         self.emit(&format!("jmp {top}"));
                     }
@@ -22389,7 +22591,7 @@ impl Emit<'_, '_, '_> {
                 }
             }
             // (one round alone is the last)
-            if strict && turns == 1 && k.in_line.is_none() {
+            if strict && turns == 1 && k.in_line.is_none() && !k.several {
                 if k.parts.is_empty() {
                     self.emit(&format!("cmp r11, {}", end(self)));
                 }
@@ -22482,18 +22684,39 @@ impl Emit<'_, '_, '_> {
             }
             if let Some(same) = to_end {
                 self.cg.place_label(&ending);
-                for array in same {
-                    self.if_same(k, (k.stores[0].0, *array), &done);
+                if !same.is_empty() {
+                    // (one whole round is left, or some of its elements are done: twice only where the arrays aren't one)
+                    // (every way here is right after r11 was compared with the last round's place)
+                    let whole = self.cg.new_label();
+                    self.emit(&format!("je {whole}"));
+                    for array in same {
+                        self.if_same(k, (k.stores[0].0, *array), &done);
+                    }
+                    self.cg.place_label(&whole);
                 }
-                self.emit(&format!("mov r11, {}", end(self)));
+                // (from the register the limit is in, where the counter isn't read after it)
+                let from = match k.lasts[0] {
+                    Op::R(last) if (k.unread || self.leaving.is_some()) && k.parts.is_empty() && k.lasts.len() == 1 => self.r(last, 8).to_string(),
+                    _ => {
+                        self.emit(&format!("mov r11, {}", end(self)));
+                        "r11".to_string()
+                    }
+                };
                 if let Some(back) = k.back {
-                    self.emit(&format!("mov {}, r11", self.r(back, 8)));
+                    self.emit(&format!("mov {}, {from}", self.r(back, 8)));
                     self.emit(&format!("neg {}", self.r(back, 8)));
                 }
                 for line in round {
-                    self.emit(&line);
+                    self.emit(&if from == "r11" { line } else { line.replace("r11", &from) });
                 }
-                self.emit(&format!("add r11, {}", k.lanes));
+                if let Some(out) = self.leaving.take() {
+                    if cpu != Cpu::Sse2 {
+                        self.emit("vzeroupper");
+                    }
+                    self.emit(&format!("jmp {out}"));
+                } else if !k.unread || !k.parts.is_empty() {
+                    self.emit(&format!("add r11, {}", k.lanes));
+                }
                 if !same.is_empty() || !k.parts.is_empty() {
                     self.emit(&format!("jmp {ended}"));
                 }
@@ -22570,7 +22793,9 @@ impl Emit<'_, '_, '_> {
                 _ => code.line(format!("{move_word} {}, xmm{acc}", self.r(fold.to, lane))),
             }
         }
-        code.line(format!("mov {}, r11d", self.r(k.counter_out, 4)));
+        if !k.unread {
+            code.line(format!("mov {}, r11d", self.r(k.counter_out, 4)));
+        }
         if cpu != Cpu::Sse2 {
             // (what comes after uses SSE's encodings, which are slow while the upper halves of
             // the registers hold anything)
@@ -22679,21 +22904,17 @@ impl Emit<'_, '_, '_> {
                 x = "r11d".to_string();
             }
             // (all 64 bits of rax: `a`, its upper half 0)
-            self.emit(&format!("mov eax, {x}"));
-            self.emit(&format!("imul rax, rax, {m}"));
+            if x == "r11d" {
+                self.emit(&format!("imul rax, r11, {m}"));
+            } else if self.unclean[a] {
+                self.emit(&format!("mov eax, {x}"));
+                self.emit(&format!("imul rax, rax, {m}"));
+            } else {
+                self.emit(&format!("imul rax, {}, {m}", self.r(a, 8)));
+            }
             self.emit(&format!("shr rax, {k}"));
             if rem {
-                self.emit(&format!("imul edx, eax, {d}"));
-                let to = self.r(dst, 4).to_string();
-                if to == x {
-                    self.emit(&format!("sub {to}, edx"));
-                } else if to == "edx" {
-                    self.emit("neg edx");
-                    self.emit(&format!("add edx, {x}"));
-                } else {
-                    self.emit(&format!("mov {to}, {x}"));
-                    self.emit(&format!("sub {to}, edx"));
-                }
+                self.less_the_quotient(dst, &x, d);
             } else if self.reg[dst] != RAX {
                 self.emit(&format!("mov {}, eax", self.r(dst, 4)));
             }
@@ -22714,17 +22935,7 @@ impl Emit<'_, '_, '_> {
                 self.emit("sub eax, edx");
             }
             if rem {
-                self.emit(&format!("imul edx, eax, {d}"));
-                let to = self.r(dst, 4).to_string();
-                if to == x {
-                    self.emit(&format!("sub {to}, edx"));
-                } else if to == "edx" {
-                    self.emit("neg edx");
-                    self.emit(&format!("add edx, {x}"));
-                } else {
-                    self.emit(&format!("mov {to}, {x}"));
-                    self.emit(&format!("sub {to}, edx"));
-                }
+                self.less_the_quotient(dst, &x, d);
             } else if self.reg[dst] != RAX {
                 self.emit(&format!("mov {}, eax", self.r(dst, 4)));
             }
@@ -22742,12 +22953,17 @@ impl Emit<'_, '_, '_> {
             self.emit(&format!("mov r11d, {x}"));
             x = "r11d".to_string();
         }
-        self.emit(&format!("movsxd rax, {x}"));
-        if sign {
-            self.emit(&format!("mov edx, {x}"));
-            self.emit("sar edx, 31");
+        // (one that's never below 0 is the same number in 64 bits, where the register's upper half is 0)
+        if positive && x != "r11d" && !self.unclean[a] {
+            self.emit(&format!("imul rax, {}, {m}", self.r(a, 8)));
+        } else {
+            self.emit(&format!("movsxd rax, {x}"));
+            if sign {
+                self.emit(&format!("mov edx, {x}"));
+                self.emit("sar edx, 31");
+            }
+            self.emit(&format!("imul rax, rax, {m}"));
         }
-        self.emit(&format!("imul rax, rax, {m}"));
         if adjust {
             self.emit("sar rax, 32");
             self.emit(&format!("{} eax, {x}", if d > 0 { "add" } else { "sub" }));
@@ -22765,22 +22981,24 @@ impl Emit<'_, '_, '_> {
             self.emit("add eax, edx");
         }
         if rem {
-            // `a` less the quotient times `d`, made where the result goes
-            self.emit(&format!("imul edx, eax, {d}"));
-            let to = self.r(dst, 4).to_string();
-            if to == x {
-                self.emit(&format!("sub {to}, edx"));
-            } else if to == "edx" {
-                self.emit("neg edx");
-                self.emit(&format!("add edx, {x}"));
-            } else {
-                self.emit(&format!("mov {to}, {x}"));
-                self.emit(&format!("sub {to}, edx"));
-            }
+            self.less_the_quotient(dst, &x, d);
             return;
         }
         if self.reg[dst] != RAX {
             self.emit(&format!("mov {}, eax", self.r(dst, 4)));
+        }
+    }
+
+    /// `dst` = `x` less the quotient in eax times `d`, made where the result goes: with the quotient times `-d` added to `x`,
+    /// two instructions wherever that is.
+    fn less_the_quotient(&mut self, dst: V, x: &str, d: i32) {
+        let to = self.r(dst, 4).to_string();
+        if to == x {
+            self.emit(&format!("imul edx, eax, {d}"));
+            self.emit(&format!("sub {to}, edx"));
+        } else {
+            self.emit(&format!("imul {to}, eax, {}", -d));
+            self.emit(&format!("add {to}, {x}"));
         }
     }
 
@@ -24092,6 +24310,12 @@ impl Emit<'_, '_, '_> {
                     labels[to] = Some(self.cg.new_label());
                 }
             }
+            if let Some(Ins::Vector(k)) = f.blocks[b].ins.last()
+                && let Some(out) = k.leaves
+                && labels[out].is_none()
+            {
+                labels[out] = Some(self.cg.new_label());
+            }
         }
         // (a loop's first block starts at a multiple of 16 bytes, for the faster code: the
         // processor fetches and caches instructions by 16 and 32 bytes, and a short loop across
@@ -24210,6 +24434,9 @@ impl Emit<'_, '_, '_> {
                     continue;
                 }
                 self.in_tail = tail && k + 1 == block.ins.len();
+                if let Ins::Vector(kernel) = ins {
+                    self.leaving = kernel.leaves.and_then(|out| labels[out].clone());
+                }
                 self.ins(ins);
                 self.in_tail = false;
             }
@@ -25416,6 +25643,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         fuse(&mut f);
         bit_tests(&mut f);
         tidy(&mut f);
+        kernels_changes(cg, &mut f);
         let reg = allocate(&mut f, os).unwrap_or_else(|_| panic!("internal error: a function made without pairs of doubles has some"));
         return emitted(cg, f, reg, name, windows);
     }
@@ -25544,6 +25772,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         walks::walks(&mut f);
         let before = (windows && !f.small).then(|| f.clone());
         finish(&mut f);
+        kernels_changes(cg, &mut f);
         match allocate(&mut f, os) {
             Ok(reg) => {
                 // (fewer registers to give back, where doubles can wait elsewhere for the slower way)
@@ -25553,6 +25782,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
                     && parked(&mut other, |symbol| !runtime::is_runtime(symbol.trim_start_matches(&cg.d.function_symbol(""))) || runtime::small(symbol.trim_start_matches(&cg.d.function_symbol(""))))
                 {
                     finish(&mut other);
+                    kernels_changes(cg, &mut other);
                     if let Ok(new) = allocate(&mut other, os)
                         && kept(&new) < kept(&reg)
                         && other.slots.len() <= f.slots.len()
@@ -25706,9 +25936,10 @@ fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: boo
     rare_last(&mut f);
     let unclean = unclean(&f);
     straight_on(&mut f, &reg);
+    counters_unread(&mut f);
     let natural = not_negative(&f);
     let bytes = if f.small { byte_only(&f) } else { vec![false; f.wide.len()] };
-    Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, compared: None, windows, tail, in_tail: false, xmm0_zero: false, bytes }.body();
+    Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, compared: None, windows, tail, in_tail: false, xmm0_zero: false, bytes, leaving: None }.body();
     cg.range_errors();
     cg.out.push_str(&cg.d.function_end(&symbol));
 }

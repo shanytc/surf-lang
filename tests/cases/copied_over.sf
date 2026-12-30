@@ -1,0 +1,79 @@
+// What's read from memory before a whole struct or array there is written over, and what's read after.
+struct Block { at: [int; 100]; last: int }
+struct Small { a: i64; b: i64; x: f64; y: f64 }
+fn both(p: *Block, q: *Block, i: int) -> int {
+    let a = p.at[i];
+    *p = *q;
+    let b = p.at[i];
+    return a * 1000 + b;
+}
+fn before(p: *Block, q: *Block, i: int, k: int) -> int {
+    let a = p.at[i];
+    *p = *q;
+    return k + a;
+}
+fn compared(p: *Block, q: *Block, i: int, k: int) -> int {
+    let a = p.at[i];
+    *p = *q;
+    if a == k { return 1; }
+    return 0;
+}
+fn last(p: *Block, q: *Block) -> int {
+    let a = p.last;
+    *p = *q;
+    return a * 10 + p.last;
+}
+fn small(p: *Small, q: *Small) -> i64 {
+    let (a, x) = (p.a, p.x);
+    *p = *q;
+    let s = p.x + x;
+    return a * 1000 + p.a + s as i64;
+}
+fn cleared(i: int, k: int) -> int {
+    let s = 0;
+    for r in 0..3 {
+        let t: [int; 300] = [0; 300];
+        s = s * 10 + t[i];
+        t[i] = k + r;
+        let u = t[i];
+        s = s * 10 + t[i] + u;
+    }
+    return s;
+}
+fn rounds(p: *Block, q: *Block, i: int) -> int {
+    let s = 0;
+    for r in 0..5 {
+        s = s * 3 + p.at[i];
+        *p = *q;
+        s = s * 3 + p.at[i];
+        p.at[i] = r;
+        q.at[i] = r * 7;
+        *q = *p;
+        s = s * 3 + q.at[i];
+        q.at[i] = q.at[i] + 40;
+    }
+    return s;
+}
+fn main() {
+    let x: Block;
+    let y: Block;
+    for i in 0..100 { x.at[i] = i; y.at[i] = i + 500; }
+    x.last = 1;
+    y.last = 2;
+    printf("%d\n", both(&x, &y, 7));
+    for i in 0..100 { x.at[i] = i; }
+    printf("%d\n", before(&x, &y, 9, 10000));
+    for i in 0..100 { x.at[i] = i; }
+    printf("%d %d\n", compared(&x, &y, 9, 9), compared(&x, &y, 9, 9));
+    x.last = 1;
+    printf("%d\n", last(&x, &y));
+    printf("%d %d\n", cleared(5, 3), cleared(299, 1));
+    for i in 0..100 { x.at[i] = i; }
+    printf("%d\n", rounds(&x, &y, 31));
+    let v: Small;
+    let w: Small;
+    v.a = 3; v.b = 4; v.x = 1.5; v.y = 2.5;
+    w.a = 30; w.b = 40; w.x = 10.5; w.y = 20.5;
+    printf("%lld\n", small(&v, &w));
+    printf("%lld %lld %g %g\n", v.a, v.b, v.x, v.y);
+}

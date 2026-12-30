@@ -387,6 +387,7 @@ fn instructions() -> &'static HashMap<String, Op> {
             all.insert(format!("v{name}"), Op::Vex(pre, map, op, false, !one, imm));
         }
         for (name, map, op, w, two, imm) in [
+            ("vpabsd", 2, 0x1e, false, false, false),
             ("vpmulld", 2, 0x40, false, true, false),
             ("vpmuldq", 2, 0x28, false, true, false),
             ("vpminsd", 2, 0x39, false, true, false),
