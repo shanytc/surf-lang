@@ -311,8 +311,9 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
                         break;
                     }
                 }
-                // (the calls of its error paths, which never come back, align rsp themselves)
-                let calls = code.iter().enumerate().any(|(at, i)| i.starts_with("call ") && !code[at.saturating_sub(2)..at].contains(&"and rsp, -16"));
+                // (the calls of its error paths, which never come back, align rsp themselves, and what a failed check calls
+                // does so for its caller)
+                let calls = code.iter().enumerate().any(|(at, i)| i.starts_with("call ") && !i.ends_with("sf___sf_trapped") && !code[at.saturating_sub(2)..at].contains(&"and rsp, -16"));
                 let below = 8 + 8 * saved.len() as u64 + frame;
                 if calls && (below % 16 != 0 || (target.os == surf_lang::backend::Os::Windows && frame < 32)) {
                     failures.push(format!("[{name}] {target} {}: `{label}` calls with rsp {below} bytes below where it started ({frame} of them its frame)", opt.name()));
