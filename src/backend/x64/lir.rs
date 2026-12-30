@@ -22072,8 +22072,9 @@ impl Emit<'_, '_, '_> {
         if bits == u64::MAX {
             return Some(if cpu == Cpu::Avx2 { format!("vpcmpeqd ymm{n}, ymm{n}, ymm{n}") } else { format!("pcmpeqd xmm{n}, xmm{n}") });
         }
-        // (the same 16 bytes for both, in a program that has both)
-        let place = if self.cg.cpu == Cpu::Avx2 { self.cg.numbers(&[bits]) } else { self.cg.numbers(&[bits, bits]) };
+        // (as many bytes as are read: an SSE2 loop reads 16, in a program that's for AVX2 too. The same 16 for both loops
+        // where a program has both)
+        let place = if cpu == Cpu::Avx2 && self.cg.cpu == Cpu::Avx2 { self.cg.numbers(&[bits]) } else { self.cg.numbers(&[bits, bits]) };
         let place = format!("[{place}]");
         Some(match cpu {
             Cpu::Avx2 if bits >> 32 == bits & 0xFFFF_FFFF => format!("vpbroadcastd ymm{n}, {}", self.sized(4, &place)),
