@@ -2119,7 +2119,7 @@ impl Checker<'_> {
             let found = self.types.of(value);
             // (another new type turns into it as its value does: `Steps(c)` for a `Celsius` c)
             let value_ty = self.types.newtype_base(&found).unwrap_or_else(|| found.clone());
-            if found == Ty::Struct(strukt.to_string()) || (base.is_number() && value_ty.is_number()) || fits(&base, &value_ty, value) {
+            if found == Ty::Struct(strukt.into()) || (base.is_number() && value_ty.is_number()) || fits(&base, &value_ty, value) {
                 return None;
             }
             return Some(
@@ -2826,7 +2826,7 @@ impl Checker<'_> {
                 }
                 // Rust's method, written outside an `impl` of the operator's trait
                 if let (Ty::Struct(s), Some(t), Some(m)) = (lt, rust_trait, &rust_method)
-                    && self.defs.methods.contains_key(&(s.clone(), m.clone()))
+                    && self.defs.methods.contains_key(&(s.to_string(), m.clone()))
                 {
                     return Some(
                         error

@@ -1738,7 +1738,7 @@ impl Parser {
             let made = |number: &super::types::Ty, other: &super::types::Ty| -> Option<String> {
                 let super::types::Ty::Struct(s) = other else { return None };
                 let number = match number {
-                    super::types::Ty::Struct(n) => n.clone(),
+                    super::types::Ty::Struct(n) => n.to_string(),
                     t => t.name(),
                 };
                 Some(format!("{}<{number}>", &s[..s.find('<')?]))
@@ -1813,7 +1813,7 @@ impl Parser {
         {
             let types: Vec<Ty> = args.iter().map(|a| again.by_value(a)).collect();
             if types.iter().all(|t| !matches!(t, Ty::Unknown | Ty::Void)) {
-                gives = Ty::Struct(super::tuples::of(&types));
+                gives = Ty::Struct(super::tuples::of(&types).into());
             }
         }
         (gives != Ty::Unknown).then_some(gives)
@@ -1895,7 +1895,7 @@ impl Parser {
                         if let Some(value) = &values[k]
                             && let Some(gives) = self.lambda_gives(nodes, &types, value, &element)
                         {
-                            args[k] = Some(super::types::Ty::Fn(vec![element.clone()], Box::new(gives)).name());
+                            args[k] = Some(super::types::Ty::Fn(super::names::kept_list(vec![element]), super::names::kept(gives)).name());
                         }
                     }
                 }
@@ -2065,7 +2065,7 @@ impl Parser {
                 let first = given.len() - args.len();
                 for (k, (value, _)) in args.iter().enumerate() {
                     if let Some(gives) = self.lambda_gives(nodes, &types, value, &element) {
-                        given[first + k] = Some(super::types::Ty::Fn(vec![element.clone()], Box::new(gives)).name());
+                        given[first + k] = Some(super::types::Ty::Fn(super::names::kept_list(vec![element]), super::names::kept(gives)).name());
                     }
                 }
             }

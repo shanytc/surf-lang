@@ -33,6 +33,7 @@ use super::strings::{self, Gives, Takes, TextMethod};
 use super::structs::{self, Defs, EnumDef, CONSTRUCTOR, DESTRUCTOR, ENUM_TAG};
 use super::parser::GLOBALS_FUNCTION;
 use super::typecheck::fit_problems;
+use super::names::{Name, kept};
 use super::types::{big_literal, bits_literal, c_double_function, int_literal, MethodTarget, Ty, Types};
 use super::{Data, Expr, Heap, IRNode, Literal, Local, Part, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
@@ -1115,7 +1116,7 @@ fn statement(e: Expr) -> IRNode {
 fn list_name(ty: &Ty) -> Option<String> {
     match ty {
         Ty::Cell(inner) => match &**inner {
-            Ty::Struct(name) if name.starts_with("List<") => Some(name.clone()),
+            Ty::Struct(name) if name.starts_with("List<") => Some(name.to_string()),
             _ => None,
         },
         _ => None,
@@ -1136,7 +1137,7 @@ fn frozen(segs: &mut [Seg]) {
 pub(super) fn shared_name(ty: &Ty) -> Option<String> {
     match ty {
         Ty::Cell(inner) => match &**inner {
-            Ty::Struct(name) => Some(name.clone()),
+            Ty::Struct(name) => Some(name.to_string()),
             _ => None,
         },
         _ => None,
@@ -2420,7 +2421,7 @@ impl Lowering<'_> {
 
     /// A new `newtype` holding `value` (lowered).
     fn wrap(&mut self, newtype: &str, value: Expr) -> Expr {
-        let target = self.temp_record(&Ty::Struct(newtype.to_string()));
+        let target = self.temp_record(&Ty::Struct(newtype.into()));
         let function = self.literal_function(newtype, &[0], &[]);
         call(&function, vec![target, value])
     }
@@ -2897,7 +2898,7 @@ impl Lowering<'_> {
     /// Whether cleaning up a value of type `t` does nothing but free memory: a string, a list, a map or a set, an
     /// array or a struct of such. (Not what has a destructor of the program's own, or may hold something that has:
     /// a lambda, a shared variable.)
-    fn only_frees(&self, t: &Ty, seen: &mut Vec<String>) -> bool {
+    fn only_frees(&self, t: &Ty, seen: &mut Vec<Name>) -> bool {
         match t {
             Ty::Fn(..) => false,
             // (a list, a map or a set that variables share; of a class, it might hold one made from it)
@@ -2907,7 +2908,7 @@ impl Lowering<'_> {
                 if seen.contains(s) {
                     return true;
                 }
-                seen.push(s.clone());
+                seen.push(*s);
                 if let Some(e) = self.defs.enum_def(s) {
                     return e.variants.iter().flat_map(|v| &v.fields).all(|f| self.only_frees(&Ty::from_declared(&f.ty), seen));
                 }
@@ -3488,7 +3489,7 @@ impl Lowering<'_> {
                 };
                 // cleaning up the class the value really is (through a pointer to a `Base`, maybe a class made from it)
                 let destructor = class.clone().and_then(|s| {
-                    let any = std::iter::once(s.clone()).chain(self.defs.subclasses(&s)).any(|c| self.types.needs_drop(&Ty::Struct(c)));
+                    let any = std::iter::once(s).chain(self.defs.subclasses(&s).iter().map(Name::from)).any(|c| self.types.needs_drop(&Ty::Struct(c)));
                     if !any {
                         None
                     } else if self.defs.is_polymorphic(&s) {
@@ -4264,7 +4265,7 @@ impl Lowering<'_> {
         let v = def.variant(variant).unwrap_or_else(|| panic!("no `{variant}` in `{name}` reached `lower`")).clone();
         // the value is made in a temporary place by a function for its variant, from its data
         // in the order it's declared
-        let target = self.temp_record(&Ty::Struct(name.to_string()));
+        let target = self.temp_record(&Ty::Struct(name.into()));
         let mut lowered = vec![target.clone()];
         for (i, f) in v.fields.iter().enumerate() {
             let given = args.iter().enumerate().find(|(k, (field, _))| match field {
@@ -4286,7 +4287,7 @@ impl Lowering<'_> {
     /// returns), from the variant's data.
     fn variant_function(&mut self, def: &EnumDef, v: &structs::Variant) -> String {
         let name = format!("__sf_m{}{}_{}", def.name.len(), def.name, v.name);
-        let t = Ty::Struct(def.name.clone());
+        let t = Ty::Struct(def.name.as_str().into());
         let area = pointer_to(self.area(&t));
         let size = self.size(&t);
         let mut params = vec![("dst".to_string(), area.clone())];
@@ -5679,9 +5680,9 @@ impl Lowering<'_> {
     /// The struct `e` is (or points to), if a view of it is made from it.
     fn viewed(&self, e: &Expr) -> Option<String> {
         match self.types.of(e) {
-            Ty::Struct(s) => Some(s),
+            Ty::Struct(s) => Some(s.to_string()),
             Ty::Ptr(inner) => match *inner {
-                Ty::Struct(s) => Some(s),
+                Ty::Struct(s) => Some(s.to_string()),
                 _ => None,
             },
             _ => None,
@@ -5727,7 +5728,7 @@ impl Lowering<'_> {
 
     /// A view of struct `strukt` at `data` (of a class: of the class the value says it is).
     fn view_of(&mut self, data: Expr, strukt: &str) -> Expr {
-        let view = self.temp_record(&Ty::View(String::new()));
+        let view = self.temp_record(&Ty::View(String::new().into()));
         if self.defs.is_polymorphic(strukt) {
             return call(CLASS_VIEW, vec![view, cast(data, bytes())]);
         }
@@ -6204,8 +6205,8 @@ impl Lowering<'_> {
 
     /// Struct `strukt` made by `new` from `fields`, on the heap, right where it stays: a pointer to it.
     fn heap(&mut self, strukt: &str, fields: &[(Option<String>, Expr)], call_form: bool) -> Expr {
-        let size = self.size(&Ty::Struct(strukt.to_string()));
-        let area = pointer_to(self.area(&Ty::Struct(strukt.to_string())));
+        let size = self.size(&Ty::Struct(strukt.into()));
+        let area = pointer_to(self.area(&Ty::Struct(strukt.into())));
         let ty = self.lower_type(&Type::Pointer(Box::new(Type::Struct(strukt.to_string()))));
         // (a class others are made from, or made from one, is given back through a pointer that
         // may not say how big it is)
@@ -6219,7 +6220,7 @@ impl Lowering<'_> {
 
     /// Struct `strukt` made from `fields` (see `Expr::StructLit`), in a temporary area.
     fn literal(&mut self, strukt: &str, fields: &[(Option<String>, Expr)], call_form: bool) -> Expr {
-        let target = self.temp_record(&Ty::Struct(strukt.to_string()));
+        let target = self.temp_record(&Ty::Struct(strukt.into()));
         let value = self.literal_in(target.clone(), strukt, fields, call_form);
         self.last_temp = Some(target);
         value
@@ -6238,7 +6239,7 @@ impl Lowering<'_> {
         let list = list_name(&ty)?;
         let element = self.types.list_element(&ty)?;
         let def = self.defs.strukt(strukt)?;
-        if element != Ty::Struct(strukt.clone()) || def.newtype.is_some() || self.defs.method(&list, "__next__sf").is_none() {
+        if element != Ty::Struct(strukt.into()) || def.newtype.is_some() || self.defs.method(&list, "__next__sf").is_none() {
             return None;
         }
         fn same(e: &Expr) -> bool {
@@ -6268,7 +6269,7 @@ impl Lowering<'_> {
         }
         let Ty::Struct(name) = ty else { return None };
         let holds = self.defs.strukt(name)?.fields.iter().any(|f| self.empty_value(&Ty::from_declared(&f.ty)).is_some());
-        holds.then(|| Expr::StructLit { name: Some(name.clone()), fields: Vec::new(), call: false, at: 0, heap: super::Heap::No })
+        holds.then(|| Expr::StructLit { name: Some(name.to_string()), fields: Vec::new(), call: false, at: 0, heap: super::Heap::No })
     }
 
     /// Struct `strukt` made from `fields` at `target`.
@@ -6376,7 +6377,7 @@ impl Lowering<'_> {
         let name = format!("__sf_l{}{strukt}_{}", strukt.len(), set.join("_"));
         self.literals.insert(key, name.clone());
         let def = self.defs.strukt(strukt).unwrap().clone();
-        let t = Ty::Struct(strukt.to_string());
+        let t = Ty::Struct(strukt.into());
         let area = pointer_to(self.area(&t));
         let size = self.size(&t);
         if indices.iter().all(|&i| {
@@ -6458,7 +6459,7 @@ impl Lowering<'_> {
     /// it with the other arguments, and returns it.
     fn constructor_function(&mut self, strukt: &str, function: &str) -> String {
         let name = format!("__sf_n{}{strukt}", strukt.len());
-        let t = Ty::Struct(strukt.to_string());
+        let t = Ty::Struct(strukt.into());
         let area = pointer_to(self.area(&t));
         let size = self.size(&t);
         let wanted = self.types.param_types(function).unwrap_or_default();
@@ -6488,7 +6489,7 @@ impl Lowering<'_> {
         }
         let t = self.defs.trait_def(interface).expect("a trait").clone();
         let sig = t.methods.iter().find(|m| m.name == method).expect("a trait's method").clone();
-        let view_area = pointer_to(self.area(&Ty::View(interface.to_string())));
+        let view_area = pointer_to(self.area(&Ty::View(interface.into())));
         let returns = Ty::from_declared(&sig.returns);
         let mut params = vec![("self".to_string(), view_area)];
         for (i, (_, ty)) in sig.params.iter().enumerate() {
@@ -6513,7 +6514,7 @@ impl Lowering<'_> {
             for strukt in structs {
                 let (function, first) = match l.defs.method(&strukt, method) {
                     Some(m) => {
-                        let area = pointer_to(l.area(&Ty::Struct(strukt.clone())));
+                        let area = pointer_to(l.area(&Ty::Struct(strukt.as_str().into())));
                         (m.function.clone(), cast(l.view_data(view.clone()), area))
                     }
                     None => (sig.default.clone().expect("a struct fits only if the method has a default"), view.clone()),
@@ -6574,7 +6575,7 @@ impl Lowering<'_> {
             let others: Vec<Expr> = (1..count).map(|i| Expr::Variable(param_var(&name, &format!("a{i}")))).collect();
             let ret = returns.in_memory().then(|| Expr::Variable(param_var(&name, "__sf_ret")));
             let run = |l: &mut Lowering, owner: &str, function: &str| {
-                let area = pointer_to(l.area(&Ty::Struct(owner.to_string())));
+                let area = pointer_to(l.area(&Ty::Struct(owner.into())));
                 let mut args = vec![cast(me.clone(), area)];
                 args.extend(others.iter().cloned());
                 args.extend(ret.clone());
@@ -6654,7 +6655,7 @@ impl Lowering<'_> {
                     let line: Vec<String> = l.defs.lineage(s).into_iter().map(str::to_string).collect();
                     for class in line {
                         if let Some(m) = l.defs.methods.get(&(class.clone(), DESTRUCTOR.to_string())).cloned() {
-                            let area = pointer_to(l.area(&Ty::Struct(class)));
+                            let area = pointer_to(l.area(&Ty::Struct(class.into())));
                             body.push(statement(call(&m.function, vec![cast(at.clone(), area)])));
                         }
                     }
@@ -6770,7 +6771,7 @@ impl Lowering<'_> {
             let mut body = Vec::new();
             let last = classes.len() - 1;
             for (i, c) in classes.into_iter().enumerate() {
-                let ty = Ty::Struct(c.clone());
+                let ty = Ty::Struct(c.as_str().into());
                 if !l.types.needs_drop(&ty) {
                     continue;
                 }
@@ -6792,7 +6793,7 @@ impl Lowering<'_> {
     /// the view (its argument) sees.
     fn field_function(&mut self, interface: &str, field: &str) -> String {
         let name = structs::field_function(interface, field);
-        let view_area = pointer_to(self.area(&Ty::View(interface.to_string())));
+        let view_area = pointer_to(self.area(&Ty::View(interface.into())));
         let structs = self.fitting(interface);
         let made = name.clone();
         let field = field.to_string();
@@ -6814,10 +6815,10 @@ impl Lowering<'_> {
     /// A new array of `len` values of type `elem`, in a temporary area: `values` from the start
     /// (the rest 0), or with `repeat`, the one value in each place.
     fn array_value(&mut self, values: &[Expr], len: usize, repeat: bool, elem: &Ty) -> Expr {
-        let target = self.temp_record(&Ty::Array(Box::new(elem.clone()), len));
+        let target = self.temp_record(&Ty::Array(kept(elem.clone()), len));
         // (one value of zeros in each place, `[(0, 0); 12]`: the array cleared)
         if repeat && let [value] = values && zeros(value) && !self.types.needs_drop(elem) {
-            let size = self.size(&Ty::Array(Box::new(elem.clone()), len));
+            let size = self.size(&Ty::Array(kept(elem.clone()), len));
             self.last_temp = Some(target.clone());
             return call(ZERO, vec![target, int(size)]);
         }
@@ -6873,7 +6874,7 @@ impl Lowering<'_> {
         // (a struct written out, `(i, j)`: made there whole, each field or zeros, see
         // `literal_function`)
         if let Expr::StructLit { name: Some(strukt), heap: Heap::No, call: false, .. } = unmarked(value)
-            && ty == Ty::Struct(strukt.clone())
+            && ty == Ty::Struct(strukt.into())
             && !self.types.needs_drop(&ty)
             && !self.defs.is_polymorphic(strukt)
         {
@@ -6928,7 +6929,7 @@ impl Lowering<'_> {
         if !elem.in_memory() && !elem.counted() {
             self.by_value.insert(name.clone());
         }
-        let array = Ty::Array(Box::new(elem.clone()), len);
+        let array = Ty::Array(kept(elem.clone()), len);
         let area = pointer_to(self.area(&array));
         let size = self.size(&array);
         // (each byte written by a value: nothing cleared first)
@@ -6965,7 +6966,7 @@ impl Lowering<'_> {
         if !elem.in_memory() && !elem.counted() {
             self.by_value.insert(name.clone());
         }
-        let array = Ty::Array(Box::new(elem.clone()), len);
+        let array = Ty::Array(kept(elem.clone()), len);
         let area = pointer_to(self.area(&array));
         let params = vec![("dst".to_string(), area.clone()), ("v".to_string(), self.param_type(elem))];
         let (made, elem) = (name.clone(), elem.clone());
@@ -7195,7 +7196,7 @@ impl Lowering<'_> {
         self.array_functions.insert(key, name.clone());
         let function = self.defs.method(s, &method).expect("found above").function.clone();
         let params: Vec<(String, Type)> = if equal { vec![("a".to_string(), bytes()), ("b".to_string(), bytes())] } else { vec![("a".to_string(), bytes())] };
-        let t = Ty::Struct(s.to_string());
+        let t = Ty::Struct(s.into());
         let made = name.clone();
         self.generate(&made, params, Type::Int, move |l| {
             let area = pointer_to(l.area(&t));
@@ -7437,7 +7438,7 @@ impl Lowering<'_> {
         }
         let name = named_for("__sf_a", &key);
         self.array_functions.insert(key, name.clone());
-        let area = pointer_to(self.area(&Ty::Array(Box::new(elem.clone()), len)));
+        let area = pointer_to(self.area(&Ty::Array(kept(elem.clone()), len)));
         let (made, elem) = (name.clone(), elem.clone());
         self.generate(&made, vec![("a".to_string(), area.clone()), ("b".to_string(), area)], Type::Int, move |l| {
             let k = param_var(&name, "k");
@@ -7460,7 +7461,7 @@ impl Lowering<'_> {
     /// The function comparing two `strukt`s (at its arguments) field by field: 1 if all are equal.
     fn equal_function(&mut self, strukt: &str) -> String {
         let name = structs::equal_function(strukt);
-        let area = pointer_to(self.area(&Ty::Struct(strukt.to_string())));
+        let area = pointer_to(self.area(&Ty::Struct(strukt.into())));
         // two values of an enum: the same variant, carrying the same
         if let Some(def) = self.defs.enum_def(strukt).cloned() {
             let made = name.clone();
@@ -7659,24 +7660,24 @@ impl Lowering<'_> {
         if let (Some((key, of)), Ty::Cell(inner)) = (self.types.map_types(ty), ty)
             && let Ty::Struct(owner) = &**inner
         {
-            segs.push(Seg::Map { map: value, owner: owner.clone(), key, value: of });
+            segs.push(Seg::Map { map: value, owner: owner.to_string(), key, value: of });
             return;
         }
         if let (Some(elem), Ty::Cell(inner)) = (self.types.set_element(ty), ty)
             && let Ty::Struct(owner) = &**inner
         {
-            segs.push(Seg::Set { set: value, owner: owner.clone(), elem, frozen: false });
+            segs.push(Seg::Set { set: value, owner: owner.to_string(), elem, frozen: false });
             return;
         }
         if let (Some(elem), Ty::Cell(inner)) = (self.types.queue_element(ty), ty)
             && let Ty::Struct(owner) = &**inner
         {
-            segs.push(Seg::Queue { queue: value, owner: owner.clone(), elem });
+            segs.push(Seg::Queue { queue: value, owner: owner.to_string(), elem });
             return;
         }
         match ty {
             Ty::Struct(s) => self.show_struct(s, value, segs),
-            Ty::View(t) => segs.push(Seg::View(value, t.clone())),
+            Ty::View(t) => segs.push(Seg::View(value, t.to_string())),
             Ty::Array(elem, len) => {
                 let hole = hole.filter(|h| h.width.is_some() || h.precision.is_some()).cloned();
                 segs.push(Seg::Array { at: value, elem: (**elem).clone(), len: *len, hole });
@@ -7708,7 +7709,7 @@ impl Lowering<'_> {
             segs.push(Seg::Enum(at, strukt.to_string()));
             return;
         }
-        if let Some(elem) = self.types.queue_element(&Ty::Struct(strukt.to_string())) {
+        if let Some(elem) = self.types.queue_element(&Ty::Struct(strukt.into())) {
             segs.push(Seg::Queue { queue: at, owner: strukt.to_string(), elem });
             return;
         }
@@ -7760,24 +7761,24 @@ impl Lowering<'_> {
         if let (Some((key, value)), Ty::Cell(inner)) = (self.types.map_types(ty), ty)
             && let Ty::Struct(owner) = &**inner
         {
-            segs.push(Seg::Map { map: deref(cast(at, pointer_to(bytes()))), owner: owner.clone(), key, value });
+            segs.push(Seg::Map { map: deref(cast(at, pointer_to(bytes()))), owner: owner.to_string(), key, value });
             return;
         }
         if let (Some(elem), Ty::Cell(inner)) = (self.types.set_element(ty), ty)
             && let Ty::Struct(owner) = &**inner
         {
-            segs.push(Seg::Set { set: deref(cast(at, pointer_to(bytes()))), owner: owner.clone(), elem, frozen: false });
+            segs.push(Seg::Set { set: deref(cast(at, pointer_to(bytes()))), owner: owner.to_string(), elem, frozen: false });
             return;
         }
         if let (Some(elem), Ty::Cell(inner)) = (self.types.queue_element(ty), ty)
             && let Ty::Struct(owner) = &**inner
         {
-            segs.push(Seg::Queue { queue: deref(cast(at, pointer_to(bytes()))), owner: owner.clone(), elem });
+            segs.push(Seg::Queue { queue: deref(cast(at, pointer_to(bytes()))), owner: owner.to_string(), elem });
             return;
         }
         match ty {
             Ty::Struct(s) => self.show_struct(s, at, segs),
-            Ty::View(t) => segs.push(Seg::View(at, t.clone())),
+            Ty::View(t) => segs.push(Seg::View(at, t.to_string())),
             Ty::Array(elem, len) => segs.push(Seg::Array { at, elem: (**elem).clone(), len: *len, hole: hole.cloned() }),
             _ => {
                 let lowered = self.lower_type(&ty.declared());
@@ -8183,7 +8184,7 @@ impl Lowering<'_> {
                 empty[i] = Seg::Text("null".to_string());
                 let mut nodes = self.expand(empty, newline);
                 for strukt in self.fitting(&interface).into_iter().rev() {
-                    let area = pointer_to(self.area(&Ty::Struct(strukt.clone())));
+                    let area = pointer_to(self.area(&Ty::Struct(strukt.as_str().into())));
                     let data = cast(self.view_data(view.clone()), area);
                     let mut shown = segs[..i].to_vec();
                     self.show_struct(&strukt, data, &mut shown);

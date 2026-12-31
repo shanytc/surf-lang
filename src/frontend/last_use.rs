@@ -13,6 +13,7 @@ use super::ast::{Expr, PrintArg};
 use super::ir::IRNode;
 use super::optimize::{children, visit};
 use super::structs::{self, Defs};
+use super::names::{Name, kept};
 use super::types::{Ty, Types};
 use super::{parser, preprocess, runtime};
 use crate::fast::HashSet;
@@ -178,19 +179,19 @@ impl Look<'_> {
         self.pointing(t, &mut Vec::new())
     }
 
-    fn pointing(&self, t: &Ty, seen: &mut Vec<String>) -> bool {
+    fn pointing(&self, t: &Ty, seen: &mut Vec<Name>) -> bool {
         match t {
             Ty::Unknown | Ty::Ptr(_) | Ty::View(_) | Ty::Fn(..) => true,
             Ty::Array(elem, _) | Ty::Cell(elem) => self.pointing(elem, seen),
             Ty::Struct(s) => {
                 // (a list's own pointer to what it holds isn't one: what it holds might be. `List<*int>`)
-                if self.own(&Ty::Cell(Box::new(t.clone()))) {
-                    return s.contains(['*', '#']) || self.inner_structs(s).any(|inner| self.pointing(&Ty::Struct(inner), seen));
+                if self.own(&Ty::Cell(kept(t.clone()))) {
+                    return s.contains(['*', '#']) || self.inner_structs(s).any(|inner| self.pointing(&Ty::Struct(inner.into()), seen));
                 }
                 if seen.contains(s) {
                     return false;
                 }
-                seen.push(s.clone());
+                seen.push(*s);
                 match self.defs.strukt(s) {
                     Some(_) => self.defs.lineage(s).iter().any(|class| self.defs.strukt(class).is_none_or(|def| def.fields.iter().any(|f| self.pointing(&Ty::from_declared(&f.ty), seen)))),
                     None => true,

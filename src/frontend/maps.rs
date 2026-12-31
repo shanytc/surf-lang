@@ -468,7 +468,7 @@ fn given(value: &mut Expr, wanted: &Ty, ctx: &mut Ctx) {
             given(&mut value, &ty, ctx);
             fields.push((Some(format!("_{i}")), value));
         }
-        *value = Expr::StructLit { name: Some(tuple.clone()), fields, call: false, at: 0, heap: super::ast::Heap::No };
+        *value = Expr::StructLit { name: Some(tuple.to_string()), fields, call: false, at: 0, heap: super::ast::Heap::No };
         return;
     }
     if (is_literal(value) || is_empty_braces(value))
@@ -915,7 +915,7 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
             expr(&mut value, ctx);
             fields.push((Some(format!("_{i}")), value));
         }
-        *e = Expr::StructLit { name: Some(tuple), fields, call: false, at: 0, heap: super::ast::Heap::No };
+        *e = Expr::StructLit { name: Some(tuple.to_string()), fields, call: false, at: 0, heap: super::ast::Heap::No };
         return;
     }
     // a loop's pair of values (see `tuples::EACH_PART`): a map's key or value, or a tuple's

@@ -126,7 +126,7 @@ pub fn made(name: &str) -> Option<Type> {
 /// The mask a comparison of vectors of type `v` gives (see `mask_lane`).
 pub fn mask_of(v: &Ty) -> Ty {
     match v {
-        Ty::Vector(lane, n) => Ty::Vector(Box::new(Ty::from_declared(&mask_lane(&lane.declared()))), *n),
+        Ty::Vector(lane, n) => Ty::Vector(super::names::kept(Ty::from_declared(&mask_lane(&lane.declared()))), *n),
         other => other.clone(),
     }
 }
@@ -140,9 +140,9 @@ pub fn method_type(v: &Ty, method: &str, args: &[Expr], of: &dyn Fn(&Expr) -> Ty
         ("min" | "max", 1) | ("abs", 0) | ("rotate_left" | "rotate_right", 1) => v.clone(),
         ("select", 2) => of(&args[0]),
         ("any" | "all", 0) => Ty::Bool,
-        ("to_bits", 0) => Ty::Vector(Box::new(Ty::from_declared(&bits_lane(&lane.declared()))), *n),
+        ("to_bits", 0) => Ty::Vector(super::names::kept(Ty::from_declared(&bits_lane(&lane.declared()))), *n),
         ("swizzle", 1) => match &args[0] {
-            Expr::ArrayLit { len, .. } => Ty::Vector(lane.clone(), *len),
+            Expr::ArrayLit { len, .. } => Ty::Vector(lane, *len),
             _ => return None,
         },
         ("store", 2) => Ty::Void,
@@ -193,7 +193,7 @@ pub fn simd_of(t: &Ty) -> Option<Ty> {
         _ => return None,
     };
     let bytes = lane_bytes(&lane)?;
-    Some(Ty::Vector(Box::new(Ty::from_declared(&lane)), 16 / bytes))
+    Some(Ty::Vector(super::names::kept(Ty::from_declared(&lane)), 16 / bytes))
 }
 
 /// Whether `t` is a mask (or any vector of signed ints, which a mask is).
@@ -467,7 +467,7 @@ impl Expand<'_> {
             }
             Expr::Cast { expr, ty: Type::Vector(to, n) } if self.is_vector(expr) => {
                 let from = self.types.of(expr);
-                let target = Ty::Vector(Box::new(Ty::from_declared(to)), *n);
+                let target = Ty::Vector(super::names::kept(Ty::from_declared(to)), *n);
                 let name = format!("__sf_vas_{}_{}", from.name(), target.name());
                 let to = (**to).clone();
                 self.lanewise(&name, &[("a", &from)], &to, *n, &|k| cast(element(var("a"), k), &to));
@@ -805,7 +805,7 @@ impl Expand<'_> {
                     Expr::ArrayLit { elems, .. } => elems.iter().map(|e| if let Expr::Literal(Literal::Int(k)) = e { *k } else { 0 }).collect(),
                     _ => Vec::new(),
                 };
-                let to = Ty::Vector(Box::new(Ty::from_declared(&lane)), picked.len());
+                let to = Ty::Vector(super::names::kept(Ty::from_declared(&lane)), picked.len());
                 let fname = format!("{}_{}", name("swizzle"), picked.iter().map(|k| k.to_string()).collect::<Vec<_>>().join("_"));
                 self.lanewise(&fname, &[("a", &v)], &lane, picked.len(), &|k| {
                     // (lane `k` of the result is lane `picked[k]` of `a`)
@@ -817,7 +817,7 @@ impl Expand<'_> {
                 call(&fname, vec![value])
             }
             ("to_bits", 0) => {
-                let to = Ty::Vector(Box::new(Ty::from_declared(&bits_lane(&lane))), n);
+                let to = Ty::Vector(super::names::kept(Ty::from_declared(&bits_lane(&lane))), n);
                 self.bits(&v, &to, value)
             }
             // a mask's: each lane of `a` where it's set, of `b` where it isn't

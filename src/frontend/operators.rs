@@ -559,7 +559,7 @@ impl Expand<'_> {
                 }
                 if let Some((name, function)) = self.types.operator_method(&lt, &rt, op) {
                     let (l, r) = (self.expr(left), self.expr(right));
-                    let own = |t: &Ty| matches!(t, Ty::Struct(s) if self.defs.methods.contains_key(&(s.clone(), name.clone())));
+                    let own = |t: &Ty| matches!(t, Ty::Struct(s) if self.defs.methods.contains_key(&(s.to_string(), name.clone())));
                     // a number made the struct first (`z + 1`, `2 * z`: see `coerce`)
                     // (only where the method takes the struct: `__mul__(self, k: int)` takes the number)
                     let takes_struct = self.types.param_types(&function).and_then(|p| p.get(1).cloned()).is_some_and(|p| matches!(p, Ty::Struct(_)) || matches!(&p, Ty::Ptr(t) if matches!(**t, Ty::Struct(_))));

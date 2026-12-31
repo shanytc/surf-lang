@@ -13,6 +13,7 @@
 
 use super::structs::{self, Defs, Method, MethodSig, TraitDef};
 use super::{Expr, Heap, IRNode, Literal, Part, PrintArg, Token, Type};
+use super::names::{Name, kept, kept_list};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -52,7 +53,7 @@ pub fn c_int_params(name: &str) -> Option<&'static str> {
 /// Nested pointers deeper than this are treated as pointers to ints (keeps inference finite).
 const MAX_DEPTH: usize = 6;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ty {
     /// nothing known: an int, as far as code generation is concerned
     Unknown,
@@ -87,22 +88,22 @@ pub enum Ty {
     Str,
     /// what a function without a return type gives, or what a `*void` points to
     Void,
-    Ptr(Box<Ty>),
+    Ptr(&'static Ty),
     /// a struct, by name
-    Struct(String),
+    Struct(Name),
     /// an enum without data, by name (see `Type::Enum`): a number once lowered
-    Enum(String),
+    Enum(Name),
     /// a function as a value (see `Type::Function`): what it takes, and what it gives. Only in
     /// the program as written: lowered, it's the address of a counted object (see `lower`).
-    Fn(Vec<Ty>, Box<Ty>),
+    Fn(&'static [Ty], &'static Ty),
     /// a shared variable's place (see `Type::Cell`): counted, as a string is
-    Cell(Box<Ty>),
+    Cell(&'static Ty),
     /// a view of a struct that fits this trait (see `Type::Trait`)
-    View(String),
+    View(Name),
     /// `n` values of a type, one after another (see `Type::Array`)
-    Array(Box<Ty>, usize),
+    Array(&'static Ty, usize),
     /// a vector of `n` numbers (see `Type::Vector`)
-    Vector(Box<Ty>, usize),
+    Vector(&'static Ty, usize),
 }
 
 /// What `x.method(...)` calls, depending on `x`'s type.
@@ -153,7 +154,7 @@ impl Ty {
         match self {
             t if t.is_record() => Some(t.clone()),
             // (a list is reached as a pointer to its struct is: see `lists.sf`)
-            Ty::Ptr(t) | Ty::Cell(t) if t.is_record() => Some((**t).clone()),
+            Ty::Ptr(t) | Ty::Cell(t) if t.is_record() => Some(**t),
             _ => None,
         }
     }
@@ -170,10 +171,10 @@ impl Ty {
     /// what `s[i]` is: a character.
     pub fn pointee(&self) -> Ty {
         match self {
-            Ty::Ptr(t) => (**t).clone(),
+            Ty::Ptr(t) => **t,
             Ty::Str => Ty::Char,
             // an array's first element (C's `*a`)
-            Ty::Array(e, _) => (**e).clone(),
+            Ty::Array(e, _) => **e,
             _ => Ty::Int,
         }
     }
@@ -289,7 +290,7 @@ impl Ty {
     pub fn resolved(&self) -> Ty {
         match self {
             Ty::Unknown => Ty::Int,
-            Ty::Ptr(t) => Ty::Ptr(Box::new(t.resolved())),
+            Ty::Ptr(t) => Ty::Ptr(kept(t.resolved())),
             t => t.clone(),
         }
     }
@@ -321,7 +322,7 @@ impl Ty {
             Ty::Str => "string".to_string(),
             Ty::Void => "void".to_string(),
             Ty::Ptr(t) => format!("*{}", t.name()),
-            Ty::Struct(name) | Ty::View(name) | Ty::Enum(name) => name.clone(),
+            Ty::Struct(name) | Ty::View(name) | Ty::Enum(name) => name.to_string(),
             Ty::Array(t, n) => format!("[{}; {n}]", t.name()),
             Ty::Vector(..) | Ty::Fn(..) | Ty::Cell(_) => self.declared().name(),
         }
@@ -347,13 +348,13 @@ impl Ty {
             Type::Void => Ty::Void,
             Type::Pointer(inner) => Ty::ptr_to(Ty::from_declared(inner)),
             Type::Infer | Type::Auto => Ty::Unknown,
-            Type::Struct(name) => Ty::Struct(name.clone()),
-            Type::Enum(name) => Ty::Enum(name.clone()),
-            Type::Trait(name) => Ty::View(name.clone()),
-            Type::Array(inner, n) => Ty::Array(Box::new(Ty::from_declared(inner)), *n),
-            Type::Vector(inner, n) => Ty::Vector(Box::new(Ty::from_declared(inner)), *n),
-            Type::Function(params, result) => Ty::Fn(params.iter().map(Ty::from_declared).collect(), Box::new(Ty::from_declared(result))),
-            Type::Cell(inner) => Ty::Cell(Box::new(Ty::from_declared(inner))),
+            Type::Struct(name) => Ty::Struct(name.into()),
+            Type::Enum(name) => Ty::Enum(name.into()),
+            Type::Trait(name) => Ty::View(name.into()),
+            Type::Array(inner, n) => Ty::Array(kept(Ty::from_declared(inner)), *n),
+            Type::Vector(inner, n) => Ty::Vector(kept(Ty::from_declared(inner)), *n),
+            Type::Function(params, result) => Ty::Fn(kept_list(params.iter().map(Ty::from_declared).collect()), kept(Ty::from_declared(result))),
+            Type::Cell(inner) => Ty::Cell(kept(Ty::from_declared(inner))),
         }
     }
 
@@ -378,9 +379,9 @@ impl Ty {
             Ty::Str => Type::String,
             Ty::Void => Type::Void,
             Ty::Ptr(t) => Type::Pointer(Box::new(t.declared())),
-            Ty::Struct(name) => Type::Struct(name.clone()),
-            Ty::Enum(name) => Type::Enum(name.clone()),
-            Ty::View(name) => Type::Trait(name.clone()),
+            Ty::Struct(name) => Type::Struct(name.to_string()),
+            Ty::Enum(name) => Type::Enum(name.to_string()),
+            Ty::View(name) => Type::Trait(name.to_string()),
             Ty::Array(t, n) => Type::Array(Box::new(t.declared()), *n),
             Ty::Vector(t, n) => Type::Vector(Box::new(t.declared()), *n),
             Ty::Fn(params, result) => Type::Function(params.iter().map(Ty::declared).collect(), Box::new(result.declared())),
@@ -431,7 +432,7 @@ impl Ty {
     }
 
     pub(crate) fn ptr_to(t: Ty) -> Ty {
-        if t.depth() >= MAX_DEPTH { Ty::Ptr(Box::new(Ty::Unknown)) } else { Ty::Ptr(Box::new(t)) }
+        if t.depth() >= MAX_DEPTH { Ty::Ptr(kept(Ty::Unknown)) } else { Ty::Ptr(kept(t)) }
     }
 
     fn depth(&self) -> usize {
@@ -453,18 +454,18 @@ impl Ty {
             (c @ Ty::Cell(_), Ty::Array(..)) | (Ty::Array(..), c @ Ty::Cell(_)) => c.clone(),
             // (an array whose values' type wasn't known yet, `[a, b]` worked out before `a` and
             // `b` were: of the type they turn out to have)
-            (Ty::Array(a, n), Ty::Array(b, m)) if n == m && (**a == Ty::Unknown || **b == Ty::Unknown) => Ty::Array(Box::new(a.join(b)), *n),
+            (Ty::Array(a, n), Ty::Array(b, m)) if n == m && (**a == Ty::Unknown || **b == Ty::Unknown) => Ty::Array(kept(a.join(b)), *n),
             // a struct (or view) stays one: anything else assigned with it is reported (typecheck)
             (a, _) if a.is_record() => a.clone(),
             (_, b) if b.is_record() => b.clone(),
             (Ty::Ptr(a), Ty::Ptr(b)) => Ty::ptr_to(a.join(b)),
             // two functions: what each takes and gives, joined; a function stays one
-            (Ty::Fn(a, x), Ty::Fn(b, y)) if a.len() == b.len() => Ty::Fn(a.iter().zip(b).map(|(a, b)| a.join(b)).collect(), Box::new(x.join(y))),
+            (Ty::Fn(a, x), Ty::Fn(b, y)) if a.len() == b.len() => Ty::Fn(kept_list(a.iter().zip(*b).map(|(a, b)| a.join(b)).collect()), kept(x.join(y))),
             (f @ Ty::Fn(..), _) | (_, f @ Ty::Fn(..)) => f.clone(),
             // (a list stays one: `xs[i] = 5` says nothing new of `xs`)
             (c @ Ty::Cell(_), _) | (_, c @ Ty::Cell(_)) => c.clone(),
             (Ty::Str, _) | (_, Ty::Str) => Ty::Str,
-            (Ty::Ptr(p), _) | (_, Ty::Ptr(p)) => Ty::Ptr(p.clone()),
+            (Ty::Ptr(p), _) | (_, Ty::Ptr(p)) => Ty::Ptr(p),
             (Ty::Void, t) | (t, Ty::Void) => t.clone(),
             (a, b) if a.is_float() || b.is_float() => Ty::arith(a, b),
             // two kinds of whole number: the one arithmetic on both gives
@@ -1086,14 +1087,14 @@ impl Types {
         self.drops(t, &mut Vec::new(), false)
     }
 
-    fn drops(&self, t: &Ty, seen: &mut Vec<String>, strings: bool) -> bool {
+    fn drops(&self, t: &Ty, seen: &mut Vec<Name>, strings: bool) -> bool {
         match t {
             Ty::Str | Ty::Fn(..) | Ty::Cell(_) => strings,
             Ty::Struct(s) => {
                 if seen.contains(s) {
                     return false;
                 }
-                seen.push(s.clone());
+                seen.push(*s);
                 // (an enum with data: what any of its values carries)
                 if let Some(e) = self.defs.enum_def(s) {
                     return e.variants.iter().any(|v| v.fields.iter().any(|f| self.drops(&Ty::from_declared(&f.ty), seen, strings)));
@@ -1113,7 +1114,7 @@ impl Types {
             && x != y
             && let Some(shared) = self.defs.lineage(x).into_iter().find(|c| self.defs.lineage(y).contains(c))
         {
-            return Ty::Struct(shared.to_string());
+            return Ty::Struct(shared.into());
         }
         a.join(b)
     }
@@ -1186,22 +1187,22 @@ impl Types {
         if let Ty::Enum(name) = receiver
             && let Some(m) = self.defs.method(name, method)
         {
-            return MethodTarget::Struct { strukt: name.clone(), method: m };
+            return MethodTarget::Struct { strukt: name.to_string(), method: m };
         }
         match receiver.record() {
             Some(Ty::Struct(s)) => match self.defs.method(&s, method) {
-                Some(m) => MethodTarget::Struct { strukt: s, method: m },
+                Some(m) => MethodTarget::Struct { strukt: s.to_string(), method: m },
                 None => match self.defs.inherited(&s, method) {
-                    Some((interface, sig)) => MethodTarget::Inherited { strukt: s, interface, sig },
+                    Some((interface, sig)) => MethodTarget::Inherited { strukt: s.to_string(), interface, sig },
                     None => match self.defs.field(&s, method).map(|f| Ty::from_declared(&f.ty)) {
-                        Some(Ty::Fn(params, result)) => MethodTarget::Field(params, *result),
+                        Some(Ty::Fn(params, result)) => MethodTarget::Field(params.to_vec(), *result),
                         _ => MethodTarget::Missing,
                     },
                 },
             },
             // a view of a class: its methods (run for the class the value really is, see `lower`)
             Some(Ty::View(t)) if self.defs.strukt(&t).is_some() => match self.defs.method(&t, method) {
-                Some(m) => MethodTarget::Struct { strukt: t, method: m },
+                Some(m) => MethodTarget::Struct { strukt: t.to_string(), method: m },
                 None => MethodTarget::Missing,
             },
             Some(Ty::View(t)) => match self.defs.trait_def(&t).and_then(|i| Some((i, i.methods.iter().find(|m| m.name == method)?))) {
@@ -1241,7 +1242,7 @@ impl Types {
                 let element = self.of(value);
                 let holder = if method == "add" { "Set" } else { "List" };
                 let named = format!("{holder}<{}>", generic_arg(&element));
-                (v, self.of(index), if element == Ty::Unknown { Ty::Unknown } else { Ty::Cell(Box::new(Ty::Struct(named))) })
+                (v, self.of(index), if element == Ty::Unknown { Ty::Unknown } else { Ty::Cell(kept(Ty::Struct(named.into()))) })
             }
             (Expr::Method { receiver: map, method: entry, args: key }, "or_insert" | "or_insert_with", [value]) if entry == "entry" && key.len() == 1 => {
                 let Expr::Variable(v) = super::maps::unmarked(map) else { return None };
@@ -1267,7 +1268,7 @@ impl Types {
     /// first reading finds which it needs: see `wanted_maps`).
     fn become_map(&mut self, v: &str, map: String) {
         if self.defs.strukt(&map).is_some() {
-            self.set(v, Ty::Cell(Box::new(Ty::Struct(map.clone()))));
+            self.set(v, Ty::Cell(kept(Ty::Struct(map.as_str().into()))));
         }
         let mut wanted = self.wanted_maps.borrow_mut();
         if !wanted.contains(&map) {
@@ -1296,7 +1297,7 @@ impl Types {
         }
         let name = super::tuples::of(&types);
         if self.defs.strukt(&name).is_some() {
-            return Ty::Struct(name);
+            return Ty::Struct(name.into());
         }
         let mut wanted = self.wanted_maps.borrow_mut();
         if !wanted.contains(&name) {
@@ -1406,7 +1407,7 @@ impl Types {
         }
         let name = format!("Set<{}>", generic_arg(&element));
         if self.defs.strukt(&name).is_some() {
-            return Some(Ty::Cell(Box::new(Ty::Struct(name))));
+            return Some(Ty::Cell(kept(Ty::Struct(name.into()))));
         }
         let mut wanted = self.wanted_maps.borrow_mut();
         if !wanted.contains(&name) {
@@ -1490,7 +1491,7 @@ impl Types {
     /// The type of `struct_name`, if the program has it (else it's asked for: see `wanted_maps`).
     fn generic_made(&self, struct_name: String) -> Ty {
         if self.defs.strukt(&struct_name).is_some() {
-            return if super::algorithms::counted_queue(&struct_name) { Ty::Cell(Box::new(Ty::Struct(struct_name))) } else { Ty::Struct(struct_name) };
+            return if super::algorithms::counted_queue(&struct_name) { Ty::Cell(kept(Ty::Struct(struct_name.into()))) } else { Ty::Struct(struct_name.into()) };
         }
         let mut wanted = self.wanted_maps.borrow_mut();
         if !wanted.contains(&struct_name) {
@@ -1548,7 +1549,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     pub fn bound_method(&self, strukt: &str, method: &str) -> Option<Ty> {
         let m = self.defs.method(strukt, method).filter(|m| m.receiver)?;
         let params = self.param_types(&m.function).unwrap_or_default();
-        Some(Ty::Fn(params.get(1..).unwrap_or_default().to_vec(), Box::new(self.returns(&m.function))))
+        Some(Ty::Fn(kept_list(params.get(1..).unwrap_or_default().to_vec()), kept(self.returns(&m.function))))
     }
 
     /// What a map's or its entry's `field` is, where it's a property: a map's `m.size`
@@ -1647,7 +1648,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         match self.of(base).record()? {
             // JavaScript's `a.length`
             Ty::Array(..) if field == "length" => Some(Ty::Int),
-            Ty::Struct(name) => match self.fields.get(&(self.defs.field_owner(&name, field).unwrap_or(name.clone()), field.to_string())) {
+            Ty::Struct(name) => match self.fields.get(&(self.defs.field_owner(&name, field).unwrap_or(name.to_string()), field.to_string())) {
                 Some(ty) => Some(ty.clone()),
                 None => self.defs.field_type(&name, field).map(|t| Ty::from_declared(&t)).or_else(|| self.bound_method(&name, field)),
             },
@@ -1675,7 +1676,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     pub fn optional_of(&self, inner: &Ty) -> Ty {
         match inner {
             Ty::Ptr(_) => inner.clone(),
-            other => Ty::Struct(self.defs.optional(&other.resolved().declared())),
+            other => Ty::Struct(self.defs.optional(&other.resolved().declared()).into()),
         }
     }
 
@@ -1696,8 +1697,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     /// The type of a value of enum `name`: a struct if its values carry data.
     pub fn enum_type(&self, name: &str) -> Ty {
         match self.defs.enum_def(name) {
-            Some(e) if e.has_data() => Ty::Struct(name.to_string()),
-            _ => Ty::Enum(name.to_string()),
+            Some(e) if e.has_data() => Ty::Struct(name.into()),
+            _ => Ty::Enum(name.into()),
         }
     }
 
@@ -1784,7 +1785,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         let Expr::Binary { left, op: Token::Plus, .. } = e else { return None };
         let ty = self.of(left);
         match super::matrices::kind(&ty)? {
-            (super::matrices::Kind::Matrix, element) => Some(Ty::Struct(format!("Vector<{element}>"))),
+            (super::matrices::Kind::Matrix, element) => Some(Ty::Struct(format!("Vector<{element}>").into())),
             (super::matrices::Kind::Vector, _) => Some(self.matrix_element(&ty)),
         }
     }
@@ -1887,7 +1888,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 let t = self.of(expr);
                 if let Ty::Struct(s) = &t
                     && let Some(m) = super::operators::method(&self.defs, s, &Token::Minus, true)
-                    && let Some(method) = self.defs.methods.get(&(s.clone(), m))
+                    && let Some(method) = self.defs.methods.get(&(s.to_string(), m))
                 {
                     return self.returns(&method.function);
                 }
@@ -1909,7 +1910,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             {
                 let Ty::Struct(s) = self.of(&args[0]) else { unreachable!() };
                 let m = super::operators::function_method(&self.defs, &s, name).unwrap_or_default();
-                match self.defs.methods.get(&(s, m)) {
+                match self.defs.methods.get(&(s.to_string(), m)) {
                     Some(method) => self.returns(&method.function.clone()),
                     None => Ty::Unknown,
                 }
@@ -2017,13 +2018,13 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             let Ty::Struct(s) = other else { return None };
             let base = &s[..s.find('<')?];
             let number_name = match number {
-                Ty::Struct(n) if n == "complex" => n.clone(),
+                Ty::Struct(n) if n == "complex" => n.to_string(),
                 t if t.is_number() || *t == Ty::Bool => t.name(),
                 _ => return None,
             };
             let made = format!("{base}<{number_name}>");
             let function = super::operators::coerce(&self.defs, &made)?;
-            Some((Ty::Struct(made), function))
+            Some((Ty::Struct(made.into()), function))
         };
         let scalar = |t: &Ty| t.is_number() || *t == Ty::Bool || matches!(t, Ty::Struct(n) if n == "complex");
         let generic = |t: &Ty| matches!(t, Ty::Struct(s) if s.contains('<'));
@@ -2166,7 +2167,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     Token::Plus if l == Ty::Str || r == Ty::Str => Ty::Str,
                     Token::Star if (l == Ty::Str && r.is_integer()) || (r == Ty::Str && l.is_integer()) => Ty::Str,
                     // two arrays of one type of value put together (Python's `a + b`): a list
-                    Token::Plus if matches!((&l, &r), (Ty::Array(a, _), Ty::Array(b, _)) if a == b) => Ty::Cell(Box::new(Ty::Struct(format!("List<{}>", generic_arg(&l.pointee()))))),
+                    Token::Plus if matches!((&l, &r), (Ty::Array(a, _), Ty::Array(b, _)) if a == b) => Ty::Cell(kept(Ty::Struct(format!("List<{}>", generic_arg(&l.pointee())).into()))),
                     // an array is a pointer to its first element here (C): `p - a`, `a + 1`, `a[i]`
                     Token::Minus if matches!((&l, &r), (Ty::Array(..), other) | (other, Ty::Array(..)) if other.is_ptr()) => Ty::Int,
                     Token::Plus | Token::Minus if matches!(l, Ty::Array(..)) => Ty::ptr_to(l.pointee()),
@@ -2284,7 +2285,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             },
             // a new place for a shared variable (see `cells`)
             Expr::Call { name, args } if name == structs::CELL => match args.first() {
-                Some(Expr::Sizeof(held)) => Ty::Cell(Box::new(Ty::from_declared(held))),
+                Some(Expr::Sizeof(held)) => Ty::Cell(kept(Ty::from_declared(held))),
                 _ => Ty::Unknown,
             },
             // Go's `for v := range x`: a channel's value, a map's key, or an index
@@ -2313,13 +2314,13 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             Expr::Call { name, args } if name == structs::CLOSURE => match args.first() {
                 Some(Expr::Literal(Literal::String(function))) => {
                     let params = self.param_types(function).unwrap_or_default();
-                    Ty::Fn(params.get(1..).unwrap_or_default().to_vec(), Box::new(self.returns(function)))
+                    Ty::Fn(kept_list(params.get(1..).unwrap_or_default().to_vec()), kept(self.returns(function)))
                 }
                 _ => Ty::Unknown,
             },
             // a function's name as a value: what the function takes and gives
             Expr::Call { name, args } if name == structs::FUNCTION => match args.first() {
-                Some(Expr::Literal(Literal::String(function))) => Ty::Fn(self.param_types(function).unwrap_or_default(), Box::new(self.returns(function))),
+                Some(Expr::Literal(Literal::String(function))) => Ty::Fn(kept_list(self.param_types(function).unwrap_or_default()), kept(self.returns(function))),
                 _ => Ty::Unknown,
             },
             // a pointer checked not to be null (see `lower`): the pointer
@@ -2353,7 +2354,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 let Some((kind, element)) = super::matrices::kind(&ty) else { return Ty::Unknown };
                 let parts: Vec<bool> = args.iter().map(super::matrices::is_slice).collect();
                 match super::matrices::indexed(kind, element, &parts) {
-                    Some(name) => Ty::Struct(name),
+                    Some(name) => Ty::Struct(name.into()),
                     None => self.matrix_element(&ty),
                 }
             }
@@ -2389,8 +2390,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             // an enum's value: the enum (a struct, if its values carry data)
             Expr::Variant { enum_name, .. } => self.enum_type(enum_name),
             // C++'s `auto p = new Point(...)`: a pointer to it
-            Expr::StructLit { name: Some(name), heap: Heap::Yes, .. } => Ty::ptr_to(Ty::Struct(name.clone())),
-            Expr::StructLit { name: Some(name), .. } => Ty::Struct(name.clone()),
+            Expr::StructLit { name: Some(name), heap: Heap::Yes, .. } => Ty::ptr_to(Ty::Struct(name.into())),
+            Expr::StructLit { name: Some(name), .. } => Ty::Struct(name.into()),
             Expr::StructLit { name: None, .. } => Ty::Unknown,
             Expr::Bounds { index, .. } => self.of(index),
             Expr::ArrayLit { elems, len, elem, .. } => {
@@ -2398,7 +2399,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     Some(t) => Ty::from_declared(t),
                     None => elems.iter().map(|e| self.of(e)).fold(Ty::Unknown, |all, t| self.common(&all, &t)),
                 };
-                Ty::Array(Box::new(ty), *len)
+                Ty::Array(kept(ty), *len)
             }
         }
     }
@@ -2555,7 +2556,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 let Some(Expr::Literal(Literal::String(function))) = args.first() else { return };
                 let Some(params) = self.params.get(function).cloned() else { return };
                 // (the first is the lambda's own value)
-                for (p, t) in params.iter().skip(1).zip(wanted) {
+                for (p, t) in params.iter().skip(1).zip(*wanted) {
                     if self.var(p) == Ty::Unknown && *t != Ty::Unknown {
                         self.set(p, t.clone());
                     }
@@ -2736,7 +2737,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     && let Some(list) = self.grows(&self.var(v), method, args)
                     && self.defs.strukt(&list).is_some()
                 {
-                    self.set(v, Ty::Cell(Box::new(Ty::Struct(list))));
+                    self.set(v, Ty::Cell(kept(Ty::Struct(list.into()))));
                 }
                 // and a map written out without a type is of what's put in it first
                 if let Some((v, map)) = self.new_map(receiver, method, args) {
@@ -2983,7 +2984,7 @@ mod tests {
     }
 
     fn ptr(t: Ty) -> Ty {
-        Ty::Ptr(Box::new(t))
+        Ty::Ptr(kept(t))
     }
 
     #[test]
