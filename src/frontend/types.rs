@@ -679,6 +679,24 @@ struct Outer {
     fixed: HashSet<Name>,
 }
 
+/// What a function of the runtime's takes and gives (see `Types::head`).
+#[derive(Clone, Copy)]
+struct Head {
+    params: &'static [Name],
+    returns: Ty,
+}
+
+/// Those asked for so far, each worked out once, and what their parameters are.
+#[derive(Default)]
+struct Heads {
+    functions: HashMap<Name, Option<Head>>,
+    vars: HashMap<Name, Ty>,
+}
+
+thread_local! {
+    static HEADS: std::cell::RefCell<Heads> = std::cell::RefCell::default();
+}
+
 impl Types {
     pub fn infer(nodes: &[IRNode]) -> Types {
         Types::build(nodes, HashMap::default(), &Defs::default(), false)
@@ -1179,7 +1197,7 @@ impl Types {
         }
         match self.own_method(receiver, method) {
             // no method of its own: a function that takes it first
-            MethodTarget::Missing if self.params.get(method).is_some_and(|params| !params.is_empty()) => MethodTarget::Function(method.to_string()),
+            MethodTarget::Missing if self.takes(method).is_some_and(|params| !params.is_empty()) => MethodTarget::Function(method.to_string()),
             target => target,
         }
     }
@@ -1729,12 +1747,48 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     }
 
     pub fn params_of(&self, func: &str) -> &[Name] {
-        self.params.get(func).map_or(&[], Vec::as_slice)
+        self.takes(func).unwrap_or_default()
+    }
+
+    /// The same (`None` for a C function).
+    fn takes(&self, func: &str) -> Option<&[Name]> {
+        self.params.get(func).map(Vec::as_slice).or_else(|| self.head(func).map(|head| head.params))
+    }
+
+    /// What function `func` takes and gives, if it's one of the runtime's that aren't among the program's yet.
+    fn head(&self, func: &str) -> Option<Head> {
+        let math = self.defs.runtime?;
+        if !super::runtime::is_runtime(func) {
+            return None;
+        }
+        HEADS.with_borrow_mut(|heads| {
+            if let Some(head) = heads.functions.get(func) {
+                return *head;
+            }
+            let head = super::runtime::fact(func).map(|fact| fact.head(func));
+            let head = head.and_then(|head| if let IRNode::Function { params, return_type, .. } = head { Some((params, return_type)) } else { None });
+            let head = head.map(|(params, returns)| {
+                let names: Vec<Name> = params.iter().map(|(p, ty)| {
+                    let name: Name = [func, "_", p, VAR_NAME_EXTENSION].concat().into();
+                    heads.vars.insert(name, Ty::from_declared(ty));
+                    name
+                }).collect();
+                Head { params: names.leak(), returns: Ty::from_declared(&returns) }
+            });
+            heads.functions.insert(func.into(), head);
+            head
+        }).filter(|_| math || !super::runtime::math(func))
+    }
+
+    /// The type of `var`, if it's a parameter of such a function: one `takes` gave.
+    fn head_var(&self, var: &str) -> Option<Ty> {
+        self.defs.runtime?;
+        if super::runtime::is_runtime(var) { HEADS.with_borrow(|heads| heads.vars.get(var).copied()) } else { None }
     }
 
     /// The types of a Surf function's parameters, in order (`None` for a C function).
     pub fn param_types(&self, func: &str) -> Option<Vec<Ty>> {
-        self.params.get(func).map(|params| params.iter().map(|p| self.var(p).resolved()).collect())
+        self.takes(func).map(|params| params.iter().map(|p| self.var(p).resolved()).collect())
     }
 
     /// Type of a variable (IR name).
@@ -1748,7 +1802,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
 
     /// `var`, for what gives `name` its type.
     fn var_now(&self, name: &str) -> Ty {
-        self.vars.get(name).or_else(|| self.outer.as_ref()?.vars.get(name)).cloned().or_else(|| self.made.borrow().get(name).cloned()).unwrap_or(Ty::Unknown)
+        self.vars.get(name).or_else(|| self.outer.as_ref()?.vars.get(name)).cloned().or_else(|| self.made.borrow().get(name).cloned()).or_else(|| self.head_var(name)).unwrap_or(Ty::Unknown)
     }
 
     /// A variable of type `ty` that a code generator makes for code it writes itself (the sums of
@@ -1816,6 +1870,9 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     /// Type of a function's result (`Ty::Int` for C functions other than `malloc` and those
     /// that give a double, see [`c_double_function`]).
     pub fn returns(&self, func: &str) -> Ty {
+        if let Some(head) = self.head(func) {
+            return head.returns;
+        }
         match self.returns.get(func) {
             Some(t) => t.clone(),
             None if matches!(func, "__sf_block" | "__sf_str_new") || super::clib::gives_pointer(func) => Ty::ptr_to(Ty::Unknown),
@@ -2438,7 +2495,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
 
     /// Whether variable `var`'s whole type is written.
     fn is_fixed(&self, var: &str) -> bool {
-        self.fixed.contains(var) || self.outer.as_ref().is_some_and(|o| o.fixed.contains(var))
+        self.fixed.contains(var) || self.outer.as_ref().is_some_and(|o| o.fixed.contains(var)) || self.head_var(var).is_some()
     }
 
     /// The types, once they're worked out, for several threads to have at little cost (see `another`).
@@ -2569,7 +2626,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             }
             Expr::Call { name, args } if name == structs::CLOSURE => {
                 let Some(Expr::Literal(Literal::String(function))) = args.first() else { return };
-                let Some(params) = self.params.get(function).cloned() else { return };
+                let Some(params) = self.takes(function).map(<[Name]>::to_vec) else { return };
                 // (the first is the lambda's own value)
                 for (p, t) in params.iter().skip(1).zip(*wanted) {
                     if self.var(p) == Ty::Unknown && *t != Ty::Unknown {
@@ -2627,7 +2684,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         for a in args {
             self.expr(a);
         }
-        if let Some(params) = self.params.get(name).cloned() {
+        if let Some(params) = self.takes(name).map(<[Name]>::to_vec) {
             for (p, a) in params.iter().zip(args) {
                 let wanted = self.var(p);
                 self.expect(a, &wanted);
@@ -2733,7 +2790,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 if let Expr::Call { name, args: made } = callee
                     && name == structs::CLOSURE
                     && let Some(Expr::Literal(Literal::String(function))) = made.first()
-                    && let Some(params) = self.params.get(function).cloned()
+                    && let Some(params) = self.takes(function).map(<[Name]>::to_vec)
                 {
                     for (p, a) in params.iter().skip(1).zip(args) {
                         if let Some(t) = self.given(&self.var(p), a) {
@@ -2776,7 +2833,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     MethodTarget::Struct { method, .. } => (Some(method.function.clone()), 1),
                     // a function called as a method: its first parameter gets the value's type
                     MethodTarget::Function(function) => {
-                        if let Some(first) = self.params.get(function.as_str()).and_then(|params| params.first().cloned()) {
+                        if let Some(first) = self.takes(&function).and_then(|params| params.first().copied()) {
                             self.set(&first, receiver_ty.clone());
                         }
                         (Some(function.into()), 1)
@@ -2785,7 +2842,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     MethodTarget::Array(function) => (Some(function.into()), 2),
                     _ => (None, 1),
                 };
-                if let Some(params) = function.and_then(|f| self.params.get(&f).cloned()) {
+                if let Some(params) = function.and_then(|f| self.takes(&f).map(<[Name]>::to_vec)) {
                     for (p, a) in params.iter().skip(before).zip(args) {
                         // (a lambda given to a method takes its parameters' types from it)
                         let wanted = self.var(p);

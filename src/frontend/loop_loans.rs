@@ -50,7 +50,7 @@ pub fn loans(nodes: &[IRNode], types: &Types, defs: &Defs) -> Loans {
     let functions: HashSet<&str> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.as_str()) } else { None }).collect();
     let quiet = quiet(found.iter().filter(|f| !f.noisy).flat_map(|f| f.calls.iter().cloned()).collect(), nodes, types, defs);
     let quiet = crate::incremental::settle_functions("quiet", quiet);
-    let is_quiet = |name: &Name| quiet.contains(name.as_str()) || !functions.contains(name.as_str()) && crate::incremental::stub_is("quiet", name).is_none() && !stirs(name);
+    let is_quiet = |name: &Name| quiet.contains(name.as_str()) || !functions.contains(name.as_str()) && defs.of_runtime(name).is_none() && crate::incremental::stub_is("quiet", name).is_none() && !stirs(name);
 
     let mut loans = Loans::default();
     for f in found {
@@ -80,6 +80,10 @@ pub fn quiet(mut to_see: Vec<Name>, nodes: &[IRNode], types: &Types, defs: &Defs
             quiet.insert(name, known);
             continue;
         }
+        if let Some(fact) = defs.of_runtime(&name) {
+            quiet.insert(name, fact.quiet);
+            continue;
+        }
         let Some(body) = functions.get(name.as_str()) else {
             // (the C library's, and what the compiler knows by name)
             quiet.insert(name.clone(), !stirs(&name));
@@ -107,7 +111,7 @@ pub fn quiet(mut to_see: Vec<Name>, nodes: &[IRNode], types: &Types, defs: &Defs
             }
         }
     }
-    quiet.into_iter().filter(|(name, quiet)| *quiet && (functions.contains_key(name.as_str()) || crate::incremental::stub_is("quiet", name).is_some())).map(|(name, _)| name).collect()
+    quiet.into_iter().filter(|(name, quiet)| *quiet && (functions.contains_key(name.as_str()) || defs.of_runtime(name).is_some() || crate::incremental::stub_is("quiet", name).is_some())).map(|(name, _)| name).collect()
 }
 
 /// Whether a function that isn't the program's may run other code of the program's, or let go of what a list holds.

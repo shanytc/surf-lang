@@ -563,7 +563,7 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
     }
     let again = crate::incremental::roots();
     let from: Vec<&str> = std::iter::once("main").chain(again.iter().map(String::as_str)).collect();
-    let Some(reached) = reached(program, &from, &|_, _| {}) else { return };
+    let Some(reached) = reached(program, &from, &|_, _| {}, &|_| false) else { return };
     // (the small blocks kept for reuse are freed where `main` ends: not by a program that never
     // gets one, see `__sf_block`)
     if !crate::incremental::settle_flag("blocks", reached.contains("__sf_block")) {
@@ -595,6 +595,12 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
         _ => false,
     };
     use super::runtime;
+    // (those of the runtime that were never put in it: nothing was foreseen to call them)
+    let math = program.iter().find_map(runtime::is_place);
+    program.retain(|n| runtime::is_place(n).is_none());
+    let here: HashSet<Name> = if math.is_some() { program.iter().filter_map(|n| if let IRNode::Function { name, .. } = n && runtime::written(name) { Some(*name) } else { None }).collect() } else { HashSet::default() };
+    let linux = target.os == crate::backend::Os::Linux;
+    let not_here = |name: &str| math.is_some_and(|math| !here.contains(name) && runtime::fact(name).is_some_and(|fact| math || !fact.math) && (linux || !runtime::OF_LINUX.contains(&name)));
     // (a program built again has the code of the runtime's already: see `incremental`)
     let pointer = target.pointer_size();
     if !crate::incremental::roots().is_empty() {
@@ -610,20 +616,31 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     let again = crate::incremental::roots();
     // (a function of floats' texts still without its body: see `prints_floats`)
     let left_out: HashSet<&str> = program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && runtime::is_stub(body) { Some(name.as_str()) } else { None }).collect();
-    let asked = runtime::ASKED.iter().copied().filter(|name| !(runtime::OF_FLOATS.contains(name) && left_out.contains(name)));
+    let asked = runtime::ASKED.iter().copied().filter(|name| !(runtime::OF_FLOATS.contains(name) && (left_out.contains(name) || not_here(name))));
     let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).chain(strikes_out(program, pointer)).collect();
     let mut others: HashMap<Name, Vec<Name>> = HashMap::default();
-    let Some(mut found) = reached(program, &from, &also) else { return (!program.iter().any(unwritten)).then_some(others) };
+    let Some(mut found) = reached(program, &from, &also, &not_here) else { return (!program.iter().any(unwritten)).then_some(others) };
     if found.iter().any(|name| runtime::math(name)) {
         let math = program.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.as_str()) } else { None }).filter(|name| runtime::math(name));
         let from: Vec<&str> = from.into_iter().chain(math).collect();
-        found = reached(program, &from, &also).expect("there's a `main`");
+        found = reached(program, &from, &also, &not_here).expect("there's a `main`");
+    }
+    if let Some(name) = found.iter().find(|name| not_here(name)) {
+        crate::fast::done(&format!("not foreseen: {name}"));
+        return None;
     }
     // (the methods that are left, by name: a body left out says what it calls by that alone)
     let mut methods: HashMap<&str, Vec<&Name>> = HashMap::default();
     for name in &found {
         if let Some((_, method)) = super::structs::method_parts(name) {
             methods.entry(method).or_default().push(name);
+        }
+    }
+    for (name, fact) in math.into_iter().flat_map(runtime::functions).filter(|(name, _)| not_here(name)) {
+        for called in fact.calls(pointer) {
+            if found.contains(called) || runtime::stand_in(called, target).is_some() || runtime::typed_builtin(called) {
+                others.entry(called.into()).or_default().push(name.into());
+            }
         }
     }
     for node in program.iter() {
@@ -725,7 +742,12 @@ fn strikes_out(program: &[IRNode], pointer: i64) -> Option<&'static str> {
 pub fn wanted_of_runtime(program: &[IRNode], pointer: i64) -> HashSet<&'static str> {
     use super::runtime;
     use crate::backend::Target;
-    let stubs = || program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && runtime::stub(name, body).is_some() { Some(name.as_str()) } else { None });
+    let math = program.iter().find_map(runtime::is_place);
+    let not_here = |name: &str| math.is_some_and(|math| runtime::fact(name).is_some_and(|fact| math || !fact.math));
+    let stubs = || {
+        let here = program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && runtime::stub(name, body).is_some() { Some(name.as_str()) } else { None });
+        here.chain(math.into_iter().flat_map(runtime::functions).map(|(name, _)| name))
+    };
     if crate::ready::making() {
         return runtime::without_threads(pointer);
     }
@@ -743,7 +765,7 @@ pub fn wanted_of_runtime(program: &[IRNode], pointer: i64) -> HashSet<&'static s
     let floats = !again.is_empty() || prints_floats(program);
     let asked = runtime::ASKED.iter().copied().filter(|name| floats || !runtime::OF_FLOATS.contains(name));
     let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).chain(strikes_out(program, pointer)).collect();
-    let found = reached(program, &from, &also);
+    let found = reached(program, &from, &also, &not_here);
     let mut todo: Vec<&'static str> = stubs().filter(|name| found.as_ref().is_none_or(|found| found.contains(*name))).filter_map(runtime::name_of).collect();
     let threads = super::threads::starts_threads(program);
     let mut wanted: HashSet<&'static str> = todo.iter().copied().collect();
@@ -784,10 +806,6 @@ pub fn wanted_of_runtime(program: &[IRNode], pointer: i64) -> HashSet<&'static s
             }
             also(called, &mut mention);
         }
-    }
-    // (a program built again has the code of some already)
-    if !again.is_empty() {
-        wanted.retain(|name| !crate::incremental::is_saved(name));
     }
     wanted
 }
@@ -870,8 +888,9 @@ fn prints_floats(program: &[IRNode]) -> bool {
 }
 
 /// The functions of `program` that those named `from` can reach, themselves among them: through calls, or their
-/// names used as values, or others `also` says a name stands for. None for a program without `main`.
-fn reached(program: &[IRNode], from: &[&str], also: &(dyn Fn(&str, &mut dyn FnMut(&str)) + Sync)) -> Option<HashSet<Name>> {
+/// names used as values, or others `also` says a name stands for; and those of the runtime they name that `not_here` says
+/// aren't in it. None for a program without `main`.
+fn reached(program: &[IRNode], from: &[&str], also: &(dyn Fn(&str, &mut dyn FnMut(&str)) + Sync), not_here: &(dyn Fn(&str) -> bool + Sync)) -> Option<HashSet<Name>> {
     let bodies: HashMap<&str, &[IRNode]> = program
         .iter()
         .filter_map(|n| match n {
@@ -891,6 +910,8 @@ fn reached(program: &[IRNode], from: &[&str], also: &(dyn Fn(&str, &mut dyn FnMu
             let add = |name: &str| {
                 if let Some((name, _)) = bodies.get_key_value(name) {
                     found.borrow_mut().insert(*name);
+                } else if super::runtime::is_runtime(name) && not_here(name) {
+                    found.borrow_mut().extend(super::runtime::name_of(name));
                 }
             };
             let mention = |name: &str| {

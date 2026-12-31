@@ -222,7 +222,7 @@ fn put_ahead(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>) {
     let known: HashSet<Name> = out.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.clone()) } else { None }).collect();
     let mut done: HashSet<Name> = HashSet::default();
     while let Some(name) = todo.pop() {
-        if !done.insert(name.clone()) || known.contains(&name) && !places.contains_key(&name) {
+        if !done.insert(name.clone()) || (known.contains(&name) || super::runtime::written(&name)) && !places.contains_key(&name) {
             continue;
         }
         let Some(ready) = crate::ready::library(&name) else { continue };
@@ -237,6 +237,27 @@ fn put_ahead(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>) {
             todo.extend(ready.needs().map(str::to_string).map(Name::from));
         }
     }
+}
+
+/// Which of the numbers function `name` takes (`params`) and gives are 64 bits, said of it if one is (see `by_value`).
+fn wide_signature(name: &str, params: impl Iterator<Item = (Name, Ty)>, returns: Ty) -> Option<Signature> {
+    let kind = |ty: Ty| if matches!(ty, Ty::I64 | Ty::U64) { ty.declared() } else { Type::Void };
+    let given: Vec<(Name, Type)> = params.map(|(p, ty)| (p, kind(ty))).collect();
+    let gives = kind(returns);
+    (gives != Type::Void || given.iter().any(|(_, ty)| *ty != Type::Void)).then(|| (super::by_value::written(name).into(), (given, gives)))
+}
+
+/// Function `head` of the runtime's, without its body, as `Lowering::function` makes it: a number of 64 bits or more is
+/// where it's written, and one it gives is written where its last parameter says.
+fn lowered_head(head: &mut IRNode) {
+    let IRNode::Function { params, return_type, .. } = head else { return };
+    let lowered = |ty: &Type| if Ty::from_declared(ty).in_memory() { pointer_to(stored(ty)) } else { stored(ty) };
+    params.iter_mut().for_each(|(_, ty)| *ty = lowered(ty));
+    let gives = lowered(return_type);
+    if Ty::from_declared(return_type).in_memory() {
+        params.push(("__sf_ret".into(), gives.clone()));
+    }
+    *return_type = gives;
 }
 
 /// The runtime's functions that lowered program `out` comes to call, where they're without their bodies (see
@@ -276,6 +297,19 @@ fn write_runtime(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>, defs: &Defs, 
         put_ahead(out, wide);
     }
     let mut wanted = super::optimize::wanted_of_runtime(out, pointer);
+    // (those not in it yet put where they belong)
+    if let Some((at, math)) = out.iter().enumerate().find_map(|(i, n)| Some((i, runtime::is_place(n)?))) {
+        let mut heads: Vec<IRNode> = runtime::functions(math).filter(|(name, _)| wanted.contains(name)).map(|(name, fact)| fact.head(name)).collect();
+        if pointer == 8 {
+            wide.extend(heads.iter().filter_map(|n| if let IRNode::Function { name, params, return_type, .. } = n { wide_signature(name, params.iter().map(|(p, ty)| (*p, Ty::from_declared(ty))), Ty::from_declared(return_type)) } else { None }));
+        }
+        heads.iter_mut().for_each(lowered_head);
+        out.splice(at..at, heads);
+    }
+    // (a program built again has the code of some already)
+    if !crate::incremental::roots().is_empty() {
+        wanted.retain(|name| !crate::incremental::is_saved(name));
+    }
     if crate::ready::is_used() {
         for node in out.iter_mut() {
             let IRNode::Function { name, params, body, .. } = node else { continue };
@@ -547,12 +581,7 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
         match n {
             IRNode::Function { name, params, return_type, body } => {
                 if pointer == 8 {
-                    let kind = |ty: Ty| if matches!(ty, Ty::I64 | Ty::U64) { ty.declared() } else { Type::Void };
-                    let given: Vec<(Name, Type)> = params.iter().map(|(p, _)| (p.clone(), kind(types.var(&param_var(name, p))))).collect();
-                    let gives = kind(types.returns(name));
-                    if gives != Type::Void || given.iter().any(|(_, ty)| *ty != Type::Void) {
-                        wide.push((super::by_value::written(name).into(), (given, gives)));
-                    }
+                    wide.extend(wide_signature(name, params.iter().map(|(p, _)| (*p, types.var(&param_var(name, p)))), types.returns(name)));
                 }
                 let kept: Vec<IRNode>;
                 let body = if name == GLOBALS_FUNCTION {

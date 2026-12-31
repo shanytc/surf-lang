@@ -63,6 +63,12 @@ pub fn function_named<'a>(nodes: &'a [IRNode], name: &str) -> &'a IRNode {
         .unwrap_or_else(|| panic!("the runtime has no function `{name}`"))
 }
 
+/// Whether function `name` is Surf's, not one of C's or the system's: the program's or a library's (`functions`), or the
+/// runtime's (which the steps after the lowering may call for the first time, so it may be in no list).
+pub fn is_surfs(functions: &Functions, name: &str) -> bool {
+    functions.contains_key(name) || runtime::written(name)
+}
+
 /// The functions of `functions` that those named `from` can come to call, going by the names in them, themselves among
 /// them: the nearest last.
 pub fn named_from<'n>(functions: &HashMap<&'n str, &'n IRNode>, from: impl Iterator<Item = impl AsRef<str>>, target: Target) -> Vec<&'n str> {
@@ -1558,7 +1564,7 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, target: Target, libs: &mut V
             Expr::Call { name, args } => {
                 // (a call through a function value and a function's address are made in place)
                 let made = name == crate::frontend::lower::CALL || name == crate::frontend::lower::FN_ADDRESS;
-                if !made && !defined.contains_key(name) && runtime::stand_in(name, target).is_none() && !runtime::typed_builtin(name) {
+                if !made && !is_surfs(defined, name) && runtime::stand_in(name, target).is_none() && !runtime::typed_builtin(name) {
                     add(name, libs, extrns);
                     // (what a `printf` of text alone may be made with: see `plain_print`)
                     match plain_print(name, args) {

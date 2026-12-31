@@ -2717,6 +2717,44 @@ impl Func {
         v
     }
 
+    /// The virtual registers no instruction names any more are gone, the others numbered as they were one after another:
+    /// what's kept for each of them, and for each block one bit for each, is a third as long in most functions.
+    fn renumber(&mut self) {
+        const GONE: V = V::MAX;
+        let mut new = vec![GONE; self.wide.len()];
+        for block in &self.blocks {
+            for ins in &block.ins {
+                ins.each_use(|v| new[v] = 0);
+                ins.defs().iter().for_each(|v| new[*v] = 0);
+            }
+            block.term.each_use(|v| new[v] = 0);
+        }
+        let mut count = 0;
+        for at in new.iter_mut().filter(|at| **at != GONE) {
+            *at = count;
+            count += 1;
+        }
+        // (not worth a look at each instruction)
+        if count + count / 8 >= new.len() {
+            return;
+        }
+        for block in &mut self.blocks {
+            for ins in &mut block.ins {
+                ins.uses_mut().into_iter().for_each(|v| *v = new[*v]);
+                ins.defs_mut().into_iter().for_each(|v| *v = new[*v]);
+            }
+            block.term.uses_mut().into_iter().for_each(|v| *v = new[*v]);
+        }
+        for each in [&mut self.wide, &mut self.float, &mut self.single, &mut self.unspillable] {
+            let mut at = new.iter();
+            each.retain(|_| at.next().is_some_and(|new| *new != GONE));
+        }
+        for some in [&mut self.exact, &mut self.low] {
+            *some = some.iter().map(|v| new[*v]).filter(|v| *v != GONE).collect();
+        }
+        self.pairs = self.pairs.iter().map(|(v, b)| (new[*v], *b)).filter(|(v, _)| *v != GONE).collect();
+    }
+
     /// Jumps to blocks that only jump on go straight there, and blocks nothing reaches are left
     /// out.
     fn clean(&mut self) {
@@ -9340,7 +9378,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         {
             return self.inline(name, node, args, used);
         }
-        let surf = self.cg.functions.contains_key(name);
+        let surf = common::is_surfs(self.cg.functions, name);
         if runtime::is_runtime(name) {
             self.cg.runtime.insert(name.into());
         } else if surf {
@@ -20313,16 +20351,25 @@ impl Graph {
         let is_sure = |v: V, around: &[u32]| around[v] < allowed(v).count_ones();
         let key = |v: V| std::cmp::Reverse((f.unspillable[v], self.cost[v], v));
         let mut sure: std::collections::BinaryHeap<_> = (0..n).filter(|v| !gone[*v] && is_sure(*v, &around)).map(key).collect();
+        // (those left, of which the ones gone since are taken out as they're looked through)
+        let mut left: Vec<V> = (0..n).filter(|v| !gone[*v]).collect();
         loop {
-            let left = || (0..n).filter(|v| !gone[*v]);
-            let worth = |v: &V| (self.cost[*v] as f64) / f64::from(around[*v].max(1));
-            let Some(pick) = sure
-                .pop()
-                .map(|std::cmp::Reverse((_, _, v))| v)
-                .or_else(|| left().filter(|v| !f.unspillable[*v]).min_by(|a, b| worth(a).total_cmp(&worth(b)).then(a.cmp(b))))
-                .or_else(|| left().next())
-            else {
-                break;
+            let pick = match sure.pop() {
+                Some(std::cmp::Reverse((_, _, v))) => v,
+                None => {
+                    left.retain(|v| !gone[*v]);
+                    let mut least: Option<(f64, V)> = None;
+                    for &v in left.iter().filter(|v| !f.unspillable[**v]) {
+                        let worth = (self.cost[v] as f64) / f64::from(around[v].max(1));
+                        if least.is_none_or(|(other, _)| worth < other) {
+                            least = Some((worth, v));
+                        }
+                    }
+                    match least.map(|(_, v)| v).or(left.first().copied()) {
+                        Some(v) => v,
+                        None => break,
+                    }
+                }
             };
             gone[pick] = true;
             stack.push(pick);
@@ -20578,26 +20625,45 @@ fn named_directly(ins: &mut Ins, v: V, place: &Addr) -> bool {
 /// uses it, and written back from one after each that sets it.
 fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
     let (reads, writes) = counts(f);
+    // (the blocks that name each: nothing of it is anywhere else)
+    let mut which = vec![usize::MAX; f.wide.len()];
+    spilled.iter().enumerate().for_each(|(i, v)| which[*v] = i);
+    let mut blocks_of: Vec<Vec<B>> = vec![Vec::new(); spilled.len()];
+    for (b, block) in f.blocks.iter().enumerate() {
+        let mut note = |v: V| {
+            if let Some(blocks) = blocks_of.get_mut(which[v])
+                && blocks.last() != Some(&b)
+            {
+                blocks.push(b);
+            }
+        };
+        for ins in &block.ins {
+            ins.each_use(&mut note);
+            ins.defs().iter().for_each(|v| note(*v));
+        }
+        block.term.each_use(&mut note);
+    }
     // (the place in the frame each is kept in)
     let mut kept_at = Vec::new();
-    for &v in spilled {
+    for (&v, blocks) in spilled.iter().zip(&blocks_of) {
+        let in_order = || f.order.iter().filter(|b| blocks.contains(b)).flat_map(|b| &f.blocks[*b].ins);
         // (an address made of no register: made again before each read, not kept in the frame,
         // where that's no longer than the frame's write and reads: an address in the frame
         // however often (5 bytes, as a read is), a global's (7 bytes) up to 6 times; and a float
         // number, read from the program's data where it's needed, however often, but for one of so
         // many arguments that a register for each at once isn't sure: a call passes what's kept in
         // the frame from there)
-        let made = f.order.iter().flat_map(|b| &f.blocks[*b].ins).find(|ins| ins.writes(v)).cloned();
+        let made = in_order().find(|ins| ins.writes(v)).cloned();
         let number = matches!(made, Some(Ins::FConst { .. }));
         // (the same of an address, where a call takes more than there are sure to be registers for)
         let at_once = if number { FLOAT_ARGS } else { 10 };
-        let one_of_many = f.order.iter().flat_map(|b| &f.blocks[*b].ins).any(|ins| matches!(ins, Ins::Call { args, .. } if args.len() > at_once && ins.reads(v)));
+        let one_of_many = in_order().any(|ins| matches!(ins, Ins::Call { args, .. } if args.len() > at_once && ins.reads(v)));
         let often = |ins: &Ins| match ins {
             Ins::Lea { addr: Addr { base: Base::Symbol(_), .. }, .. } => 6,
             _ => u32::MAX,
         };
         if let Some(lea @ (Ins::Lea { .. } | Ins::FConst { .. })) = made.filter(|ins| writes[v] == 1 && !one_of_many && (number || (remade(ins) && reads[v] <= often(ins)))) {
-            for b in 0..f.blocks.len() {
+            for &b in blocks {
                 let mut ins_out = Vec::new();
                 for mut ins in std::mem::take(&mut f.blocks[b].ins) {
                     if ins.writes(v) {
@@ -20639,8 +20705,8 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
         let load = |dst: V| if float { Ins::FLoad { dst, addr: Addr::slot(slot), single: false } } else { Ins::Load { dst, addr: Addr::slot(slot), size, signed: true } };
         let store = |src: V| if float { Ins::FStore { addr: Addr::slot(slot), src, single: false } } else { Ins::Store { addr: Addr::slot(slot), src: Op::R(src), size } };
         // (what a loop done in vector registers counts with is nothing after it: not kept)
-        let kept = f.blocks.iter().any(|block| block.term.reads(v) || block.ins.iter().any(|ins| ins.reads(v)));
-        for b in 0..f.blocks.len() {
+        let kept = blocks.iter().any(|b| f.blocks[*b].term.reads(v) || f.blocks[*b].ins.iter().any(|ins| ins.reads(v)));
+        for &b in blocks {
             let mut ins_out = Vec::new();
             for mut ins in std::mem::take(&mut f.blocks[b].ins) {
                 // (a call's arguments are passed from where they're kept)
@@ -20905,6 +20971,7 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, HashSet<B>> {
     // (the places in the frame values are kept in: nothing else is there, and no pointer is to one)
     let mut places: HashSet<usize> = HashSet::default();
     tidy(f);
+    f.renumber();
     for _ in 0..64 {
         let live = liveness(f);
         if remove_dead(f, &live) {

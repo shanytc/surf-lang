@@ -136,13 +136,16 @@ pub fn still(nodes: &[IRNode], types: &Types, defs: &Defs) -> HashSet<Name> {
         .collect();
     let mut still: HashSet<Name> = given.keys().filter(|f| crate::incremental::stub_is("still", f) != Some(false)).map(|f| f.to_string()).map(Name::from).collect();
     // (the runtime's left without their bodies: as they're known to be)
-    let known: HashSet<Name> = nodes
+    let mut known: HashSet<Name> = nodes
         .iter()
         .filter_map(|n| match n {
             IRNode::Function { name, body, .. } if super::runtime::stub(name, body).map(|fact| fact.still).or_else(|| crate::ready::left_out(name, body).map(|ready| ready.still())) == Some(true) => Some(name.clone()),
             _ => None,
         })
         .collect();
+    if let Some(math) = defs.runtime {
+        known.extend(super::runtime::functions(math).filter(|(_, fact)| fact.still).map(|(name, _)| Name::from(name)));
+    }
     still.extend(known.iter().cloned());
     loop {
         let loud: Vec<Name> = still.iter().filter(|f| !known.contains(*f) && crate::incremental::stub_is("still", f).is_none() && !only_reads(given[f.as_str()], types, defs, &still)).cloned().collect();

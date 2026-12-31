@@ -190,6 +190,9 @@ pub struct Method {
 /// Every struct and trait of a program.
 #[derive(Debug, Clone, Default)]
 pub struct Defs {
+    /// whether the runtime's functions, known by `runtime::fact` alone, aren't among the program's yet, and whether it has
+    /// the math's too (see `runtime::place`)
+    pub runtime: Option<bool>,
     /// whether the program is for Windows (whose C library lacks some of C99, see `clib::missing`)
     pub windows: bool,
     /// the ints that never change (`const PLAIN: int = 4;`), by their IR names: each reads as its number
@@ -301,6 +304,12 @@ pub const CONSTRUCTOR: &str = "constructor";
 pub const DESTRUCTOR: &str = "destructor";
 
 impl Defs {
+    /// What's known of function `name`, if it's one of the runtime's that aren't among the program's yet.
+    pub fn of_runtime(&self, name: &str) -> Option<super::runtime::Fact> {
+        let math = self.runtime?;
+        if super::runtime::is_runtime(name) { super::runtime::fact(name).filter(|fact| math || !fact.math) } else { None }
+    }
+
     pub fn strukt(&self, name: &str) -> Option<&StructDef> {
         self.structs.iter().find(|s| s.name == name)
     }

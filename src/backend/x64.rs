@@ -3547,7 +3547,7 @@ impl CodeGen<'_> {
                 }
             }
         }
-        let surf = self.functions.contains_key(name);
+        let surf = common::is_surfs(self.functions, name);
         if runtime::is_runtime(name) {
             self.runtime.insert(name.into());
         } else if surf {

@@ -488,10 +488,33 @@ fn type_of(text: &str) -> super::Type {
     }
 }
 
+/// The runtime's functions, the math's too if `math`, in order.
+pub fn functions(math: bool) -> impl Iterator<Item = (&'static str, Fact)> {
+    FACTS.lines().filter(|line| !line.starts_with(VARIABLE)).filter_map(fact_in).filter(move |(_, fact)| math || !fact.math)
+}
+
 /// The runtime's functions without their bodies (see `is_stub`), the math's too if `math`, in order.
 pub fn heads(math: bool) -> Vec<super::IRNode> {
-    let functions = FACTS.lines().filter(|line| !line.starts_with(VARIABLE)).filter_map(fact_in);
-    functions.filter(|(_, fact)| math || !fact.math).map(|(name, fact)| fact.head(name)).collect()
+    functions(math).map(|(name, fact)| fact.head(name)).collect()
+}
+
+/// The name of what stands in a program for all of the runtime's functions (see `place`).
+const PLACE: &str = "__sf_runtime";
+
+/// What stands in a program for all of the runtime's functions, the math's too if `math`: a small one uses few of them, so
+/// only those come where this is, once it's known which (see `lower::write_runtime`). What each takes and gives is known
+/// all the while (see `Defs::runtime`).
+pub fn place(math: bool) -> super::IRNode {
+    let super::IRNode::Function { params, body, .. } = Fact { math, still: false, quiet: false, takes: "", gives: "", calls: "", calls_32: "" }.head(PLACE) else { unreachable!("a function") };
+    super::IRNode::Function { name: PLACE.into(), params, return_type: if math { super::Type::Float } else { super::Type::Void }, body }
+}
+
+/// Whether `node` is what `place` gives, and stands for the math's functions too.
+pub fn is_place(node: &super::IRNode) -> Option<bool> {
+    match node {
+        super::IRNode::Function { name, return_type, .. } if name == PLACE => Some(*return_type == super::Type::Float),
+        _ => None,
+    }
 }
 
 /// The text of the runtime's variables, the math's too if `math`.

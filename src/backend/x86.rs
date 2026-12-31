@@ -428,7 +428,7 @@ impl CodeGen<'_> {
     }
 
     fn call_target(&self, name: &str) -> String {
-        if self.functions.contains_key(name) {
+        if common::is_surfs(self.functions, name) {
             self.d.function_symbol(name)
         } else {
             self.d.extern_symbol(common::c_function(name, self.d.target))

@@ -1103,6 +1103,8 @@ impl Parser {
                     _ => nodes.push(IRNode::Function { name: GLOBALS_FUNCTION.into(), params: Vec::new(), return_type: Type::Void, body: runtime_body }),
                 }
             }
+            // (or they're put in once it's known which it uses)
+            self.defs.runtime = functions.last().and_then(runtime::is_place);
             // (the runtime's may have what the program hasn't)
             self.defs.vectors = self.defs.vectors.map(|known| known || vectors);
             nodes.extend(functions);
@@ -1116,8 +1118,13 @@ impl Parser {
         typecheck::check(nodes, &self.checks, &self.vars, &self.functions, &self.function_info, &mut self.defs, &self.flows, &self.lexer.input)
     }
 
-    /// The runtime's functions for a program, the math's too if `math`; without their bodies if `abridged`.
+    /// The runtime's functions for a program, the math's too if `math`; if `abridged`, what stands for them all.
     fn runtime_for(math: bool, abridged: bool) -> (Vec<IRNode>, HashMap<Name, (Vec<(Name, Type)>, Type)>, bool) {
+        if abridged && !crate::ready::making() {
+            let (mut nodes, signatures, vectors) = Parser::runtime(&runtime::variables(math), true);
+            nodes.push(runtime::place(math));
+            return (nodes, signatures, vectors);
+        }
         if abridged {
             let mut functions = runtime::heads(math);
             let (mut nodes, mut signatures, vectors) = Parser::runtime(&runtime::variables(math), true);
