@@ -13,6 +13,7 @@
 //! is taken to be what the lock keeps); atomics, locks, channels, OpenMP's reductions, whose
 //! changes aren't a variable given a new value.
 
+use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
 
 use super::*;
@@ -60,12 +61,12 @@ impl Parser {
             })
             .collect();
         let mut errors = Vec::new();
-        let mut reported: HashSet<String> = HashSet::default();
+        let mut reported: HashSet<Name> = HashSet::default();
         for node in nodes {
             let IRNode::Function { name: func, body, .. } = node else { continue };
             // the lambdas kept in variables (`let work = || ...;`, and the hidden ones that `go f()`
             // and `std::thread t(f)` keep what they call in)
-            let mut held: HashMap<String, String> = HashMap::default();
+            let mut held: HashMap<Name, Name> = HashMap::default();
             crate::frontend::optimize::visit(
                 body,
                 &mut |n| {
@@ -91,7 +92,7 @@ impl Parser {
                     }
                     for (writer, var, span) in &self.lambda_writes {
                         // (C's and C++'s atomics are changed in atomic steps: see `rewrite_atomics`)
-                        if !lambdas.contains(writer) || !var.starts_with(&format!("{func}_")) || self.in_library(*span) || reported.contains(var) || self.atomic_vars.contains(var) {
+                        if !lambdas.contains(writer) || !var.starts_with(&format!("{func}_")) || self.in_library(*span) || reported.contains(var.as_str()) || self.atomic_vars.contains(var.as_str()) {
                             continue;
                         }
                         let why = if parallel {
@@ -103,7 +104,7 @@ impl Parser {
                         } else {
                             continue;
                         };
-                        reported.insert(var.clone());
+                        reported.insert(var.as_str().into());
                         errors.push(self.race(var, *span, func, why));
                     }
                 }
@@ -114,8 +115,8 @@ impl Parser {
 
     /// Lambda `lambda` and the lambdas run with it: those it makes, and those kept in the
     /// variables it uses (what `go f()` calls), and theirs in turn.
-    fn run_with(&self, lambda: &str, bodies: &HashMap<&str, &[IRNode]>, held: &HashMap<String, String>) -> Vec<String> {
-        let mut all = vec![lambda.to_string()];
+    fn run_with(&self, lambda: &str, bodies: &HashMap<&str, &[IRNode]>, held: &HashMap<Name, Name>) -> Vec<Name> {
+        let mut all = vec![Name::from(lambda)];
         let mut k = 0;
         while k < all.len() {
             let Some(body) = bodies.get(all[k].as_str()) else {
@@ -125,7 +126,7 @@ impl Parser {
             let mut found = Vec::new();
             crate::frontend::optimize::visit(body, &mut |_| {}, &mut |e| {
                 if let Some(made) = closure_name(e) {
-                    found.push(made);
+                    found.push(Name::from(made));
                 }
                 if let Expr::Variable(v) = e
                     && let Some(kept) = held.get(v)
@@ -135,12 +136,12 @@ impl Parser {
             });
             for f in found {
                 if !all.contains(&f) {
-                    all.push(f);
+                    all.push(f.as_str().into());
                 }
             }
             k += 1;
         }
-        all
+        all.into_iter().map(Name::from).collect()
     }
 
     /// Whether `span` is in one of Surf's libraries (`threads.sf`, ...), whose own lambdas are
@@ -151,7 +152,7 @@ impl Parser {
 
     /// The error for variable `var`, changed at `span` by a thread started in function `func`.
     fn race(&self, var: &str, span: Span, func: &str, why: Why) -> Diagnostic {
-        let name = self.vars.get(var).map_or_else(|| var.to_string(), |v| v.source.clone());
+        let name = self.vars.get(var).map_or_else(|| var.to_string(), |v| v.source.to_string());
         let declared = self.vars.get(var).map(|v| v.span);
         let (message, help) = match why {
             Why::Parallel => (
@@ -177,7 +178,7 @@ impl Parser {
 }
 
 /// The lambda's function, if `e` is a lambda where it's written.
-fn closure_name(e: &Expr) -> Option<String> {
+fn closure_name(e: &Expr) -> Option<Name> {
     match e {
         Expr::Call { name, args } if name == structs::CLOSURE => match args.first() {
             Some(Expr::Literal(Literal::String(f))) => Some(f.clone()),
@@ -228,7 +229,7 @@ fn own_exprs(s: &IRNode) -> Vec<&Expr> {
 
 /// The lambdas statement `s` runs on other threads, each with whether it's a parallel loop's
 /// body.
-fn started(s: &IRNode, held: &HashMap<String, String>) -> Vec<(String, bool)> {
+fn started(s: &IRNode, held: &HashMap<Name, Name>) -> Vec<(Name, bool)> {
     let mut found = Vec::new();
     let mut look = |name: &str, args: &[Expr]| {
         let base = name.split('<').next().unwrap_or(name);

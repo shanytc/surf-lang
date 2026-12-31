@@ -11,6 +11,7 @@
 //! [`method_function`]); a method that takes the struct (`self`, `this`) gets it as its first
 //! parameter.
 
+use crate::frontend::names::Name;
 use crate::fast::HashMap;
 
 use super::{Expr, Type};
@@ -40,7 +41,7 @@ impl Access {
 /// A field of a struct or trait.
 #[derive(Debug, Clone)]
 pub struct Field {
-    pub name: String,
+    pub name: Name,
     /// [`Type::Infer`] for a field made by assigning to it in a constructor (Python's
     /// `self.x = x`): its type is worked out (see `Types`)
     pub ty: Type,
@@ -50,7 +51,7 @@ pub struct Field {
 
 #[derive(Debug, Clone)]
 pub struct StructDef {
-    pub name: String,
+    pub name: Name,
     pub fields: Vec<Field>,
     /// where its name is written
     pub span: Span,
@@ -64,9 +65,9 @@ pub struct StructDef {
 /// (Rust's `Circle(float)`: fields named `0`, `1`, ...; `Rect { w: int, h: int }`: by name).
 #[derive(Debug, Clone)]
 pub struct Variant {
-    pub name: String,
+    pub name: Name,
     pub value: i64,
-    pub text: Option<String>,
+    pub text: Option<Name>,
     pub fields: Vec<Field>,
     /// its data is written with names (`Rect { w, h }`), not in order (`Circle(r)`)
     pub named: bool,
@@ -79,7 +80,7 @@ pub struct Variant {
 /// variant's data (see `lower`).
 #[derive(Debug, Clone)]
 pub struct EnumDef {
-    pub name: String,
+    pub name: Name,
     pub variants: Vec<Variant>,
     pub span: Span,
 }
@@ -157,30 +158,30 @@ pub const NEWTYPE_FIELD: &str = "0";
 /// A method a trait asks for: its parameters after the receiver, and its result.
 #[derive(Debug, Clone)]
 pub struct MethodSig {
-    pub name: String,
-    pub params: Vec<(String, Type)>,
+    pub name: Name,
+    pub params: Vec<(Name, Type)>,
     pub returns: Type,
     pub span: Span,
     /// the IR function with its default body (Rust), which gets the trait view as `self`
-    pub default: Option<String>,
+    pub default: Option<Name>,
 }
 
 #[derive(Debug, Clone)]
 pub struct TraitDef {
-    pub name: String,
+    pub name: Name,
     pub fields: Vec<Field>,
     pub methods: Vec<MethodSig>,
     /// where its name is written
     pub span: Span,
     /// traits it includes (`trait A: B`, `interface A extends B`), with where each is named
-    pub parents: Vec<(String, Span)>,
+    pub parents: Vec<(Name, Span)>,
 }
 
 /// A method written for a struct: the IR function it is, and whether it takes the struct (`self`,
 /// `this`); one that doesn't is called on the type (`Point::new()`, `Point.origin()`).
 #[derive(Debug, Clone)]
 pub struct Method {
-    pub function: String,
+    pub function: Name,
     pub receiver: bool,
     pub span: Span,
     pub access: Access,
@@ -192,9 +193,9 @@ pub struct Defs {
     /// whether the program is for Windows (whose C library lacks some of C99, see `clib::missing`)
     pub windows: bool,
     /// the ints that never change (`const PLAIN: int = 4;`), by their IR names: each reads as its number
-    pub numbers: crate::fast::HashMap<String, i64>,
+    pub numbers: crate::fast::HashMap<Name, i64>,
     /// the same for those declared `i64` or `u64` (its bits)
-    pub wide_numbers: crate::fast::HashMap<String, i64>,
+    pub wide_numbers: crate::fast::HashMap<Name, i64>,
     pub structs: Vec<StructDef>,
     pub traits: Vec<TraitDef>,
     pub enums: Vec<EnumDef>,
@@ -205,23 +206,23 @@ pub struct Defs {
     /// (struct, method name) -> the method; a constructor is named `constructor`
     pub methods: Methods,
     /// (struct, trait, where it's said): `impl Shape for Circle`, `class Circle implements Shape`
-    pub impls: Vec<(String, String, Span)>,
+    pub impls: Vec<(Name, String, Span)>,
     /// the class each class is made from (`class Cpu extends Base`, `class Cpu : public Base`,
     /// `class Cpu(Base)`), with where that's said
-    pub bases: HashMap<String, (String, Span)>,
+    pub bases: HashMap<Name, (Name, Span)>,
     /// variables (IR names) that see values others own: `for x in a` (`a`'s values aren't cleaned
     /// up through `x`, see `lower`)
-    pub borrowed: crate::fast::HashSet<String>,
+    pub borrowed: crate::fast::HashSet<Name>,
     /// variables that Rust would lend what they see (`for x in &xs`, `if let Some(x) = m.get(&k)`), and which hold the
     /// value itself here: `*x` is `x`, unless that's a pointer (see `Types::lent_value`)
-    pub lent: crate::fast::HashSet<String>,
+    pub lent: crate::fast::HashSet<Name>,
     /// the lambdas written with Rust's `move`: the shared values they use (a list, a channel's
     /// `Sender`, ...) are theirs, the variables outside them no longer hold them (see `lower`)
-    pub moving: crate::fast::HashSet<String>,
+    pub moving: crate::fast::HashSet<Name>,
     /// the text each float written in the code is written with, by its bits (`1.10`, which the
     /// float doesn't keep: a decimal made of it has its written digits, see
     /// `operators::float_as_decimal`); `None` where one number is written two ways
-    pub float_texts: HashMap<u64, Option<String>>,
+    pub float_texts: HashMap<u64, Option<Name>>,
     /// whether the program itself (not Surf's libraries) names C's `malloc`, `free` and the like
     /// (see `lower::new_in_blocks`)
     pub c_heap: bool,
@@ -232,9 +233,9 @@ pub struct Defs {
     pub own_collections: bool,
     /// the generic structs the program makes a value of without its types (`BinaryHeap::new()`): how many types each
     /// takes, and what its methods say of them (see `Types::new_generic`)
-    pub says: HashMap<String, (usize, super::generics::Says)>,
+    pub says: HashMap<Name, (usize, super::generics::Says)>,
     /// the parameters (IR names) that hold a lambda whose function is known, in the copies made for one (see `known`)
-    pub known: HashMap<String, String>,
+    pub known: HashMap<Name, Name>,
     /// whether the program has vectors, once that's been looked for (see `vectors::used`)
     pub vectors: Option<bool>,
 }
@@ -243,12 +244,12 @@ pub struct Defs {
 /// no use for aren't read: asking for one of them is remembered, and the program read again (see `libraries::Reading`).
 #[derive(Debug, Clone, Default)]
 pub struct Methods {
-    all: HashMap<(String, String), Method>,
+    all: HashMap<(Name, Name), Method>,
     pub reading: Option<std::sync::Arc<super::libraries::Reading>>,
 }
 
 impl Methods {
-    pub fn get(&self, of: &(String, String)) -> Option<&Method> {
+    pub fn get(&self, of: &(Name, Name)) -> Option<&Method> {
         let found = self.all.get(of);
         if found.is_none()
             && let Some(reading) = &self.reading
@@ -258,7 +259,7 @@ impl Methods {
         found
     }
 
-    pub fn contains_key(&self, of: &(String, String)) -> bool {
+    pub fn contains_key(&self, of: &(Name, Name)) -> bool {
         self.get(of).is_some()
     }
 
@@ -269,7 +270,7 @@ impl Methods {
 }
 
 impl std::ops::Deref for Methods {
-    type Target = HashMap<(String, String), Method>;
+    type Target = HashMap<(Name, Name), Method>;
     fn deref(&self) -> &Self::Target {
         &self.all
     }
@@ -314,9 +315,9 @@ impl Defs {
         let name = format!("{OPTION}<{}>", inner.name());
         if self.enum_def(&name).is_none() {
             let span = Span::at(0);
-            let holds = Field { name: "0".to_string(), ty: inner.clone(), span, access: Access::Public };
-            let variant = |name: &str, value: i64, fields: Vec<Field>| Variant { name: name.to_string(), value, text: None, fields, named: false, span };
-            let def = EnumDef { name: name.clone(), variants: vec![variant(NONE, 0, Vec::new()), variant(SOME, 1, vec![holds])], span };
+            let holds = Field { name: ("0").into(), ty: inner.clone(), span, access: Access::Public };
+            let variant = |name: &str, value: i64, fields: Vec<Field>| Variant { name: name.into(), value, text: None, fields, named: false, span };
+            let def = EnumDef { name: name.as_str().into(), variants: vec![variant(NONE, 0, Vec::new()), variant(SOME, 1, vec![holds])], span };
             self.optionals.write().unwrap().push(Box::leak(Box::new(def)));
         }
         name
@@ -366,18 +367,18 @@ impl Defs {
     /// The method `method` of struct `strukt`: its own, or the one of the nearest class it's made
     /// from that has one.
     pub fn method(&self, strukt: &str, method: &str) -> Option<&Method> {
-        self.lineage(strukt).into_iter().find_map(|s| self.methods.get(&(s.to_string(), method.to_string())))
+        self.lineage(strukt).into_iter().find_map(|s| self.methods.get(&(s.into(), method.into())))
     }
 
     /// The class whose method `method` struct `strukt` has (see `method`).
-    pub fn method_owner(&self, strukt: &str, method: &str) -> Option<String> {
-        self.lineage(strukt).into_iter().find(|s| self.methods.contains_key(&(s.to_string(), method.to_string()))).map(str::to_string)
+    pub fn method_owner(&self, strukt: &str, method: &str) -> Option<Name> {
+        self.lineage(strukt).into_iter().find(|s| self.methods.contains_key(&(s.into(), method.into()))).map(str::to_string).map(Name::from)
     }
 
     /// The class that declares field `field` of struct `strukt` (the first of those it's made from
     /// to have it: a class has the fields of the class it's made from, first).
-    pub fn field_owner(&self, strukt: &str, field: &str) -> Option<String> {
-        self.lineage(strukt).into_iter().rev().find(|s| self.strukt(s).is_some_and(|d| d.fields.iter().any(|f| f.name == field))).map(str::to_string)
+    pub fn field_owner(&self, strukt: &str, field: &str) -> Option<Name> {
+        self.lineage(strukt).into_iter().rev().find(|s| self.strukt(s).is_some_and(|d| d.fields.iter().any(|f| f.name == field))).map(str::to_string).map(Name::from)
     }
 
     /// `strukt`, then the class it's made from, then that one's, ...
@@ -395,7 +396,7 @@ impl Defs {
     }
 
     /// The classes made from `class`, directly or not, in the order they're declared.
-    pub fn subclasses(&self, class: &str) -> Vec<String> {
+    pub fn subclasses(&self, class: &str) -> Vec<Name> {
         self.structs.iter().filter(|s| s.name != class && self.is_made_from(&s.name, class)).map(|s| s.name.clone()).collect()
     }
 
@@ -407,9 +408,9 @@ impl Defs {
     }
 
     /// The names of struct `strukt`'s methods, with those of the classes it's made from (sorted).
-    pub fn method_names(&self, strukt: &str) -> Vec<String> {
+    pub fn method_names(&self, strukt: &str) -> Vec<Name> {
         let line = self.lineage(strukt);
-        let mut names: Vec<String> = self.methods.keys().filter(|(s, _)| line.contains(&s.as_str())).map(|(_, m)| m.clone()).collect();
+        let mut names: Vec<Name> = self.methods.keys().filter(|(s, _)| line.contains(&s.as_str())).map(|(_, m)| m.clone()).collect();
         names.sort();
         names.dedup();
         names

@@ -715,7 +715,7 @@ fn points(f: &mut Func, b: B, code: std::ops::Range<usize>) -> Option<()> {
         round.made(f, w, i)?;
         if checks.contains(&w) {
             let src = round.reg[&w];
-            round.put(Wide::Zero { src, half: p.nodes[w].1, at: text.clone() });
+            round.put(Wide::Zero { src, half: p.nodes[w].1, at: text.to_string() });
         }
         // (one of a four is read from the frame, four times: shorter, and in no register's way)
         if needed.iter().any(|u| matches!(p.nodes[*u].0, Four::Lane(of, _) if of == w)) {

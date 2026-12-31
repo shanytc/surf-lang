@@ -12,19 +12,20 @@
 //! for (r = 0; r < top - w + 1; r++) best[top - r] = max(best[top - r], best[top - w - r] + v);
 //! j = top - r;
 //! ```
+use crate::frontend::names::Name;
 use super::*;
 use crate::frontend::cells::exprs_mut;
 use crate::frontend::optimize::children_mut;
 
 /// A loop that counts down, as one that counts up.
 pub(super) struct Upward {
-    counter: String,
+    counter: Name,
     /// what it starts from: a number, or a variable made for it
     top: Expr,
     low: Expr,
     /// whether it goes down to `low` itself
     inclusive: bool,
-    pub up: String,
+    pub up: Name,
     pub cond: Option<Expr>,
     pub body: Vec<IRNode>,
     pub step: Vec<IRNode>,
@@ -51,7 +52,7 @@ fn made(left: Expr, op: Token, right: Expr) -> Expr {
 impl Lower<'_, '_> {
     /// The loop with this condition, body and step as one that counts up, if it counts down by 1 to something that stays the same.
     /// `starts` are the variables known to start from a number.
-    pub(super) fn upward(&mut self, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode], starts: &HashMap<String, i64>) -> Option<Upward> {
+    pub(super) fn upward(&mut self, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode], starts: &HashMap<Name, i64>) -> Option<Upward> {
         let Some(Expr::Binary { left, op: op @ (Token::Greater | Token::GreaterEqual), right: low }) = cond else { return None };
         let Expr::Variable(counter) = &**left else { return None };
         let [IRNode::Assign { name, value: Expr::Binary { left: from, op: way @ (Token::Plus | Token::Minus), right: by } }] = step else { return None };
@@ -74,19 +75,19 @@ impl Lower<'_, '_> {
         let (up, top) = (name("up"), name("top"));
         for v in [&up, &top] {
             let register = self.variable(false);
-            self.vars.insert(v.clone(), (Place::Reg(register), Ty::Int));
+            self.vars.insert(v.as_str().into(), (Place::Reg(register), Ty::Int));
             self.cg.types.made_var(v, Ty::Int);
         }
         let inclusive = *op == Token::GreaterEqual;
-        let top = starts.get(counter).map_or(Expr::Variable(top), |n| int(*n));
+        let top = starts.get(counter).map_or(Expr::Variable(top.into()), |n| int(*n));
         let mut body = body.to_vec();
         let whole = |e: &Expr| self.invariant(e, &changed) && !self.is_ptr(e) && self.cg.types.of(e).resolved() == Ty::Int;
         exprs_mut(&mut body, &mut |e| written(e, (counter, &up, &top), &whole));
         let rounds = made(made(top.clone(), Token::Minus, (**low).clone()), Token::Plus, int(i64::from(inclusive)));
         let rounds = if inclusive { rounds } else { made(top.clone(), Token::Minus, (**low).clone()) };
-        let cond = Some(Expr::Binary { left: Part::new(Expr::Variable(up.clone())), op: Token::Less, right: Part::new(rounds) });
-        let step = vec![IRNode::Assign { name: up.clone(), value: Expr::Binary { left: Part::new(Expr::Variable(up.clone())), op: Token::Plus, right: Part::new(int(1)) } }];
-        Some(Upward { counter: counter.clone(), top, low: (**low).clone(), inclusive, up, cond, body, step })
+        let cond = Some(Expr::Binary { left: Part::new(Expr::Variable(up.as_str().into())), op: Token::Less, right: Part::new(rounds) });
+        let step = vec![IRNode::Assign { name: up.as_str().into(), value: Expr::Binary { left: Part::new(Expr::Variable(up.as_str().into())), op: Token::Plus, right: Part::new(int(1)) } }];
+        Some(Upward { counter: counter.clone(), top, low: (**low).clone(), inclusive, up: up.into(), cond, body, step })
     }
 
     /// Before the rounds of `loop_`: its counters set, and on to `skip` if there are none.
@@ -116,7 +117,7 @@ impl Lower<'_, '_> {
 /// `e`, of a loop that counts `counter` down from `top`, with that written as `top - up`; `whole` tells an int that stays the same.
 fn written(e: &mut Expr, names: (&str, &str, &Expr), whole: &dyn Fn(&Expr) -> bool) {
     if let Some(Form { from, climbs, by }) = form(e, names, whole) {
-        let up = Expr::Variable(names.1.to_string());
+        let up = Expr::Variable(names.1.into());
         *e = match (climbs, &from) {
             (true, Expr::Literal(Literal::Int(c))) => made(up, Token::Plus, int(i64::from((c + by) as i32))),
             (true, _) => shifted(made(up, Token::Plus, from), by),

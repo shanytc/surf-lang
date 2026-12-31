@@ -1,5 +1,6 @@
 //! Pieces shared by the 32-bit (`x86.rs`) and 64-bit (`x64.rs`) code generators.
 
+use crate::frontend::names::Name;
 use crate::backend::dialect::Dialect;
 use crate::backend::target::{Arch, Os, Target};
 use crate::frontend::format::{self, Hole, Piece};
@@ -9,7 +10,7 @@ use crate::frontend::{Data, Expr, IRNode, Literal, PrintArg, Token, Type};
 use crate::fast::{HashMap, HashSet};
 
 /// Function name -> (parameters, return type).
-pub type Functions = HashMap<String, (Vec<(String, Type)>, Type)>;
+pub type Functions = HashMap<Name, (Vec<(Name, Type)>, Type)>;
 
 static RUNTIME_LOOKUP: &[(&str, &str)] = &[
     // C runtime
@@ -237,7 +238,7 @@ impl VarKind {
 /// A global variable of the program: its IR name, its symbol, how it's printed, and its bytes.
 #[derive(Debug, Clone)]
 pub struct Global {
-    pub name: String,
+    pub name: Name,
     pub symbol: String,
     pub kind: VarKind,
     pub bytes: i64,
@@ -296,7 +297,7 @@ pub fn globals(nodes: &[IRNode], dialect: Dialect) -> Vec<Global> {
         })
         .flatten()
         .map(|local| Global {
-            name: local.name.clone(),
+            name: local.name.as_str().into(),
             symbol: dialect.function_symbol(&local.name),
             kind: VarKind::of(&local.ty, local.init.as_ref()),
             bytes: match &local.ty {
@@ -314,15 +315,15 @@ pub fn globals(nodes: &[IRNode], dialect: Dialect) -> Vec<Global> {
 /// use counts once, in a loop 8 times, in a loop in a loop 64 times (up to 4 deep). One whose
 /// address is taken (`&x`) stays in memory, and one used fewer than 3 times isn't worth a register
 /// (saved and restored once each call). Ties go by name, so the choice is the same every time.
-pub fn register_candidates(body: &[IRNode]) -> Vec<String> {
+pub fn register_candidates(body: &[IRNode]) -> Vec<Name> {
     register_candidates_used(body, 3)
 }
 
 /// The variables of a function's `body` that needn't be set to 0 where they're declared: each is
 /// given a value by the statements right after its declaration (`int x = f();` is a declaration
 /// and an assignment), before anything reads it.
-pub fn assigned_at_once(body: &[IRNode]) -> HashSet<String> {
-    fn mentioned(e: &Expr, names: &mut HashSet<String>) {
+pub fn assigned_at_once(body: &[IRNode]) -> HashSet<Name> {
+    fn mentioned(e: &Expr, names: &mut HashSet<Name>) {
         if let Expr::Variable(name) = e {
             names.insert(name.clone());
         }
@@ -330,12 +331,12 @@ pub fn assigned_at_once(body: &[IRNode]) -> HashSet<String> {
             mentioned(inner, names);
         }
     }
-    fn block(list: &[IRNode], found: &mut HashSet<String>) {
+    fn block(list: &[IRNode], found: &mut HashSet<Name>) {
         for (i, node) in list.iter().enumerate() {
             match node {
                 IRNode::VarDecl(locals) => {
                     // the declared variables not assigned yet
-                    let mut waiting: HashSet<String> = locals.iter().filter(|l| l.init.is_none()).map(|l| l.name.clone()).collect();
+                    let mut waiting: HashSet<Name> = locals.iter().filter(|l| l.init.is_none()).map(|l| l.name.clone()).collect();
                     for next in &list[i + 1..] {
                         let IRNode::Assign { name, value } = next else { break };
                         let mut read = HashSet::default();
@@ -368,33 +369,33 @@ pub fn assigned_at_once(body: &[IRNode]) -> HashSet<String> {
 
 /// Whether `body` mentions variable `name` at all (reads it, assigns it or takes its address).
 pub fn mentions(body: &[IRNode], name: &str) -> bool {
-    let mut uses: HashMap<String, u64> = HashMap::default();
-    let mut pointed: HashSet<String> = HashSet::default();
+    let mut uses: HashMap<Name, u64> = HashMap::default();
+    let mut pointed: HashSet<Name> = HashSet::default();
     count_uses(body, 1, &mut uses, &mut pointed);
     uses.contains_key(name) || pointed.contains(name)
 }
 
 /// The variables of a function's `body` whose address is taken (`&x`): the only ones of its own
 /// that a function it calls can change.
-pub fn pointed(body: &[IRNode]) -> HashSet<String> {
-    let mut uses: HashMap<String, u64> = HashMap::default();
-    let mut pointed: HashSet<String> = HashSet::default();
+pub fn pointed(body: &[IRNode]) -> HashSet<Name> {
+    let mut uses: HashMap<Name, u64> = HashMap::default();
+    let mut pointed: HashSet<Name> = HashSet::default();
     count_uses(body, 1, &mut uses, &mut pointed);
     pointed
 }
 
 /// Like `register_candidates`, for variables used at least `least` times (1: all of them, for
 /// registers that cost nothing to use).
-pub fn register_candidates_used(body: &[IRNode], least: u64) -> Vec<String> {
-    let mut uses: HashMap<String, u64> = HashMap::default();
-    let mut pointed: HashSet<String> = HashSet::default();
+pub fn register_candidates_used(body: &[IRNode], least: u64) -> Vec<Name> {
+    let mut uses: HashMap<Name, u64> = HashMap::default();
+    let mut pointed: HashSet<Name> = HashSet::default();
     count_uses(body, 1, &mut uses, &mut pointed);
-    let mut list: Vec<(String, u64)> = uses.into_iter().filter(|(name, n)| *n >= least && !pointed.contains(name)).collect();
+    let mut list: Vec<(Name, u64)> = uses.into_iter().filter(|(name, n)| *n >= least && !pointed.contains(name)).collect();
     list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     list.into_iter().map(|(name, _)| name).collect()
 }
 
-fn count_uses(nodes: &[IRNode], weight: u64, uses: &mut HashMap<String, u64>, pointed: &mut HashSet<String>) {
+fn count_uses(nodes: &[IRNode], weight: u64, uses: &mut HashMap<Name, u64>, pointed: &mut HashSet<Name>) {
     let inner = (weight * 8).min(4096);
     for node in nodes {
         match node {
@@ -446,7 +447,7 @@ fn count_uses(nodes: &[IRNode], weight: u64, uses: &mut HashMap<String, u64>, po
     }
 }
 
-fn count_expr(e: &Expr, weight: u64, uses: &mut HashMap<String, u64>, pointed: &mut HashSet<String>) {
+fn count_expr(e: &Expr, weight: u64, uses: &mut HashMap<Name, u64>, pointed: &mut HashSet<Name>) {
     match e {
         Expr::Variable(name) => *uses.entry(name.clone()).or_default() += weight,
         Expr::Unary { op: Token::Ampersand, expr } if matches!(**expr, Expr::Variable(_)) => {
@@ -590,8 +591,8 @@ pub fn sized_register(register: &str, bytes: u32) -> Option<String> {
     .to_string())
 }
 
-pub fn locals(body: &[IRNode]) -> Vec<(String, VarKind, Option<i64>)> {
-    fn walk(stmt: &IRNode, out: &mut Vec<(String, VarKind, Option<i64>)>) {
+pub fn locals(body: &[IRNode]) -> Vec<(Name, VarKind, Option<i64>)> {
+    fn walk(stmt: &IRNode, out: &mut Vec<(Name, VarKind, Option<i64>)>) {
         match stmt {
             IRNode::VarDecl(locals) => {
                 for local in locals {
@@ -1368,12 +1369,12 @@ pub fn prints_unicode(nodes: &[IRNode]) -> bool {
         return true;
     }
     // each function: whether it may itself, and the functions it names
-    let look = |params: &[(String, Type)], return_type: &Type, body: &[IRNode]| -> Option<Vec<&str>> {
+    let look = |params: &[(Name, Type)], return_type: &Type, body: &[IRNode]| -> Option<Vec<&str>> {
         if ty_is_char(return_type) || params.iter().any(|(_, t)| ty_is_char(t)) {
             return None;
         }
         let mut found = false;
-        let mut names: Vec<String> = Vec::new();
+        let mut names: Vec<Name> = Vec::new();
         let mut check = |e: &Expr| {
             walk_expr(e, &mut |e| match e {
                 Expr::Literal(Literal::String(s)) if !s.is_ascii() => found = true,
@@ -1385,7 +1386,7 @@ pub fn prints_unicode(nodes: &[IRNode]) -> bool {
             });
         };
         walk_nodes(body, &mut check, &mut |n| match n {
-            IRNode::Call { name, .. } => Some(name.clone()),
+            IRNode::Call { name, .. } => Some(name.to_string()),
             IRNode::VarDecl(locals) => locals.iter().any(|l| ty_is_char(&l.ty) || matches!(&l.init, Some(Literal::String(s)) if !s.is_ascii()) || matches!(l.init, Some(Literal::Char(c)) if c > 127)).then(|| "\u{0}char".to_string()),
             _ => None,
         });
@@ -1425,7 +1426,7 @@ pub fn prints_unicode(nodes: &[IRNode]) -> bool {
 fn walk_nodes(nodes: &[IRNode], expr: &mut dyn FnMut(&Expr), node: &mut dyn FnMut(&IRNode) -> Option<String>) {
     for n in nodes {
         if let Some(called) = node(n) {
-            expr(&Expr::Variable(called));
+            expr(&Expr::Variable(called.into()));
         }
         match n {
             IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => expr(value),

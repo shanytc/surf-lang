@@ -164,7 +164,7 @@ fn unseen(f: &Func, reaching: &HashSet<B>, names: &HashSet<V>) -> bool {
             Ins::Mov { dst, src: Op::R(v) } => !names.contains(v) || names.contains(dst),
             Ins::Call { symbol, args, ret, .. } => {
                 // (one holding it fewer keeps it nowhere either)
-                let safe = hardly_ever(symbol) || symbol.ends_with("__sf_str_release") || f.keep_not.contains(symbol) && ret.is_none_or(|r| !f.wide[r]);
+                let safe = hardly_ever(symbol) || symbol.ends_with("__sf_str_release") || f.keep_not.contains(symbol.as_str()) && ret.is_none_or(|r| !f.wide[r]);
                 args.iter().enumerate().all(|(i, (arg, _))| !matches!(arg, Op::R(v) if names.contains(v)) || safe && i == 0)
             }
             ins => !ins.any_use(|v| names.contains(&v)),
@@ -243,7 +243,7 @@ fn made_here(f: &Func) -> (Vec<V>, Vec<HashSet<V>>) {
     let mut cells: Vec<V> = Vec::new();
     for &b in &f.order {
         cells.extend(f.blocks[b].ins.iter().filter_map(|ins| match ins {
-            Ins::Call { symbol, ret: Some(ret), .. } if f.makers.contains(symbol) && writes[*ret] == 1 => Some(*ret),
+            Ins::Call { symbol, ret: Some(ret), .. } if f.makers.contains(symbol.as_str()) && writes[*ret] == 1 => Some(*ret),
             _ => None,
         }));
     }

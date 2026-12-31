@@ -12,6 +12,7 @@
 //! - which traits a struct implements: `impl Shape for P`, `struct P: Shape`,
 //!   `class P implements Shape`, `class P(Shape)` (Python)
 
+use crate::frontend::names::Name;
 use super::*;
 use crate::frontend::structs::{Access, Field, Method, MethodSig, StructDef, TraitDef, CONSTRUCTOR, DESTRUCTOR};
 use crate::frontend::Heap;
@@ -21,9 +22,9 @@ use crate::frontend::typecheck::Into;
 #[derive(Debug, Clone)]
 pub(super) struct MethodCtx {
     /// the struct (or trait) it belongs to
-    pub owner: String,
+    pub owner: Name,
     /// its name as written
-    pub method: String,
+    pub method: Name,
     /// a trait's method: a signature, or a default body, which gets the trait view as `self`
     pub in_trait: bool,
     /// TypeScript's and C++'s style: `this` without a parameter for it (unless `static`)
@@ -50,7 +51,7 @@ impl MethodCtx {
 /// parameters after the struct, the result, and whether it takes the struct.
 pub(super) struct FnDef {
     pub node: Option<IRNode>,
-    pub params: Vec<(String, Type)>,
+    pub params: Vec<(Name, Type)>,
     pub returns: Type,
     pub receiver: bool,
 }
@@ -58,13 +59,13 @@ pub(super) struct FnDef {
 /// What a struct's methods can use by name alone, without `self.` (see `Parser::class_members`).
 #[derive(Debug, Clone, Default)]
 pub(super) struct ClassMembers {
-    pub fields: HashSet<String>,
+    pub fields: HashSet<Name>,
     /// its methods, and whether each takes `self` (one that doesn't is a `static` one)
-    pub methods: HashMap<String, bool>,
+    pub methods: HashMap<Name, bool>,
     /// how many values its constructor takes, if it has one (`Point p;` runs one taking none)
     pub constructor: Option<usize>,
     /// the class it's made from
-    pub base: Option<String>,
+    pub base: Option<Name>,
 }
 
 /// Which kind of body members are read in.
@@ -120,7 +121,7 @@ impl Parser {
             _ => None,
         };
         // aliases, with the tokens of their types
-        let mut raw_aliases: Vec<(String, Vec<Token>)> = Vec::new();
+        let mut raw_aliases: Vec<(Name, Vec<Token>)> = Vec::new();
         let until_semicolon = |from: usize| -> Vec<Token> {
             (from..tokens.len()).map(|i| &tokens[i]).take_while(|t| !matches!(t, Token::SemiColon | Token::LBrace | Token::RBrace)).cloned().collect()
         };
@@ -147,7 +148,7 @@ impl Parser {
                 Token::Identifier(w) => {
                     let w = w.as_str();
                     if w == "fn" && let Some(name) = word(i + 1) {
-                        self.method_names.insert(name.to_string());
+                        self.method_names.insert(name.into());
                         // (a function at the top isn't the body of the item before it, which may
                         // have had no braces: Python's `class Color(Enum):`)
                         if depth == 0 {
@@ -158,7 +159,7 @@ impl Parser {
                         && matches!(item, Some("struct" | "class" | "trait" | "interface" | "impl" | "type"))
                         && tokens.get(i + 1) == Some(&Token::LParen)
                     {
-                        self.method_names.insert(w.to_string()); // `area(): float { ... }`
+                        self.method_names.insert(w.into()); // `area(): float { ... }`
                     }
                     if depth == 0 {
                         // (an enum's body holds its values: `Circle(float)` is no method)
@@ -175,30 +176,30 @@ impl Parser {
                                     && !(tokens.get(i + 2) == Some(&Token::LParen) && matches!(word(i + 3), Some("Enum" | "IntEnum" | "StrEnum" | "Flag" | "IntFlag")) && tokens.get(i + 4) == Some(&Token::RParen)) =>
                             {
                                 if let Some(name) = word(i + 1) {
-                                    self.struct_names.insert(name.to_string());
+                                    self.struct_names.insert(name.into());
                                 }
                             }
                             "trait" | "interface" if declares => {
                                 if let Some(name) = word(i + 1) {
-                                    self.trait_names.insert(name.to_string());
+                                    self.trait_names.insert(name.into());
                                 }
                             }
                             "type" if tokens.get(i + 2) == Some(&Token::Assign) && tokens.get(i + 3) == Some(&Token::LBrace) => {
                                 if let Some(name) = word(i + 1) {
-                                    self.struct_names.insert(name.to_string());
+                                    self.struct_names.insert(name.into());
                                 }
                             }
                             // `type Meters = float;` (Rust, TypeScript), `using Meters = float;` (C++)
                             "type" | "using" if tokens.get(i + 2) == Some(&Token::Assign) => {
                                 if let Some(name) = word(i + 1) {
-                                    raw_aliases.push((name.to_string(), until_semicolon(i + 3)));
+                                    raw_aliases.push((name.into(), until_semicolon(i + 3)));
                                 }
                             }
                             // `type Meters float` (Go): a new type
                             "type" if word(i + 2).is_some() || tokens.get(i + 2).is_some_and(|t| matches!(t, Token::Star)) => {
                                 if let Some(name) = word(i + 1) {
-                                    self.struct_names.insert(name.to_string());
-                                    self.newtype_names.insert(name.to_string());
+                                    self.struct_names.insert(name.into());
+                                    self.newtype_names.insert(name.into());
                                 }
                             }
                             // `typedef float Meters;` (C): the name is last
@@ -234,9 +235,9 @@ impl Parser {
                                         j += 1;
                                     }
                                     if let Some(name) = word(j + 1) {
-                                        self.struct_names.insert(name.to_string());
+                                        self.struct_names.insert(name.into());
                                         if let Some(tag) = tag.filter(|t| t != name) {
-                                            self.struct_aliases.insert(tag, name.to_string());
+                                            self.struct_aliases.insert(tag.into(), name.into());
                                         }
                                     }
                                 }
@@ -253,11 +254,11 @@ impl Parser {
         self.prescan_enums(tokens);
         // aliases' types, which can name structs, traits and other aliases
         // (a name declared twice is reported where it's declared again; the first one counts)
-        let mut raw: HashMap<String, Vec<Token>> = HashMap::default();
+        let mut raw: HashMap<Name, Vec<Token>> = HashMap::default();
         for (name, written) in raw_aliases {
             raw.entry(name).or_insert(written);
         }
-        let names: Vec<String> = raw.keys().cloned().collect();
+        let names: Vec<Name> = raw.keys().cloned().collect();
         for name in names {
             let mut visiting = Vec::new();
             if let Some(ty) = self.resolve_alias(&name, &raw, &mut visiting) {
@@ -271,7 +272,7 @@ impl Parser {
     fn prescan_globals(&mut self, tokens: Tokens) {
         let (mut braces, mut parens) = (0usize, 0usize);
         // the first word of the current top-level item
-        let mut first: Option<String> = None;
+        let mut first: Option<Name> = None;
         let mut i = 0;
         while i < tokens.len() {
             let at_top = braces == 0 && parens == 0;
@@ -376,7 +377,7 @@ impl Parser {
 
     /// The type alias `name` stands for (its type's tokens in `raw`), or `None` if it can't be
     /// worked out from the tokens alone (the declaration reports why) or is defined through itself.
-    fn resolve_alias(&mut self, name: &str, raw: &HashMap<String, Vec<Token>>, visiting: &mut Vec<String>) -> Option<Type> {
+    fn resolve_alias(&mut self, name: &str, raw: &HashMap<Name, Vec<Token>>, visiting: &mut Vec<Name>) -> Option<Type> {
         if let Some(ty) = self.aliases.get(name) {
             return Some(ty.clone());
         }
@@ -384,18 +385,18 @@ impl Parser {
             self.alias_cycles.extend(visiting.iter().cloned());
             return None;
         }
-        visiting.push(name.to_string());
+        visiting.push(name.into());
         let ty = self.tokens_type(&raw[name], raw, visiting);
         visiting.pop();
         if let Some(ty) = &ty {
-            self.aliases.insert(name.to_string(), ty.clone());
+            self.aliases.insert(name.into(), ty.clone());
         }
         ty
     }
 
     /// A type written as `tokens`: `*`s or `&`/`&mut` before it, maybe `struct`/`dyn`/`impl`, a
     /// name, `*`s after it.
-    fn tokens_type(&mut self, tokens: &[Token], raw: &HashMap<String, Vec<Token>>, visiting: &mut Vec<String>) -> Option<Type> {
+    fn tokens_type(&mut self, tokens: &[Token], raw: &HashMap<Name, Vec<Token>>, visiting: &mut Vec<Name>) -> Option<Type> {
         // `Simd<i32, 4>`: a vector (and C's `vector_size` typedefs, written that way)
         if let [Token::Identifier(simd), Token::Less, Token::Identifier(lane), Token::Comma, Token::NumberLiteral(n), Token::Greater] = tokens
             && simd == "Simd"
@@ -456,7 +457,7 @@ impl Parser {
     /// The current token's text, if it's a name (keywords included).
     fn word(&self) -> String {
         match &self.cur_token {
-            Token::Identifier(w) => w.clone(),
+            Token::Identifier(w) => w.to_string(),
             other => other.symbol().to_string(),
         }
     }
@@ -521,14 +522,14 @@ impl Parser {
         }
         let nodes = self.struct_body(&name, span)?;
         for (interface, at) in traits {
-            self.defs.impls.push((name.clone(), interface, at));
+            self.defs.impls.push((name.clone(), interface.to_string(), at));
         }
         self.optional_semicolon();
         Ok(nodes)
     }
 
     /// Trait (or class) names separated by `,` or `+`; C++'s `public Base` says the same as `Base`.
-    fn trait_list(&mut self) -> PResult<Vec<(String, Span)>> {
+    fn trait_list(&mut self) -> PResult<Vec<(Name, Span)>> {
         let mut traits = Vec::new();
         loop {
             while matches!(&self.cur_token, Token::Identifier(w) if matches!(w.as_str(), "public" | "private" | "protected" | "virtual"))
@@ -549,12 +550,12 @@ impl Parser {
     fn struct_body(&mut self, name: &str, span: Span) -> PResult<Vec<IRNode>> {
         self.check_type_name(name, span);
         let open = self.body_start(name)?;
-        self.self_type = Some(Type::Struct(name.to_string()));
+        self.self_type = Some(Type::Struct(name.into()));
         let members = self.members(name, Body::Struct, None, open);
         self.self_type = None;
         let members = members?;
         if self.defs.strukt(name).is_none() {
-            self.defs.structs.push(StructDef { name: name.to_string(), fields: members.fields, span, newtype: None });
+            self.defs.structs.push(StructDef { name: name.into(), fields: members.fields, span, newtype: None });
         }
         Ok(members.nodes)
     }
@@ -651,7 +652,7 @@ impl Parser {
         }
         self.check_type_name(&name, span);
         if self.defs.strukt(&name).is_none() {
-            let field = Field { name: structs::NEWTYPE_FIELD.to_string(), ty: ty.clone(), span: ty_span, access: Access::Public };
+            let field = Field { name: structs::NEWTYPE_FIELD.into(), ty: ty.clone(), span: ty_span, access: Access::Public };
             self.defs.structs.push(StructDef { name, fields: vec![field], span, newtype: Some(ty) });
         }
         self.optional_semicolon();
@@ -766,7 +767,7 @@ impl Parser {
         }
         // Rust's `impl Drop for Point { fn drop(&mut self) { ... } }`: the destructor
         if let Some((interface, at)) = interface.as_ref().filter(|(i, _)| i != "Drop") {
-            self.defs.impls.push((strukt.clone(), interface.clone(), *at));
+            self.defs.impls.push((strukt.clone(), interface.to_string(), *at));
         }
         let open = self.body_start(&strukt)?;
         // (an enum without data is a number, not a struct)
@@ -974,7 +975,7 @@ impl Parser {
             self.advance(); // `~`
             self.advance(); // the name
             let span = Span::new(start, self.prev_end);
-            return self.method(owner, body, implementing, format!("~{owner}"), span, true, false, None, access, members);
+            return self.method(owner, body, implementing, format!("~{owner}").into(), span, true, false, None, access, members);
         }
         // `fn len(self) -> float { ... }` (Rust)
         if self.at_keyword("fn") {
@@ -1009,10 +1010,10 @@ impl Parser {
                 let name = if first && name == "operator" && self.cur_token != Token::LParen {
                     self.operator_name(span)?
                 } else {
-                    name
+                    name.to_string()
                 };
                 if first && self.cur_token == Token::LParen {
-                    return self.method(owner, body, implementing, name, span, true, is_static, Some((ty, ty_span)), access, members);
+                    return self.method(owner, body, implementing, name.into(), span, true, is_static, Some((ty, ty_span)), access, members);
                 }
                 first = false;
                 // C's `int cells[9];`
@@ -1057,7 +1058,7 @@ impl Parser {
                 .label(self.cur_span, "an initial value")
                 .help("fields start as 0; to set them, give the struct a constructor or a `new` function"));
         }
-        self.field(owner, body, name, span, ty, ty_span, access, members)?;
+        self.field(owner, body, name.to_string(), span, ty, ty_span, access, members)?;
         match self.cur_token {
             Token::SemiColon | Token::Comma | Token::RBrace => Ok(()),
             _ if self.on_new_line() => Ok(()),
@@ -1098,7 +1099,7 @@ impl Parser {
                 .label(span, "declared again here")
                 .secondary(first.span, "first declared here"));
         }
-        members.fields.push(Field { name, ty, span, access });
+        members.fields.push(Field { name: name.into(), ty, span, access });
         Ok(())
     }
 
@@ -1110,7 +1111,7 @@ impl Parser {
         owner: &str,
         body: Body,
         implementing: Option<&str>,
-        method: String,
+        method: Name,
         span: Span,
         implicit: bool,
         is_static: bool,
@@ -1125,7 +1126,7 @@ impl Parser {
         } else if destructor {
             DESTRUCTOR.to_string()
         } else {
-            method.clone()
+            method.to_string()
         };
         if (constructor || destructor) && body == Body::Trait {
             let what = if constructor { "constructor" } else { "destructor" };
@@ -1134,7 +1135,7 @@ impl Parser {
         let in_trait = body == Body::Trait;
         let function = if in_trait { structs::default_function(owner, &name) } else { structs::method_function(owner, &name) };
         let of_enum = matches!(self.enum_type(owner), Some(Type::Enum(_)));
-        let ctx = MethodCtx { owner: owner.to_string(), method: name.clone(), in_trait, implicit: implicit || method == owner, is_static, of_enum };
+        let ctx = MethodCtx { owner: owner.into(), method: name.as_str().into(), in_trait, implicit: implicit || method == owner, is_static, of_enum };
         let def = self.function_def(function.clone(), span, c_returns, Some(&ctx))?;
         if constructor && def.returns != Type::Void {
             return Err(Diagnostic::error("a constructor doesn't return a value").label(span, "a constructor").help("it sets the fields of `this` (or `self`)"));
@@ -1157,12 +1158,12 @@ impl Parser {
                 return Err(Diagnostic::error(format!("`{owner}` has two methods named `{name}`")).label(span, "declared again here"));
             }
             let default = def.node.as_ref().map(|_| function.clone());
-            members.sigs.push(MethodSig { name, params: def.params, returns: def.returns, span, default });
+            members.sigs.push(MethodSig { name: name.into(), params: def.params, returns: def.returns, span, default: default.map(Name::from) });
         } else {
             if let Some(interface) = implementing.filter(|i| *i != "Drop") {
-                self.impl_methods.push((owner.to_string(), interface.to_string(), name.clone(), span));
+                self.impl_methods.push((owner.into(), interface.to_string(), name.clone(), span));
             }
-            self.defs.methods.entry((owner.to_string(), name)).or_insert(Method { function, receiver: def.receiver, span, access });
+            self.defs.methods.entry((owner.into(), name.into())).or_insert(Method { function: function.into(), receiver: def.receiver, span, access });
         }
         members.nodes.extend(def.node);
         Ok(())
@@ -1210,9 +1211,9 @@ impl Parser {
     pub(super) fn receiver(&mut self, m: &MethodCtx, span: Span) -> String {
         let var = self.declare("self", span);
         if let Some(scope) = self.scopes.last_mut() {
-            scope.vars.insert("this".to_string(), Var { ir: var.clone(), span });
+            scope.vars.insert(("this").into(), Var { ir: var.as_str().into(), span });
         }
-        self.vars.insert(var.clone(), VarInfo { source: "self".to_string(), declared: Declared::Type(m.self_type(), span), readonly: None, span });
+        self.vars.insert(var.as_str().into(), VarInfo { source: ("self").into(), declared: Declared::Type(m.self_type(), span), readonly: None, span });
         var
     }
 
@@ -1253,7 +1254,7 @@ impl Parser {
             return None;
         }
         self.checks.push(Check::Field { base: Part::new(base.clone()), field: name.to_string(), span, base_span: span });
-        Some(Expr::Field { base: Part::new(base), field: name.to_string() })
+        Some(Expr::Field { base: Part::new(base), field: name.into() })
     }
 
     /// `self`, if a member named `name` can be used alone here: in a method (not a trait's), with
@@ -1280,8 +1281,8 @@ impl Parser {
             self.advance(); // the name
             let args = self.arguments(&function)?;
             let from = self.current_func.clone().unwrap_or_default();
-            self.calls.push(CallSite { name: function.clone(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
-            return Ok(Some(Expr::Call { name: function, args }));
+            self.calls.push(CallSite { name: function.as_str().into(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
+            return Ok(Some(Expr::Call { name: function.into(), args }));
         }
         let Some(base) = self.bare_receiver(name) else { return Ok(None) };
         self.advance(); // the name
@@ -1306,7 +1307,7 @@ impl Parser {
     /// it runs that class's version (`super.area()`, `Base::area()`).
     pub(super) fn self_as(&self, class: &str) -> Option<Expr> {
         let me = self.self_var.clone()?;
-        Some(Expr::Cast { expr: Part::new(Expr::Variable(me)), ty: Type::Struct(class.to_string()) })
+        Some(Expr::Cast { expr: Part::new(Expr::Variable(me)), ty: Type::Struct(class.into()) })
     }
 
     /// `super` in a method (the current token): the class it's made from, as `super.area()`,
@@ -1340,8 +1341,8 @@ impl Parser {
     /// and what `impl` and `implements` name is checked.
     pub(super) fn resolve_defs(&mut self) {
         // traits including others: parents first, then the trait's own members
-        let mut done: HashSet<String> = HashSet::default();
-        let names: Vec<String> = self.defs.traits.iter().map(|t| t.name.clone()).collect();
+        let mut done: HashSet<Name> = HashSet::default();
+        let names: Vec<Name> = self.defs.traits.iter().map(|t| t.name.clone()).collect();
         for name in &names {
             self.flatten_trait(name, &mut done, &mut Vec::new());
         }
@@ -1361,7 +1362,7 @@ impl Parser {
                     ),
                     Some(_) => {}
                     None => {
-                        self.defs.bases.insert(strukt.clone(), (interface.clone(), at));
+                        self.defs.bases.insert(strukt.clone(), (interface.as_str().into(), at));
                     }
                 }
                 continue;
@@ -1372,7 +1373,7 @@ impl Parser {
                     .note("a struct can't take in another struct's fields and methods")
                     .help(format!("to have one in `{strukt}`, give it a field: `inner: {interface}`"))
             } else {
-                let traits: Vec<String> = self.defs.traits.iter().map(|t| t.name.clone()).collect();
+                let traits: Vec<Name> = self.defs.traits.iter().map(|t| t.name.clone()).collect();
                 let error = Diagnostic::error(format!("cannot find trait `{interface}`")).label(at, "not a trait");
                 match closest(&interface, &traits) {
                     Some(similar) => error.help(format!("a trait with a similar name exists: `{similar}`")),
@@ -1381,8 +1382,8 @@ impl Parser {
             };
             self.errors.push(error);
         }
-        let traits: HashSet<String> = self.defs.traits.iter().map(|t| t.name.clone()).collect();
-        self.defs.impls.retain(|(_, t, _)| traits.contains(t) || super::super::operators::rust_trait(t));
+        let traits: HashSet<Name> = self.defs.traits.iter().map(|t| t.name.clone()).collect();
+        self.defs.impls.retain(|(_, t, _)| traits.contains(t.as_str()) || super::super::operators::rust_trait(t));
         self.inherit_fields();
         for (strukt, interface, method, at) in std::mem::take(&mut self.impl_methods) {
             let Some(t) = self.defs.trait_def(&interface) else { continue };
@@ -1419,32 +1420,32 @@ impl Parser {
         for (strukt, field, span) in assigned {
             let declared = self.defs.lineage(&strukt).iter().any(|c| self.defs.strukt(c).is_some_and(|s| s.fields.iter().any(|f| f.name == field)));
             if !declared && let Some(s) = self.defs.structs.iter_mut().find(|s| s.name == strukt && s.newtype.is_none()) {
-                s.fields.push(Field { name: field, ty: Type::Infer, span, access: Access::Public });
+                s.fields.push(Field { name: field.into(), ty: Type::Infer, span, access: Access::Public });
             }
         }
-        let mut done: HashSet<String> = HashSet::default();
-        let names: Vec<String> = self.defs.structs.iter().map(|s| s.name.clone()).collect();
+        let mut done: HashSet<Name> = HashSet::default();
+        let names: Vec<Name> = self.defs.structs.iter().map(|s| s.name.clone()).collect();
         for name in names {
             let mut path = Vec::new();
             self.inherit(&name, &mut done, &mut path);
         }
     }
 
-    fn inherit(&mut self, name: &str, done: &mut HashSet<String>, path: &mut Vec<String>) {
+    fn inherit(&mut self, name: &str, done: &mut HashSet<Name>, path: &mut Vec<Name>) {
         if done.contains(name) {
             return;
         }
         let Some((base, at)) = self.defs.bases.get(name).cloned() else {
-            done.insert(name.to_string());
+            done.insert(name.into());
             return;
         };
         if path.iter().any(|p| p == name) {
             self.errors.push(Diagnostic::error(format!("`{name}` is made from itself")).label(at, format!("through {}", path.join(" -> "))));
             self.defs.bases.remove(name);
-            done.insert(name.to_string());
+            done.insert(name.into());
             return;
         }
-        path.push(name.to_string());
+        path.push(name.into());
         self.inherit(&base, done, path);
         path.pop();
         let inherited = self.defs.strukt(&base).map(|b| b.fields.clone()).unwrap_or_default();
@@ -1464,15 +1465,15 @@ impl Parser {
         }
         let s = self.defs.structs.iter_mut().find(|s| s.name == name).unwrap();
         s.fields = fields;
-        done.insert(name.to_string());
+        done.insert(name.into());
     }
 
     /// The fields leading from struct `from` to a `target` it holds (not through a pointer).
-    fn holds(&self, from: &str, target: &str, seen: &mut Vec<String>) -> Option<Vec<String>> {
+    fn holds(&self, from: &str, target: &str, seen: &mut Vec<Name>) -> Option<Vec<Name>> {
         if seen.iter().any(|s| s == from) {
             return None;
         }
-        seen.push(from.to_string());
+        seen.push(from.into());
         for f in &self.defs.strukt(from)?.fields {
             if let Type::Struct(inner) = &f.ty {
                 if inner == target {
@@ -1488,17 +1489,17 @@ impl Parser {
     }
 
     /// Give trait `name` the members of the traits it includes (theirs first).
-    fn flatten_trait(&mut self, name: &str, done: &mut HashSet<String>, path: &mut Vec<String>) {
+    fn flatten_trait(&mut self, name: &str, done: &mut HashSet<Name>, path: &mut Vec<Name>) {
         if done.contains(name) {
             return;
         }
         let Some(t) = self.defs.trait_def(name).cloned() else { return };
         if path.iter().any(|p| p == name) {
             self.errors.push(Diagnostic::error(format!("`{name}` includes itself")).label(t.span, format!("through {}", path.join(" -> "))));
-            done.insert(name.to_string());
+            done.insert(name.into());
             return;
         }
-        path.push(name.to_string());
+        path.push(name.into());
         let (mut fields, mut methods) = (Vec::new(), Vec::new());
         for (parent, at) in &t.parents {
             match self.defs.trait_def(parent) {
@@ -1531,14 +1532,14 @@ impl Parser {
         }
         t.fields = fields;
         t.methods = methods;
-        done.insert(name.to_string());
+        done.insert(name.into());
     }
 }
 
 /// A field of a struct literal: its name and where it's written (none if by position), its value,
 /// and where that's written.
 struct LitField {
-    name: Option<(String, Span)>,
+    name: Option<(Name, Span)>,
     value: Expr,
     span: Span,
 }
@@ -1562,16 +1563,16 @@ impl Parser {
                 }
                 // `Base::area()` in a method of a class made from `Base` (C++): `Base`'s version, on `self`
                 if self.here_from(&strukt)
-                    && self.class_members.get(&strukt).and_then(|c| c.methods.get(&method)) == Some(&true)
+                    && self.class_members.get(strukt.as_str()).and_then(|c| c.methods.get(&method)) == Some(&true)
                     && let Some(receiver) = self.self_as(&strukt)
                 {
-                    return self.method_call(receiver, method, span, span);
+                    return self.method_call(receiver, method.to_string(), span, span);
                 }
                 let name = structs::method_function(&strukt, &method);
                 let args = self.arguments(&name)?;
                 let from = self.current_func.clone().unwrap_or_default();
-                self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
-                Ok(Expr::Call { name, args })
+                self.calls.push(CallSite { name: name.as_str().into(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
+                Ok(Expr::Call { name: name.into(), args })
             }
         }
     }
@@ -1583,7 +1584,7 @@ impl Parser {
         let Token::Identifier(name) = self.cur_token.clone() else { unreachable!("checked by the caller") };
         let strukt = self.struct_here(&name).unwrap_or(name);
         self.advance();
-        let mut lit = if self.cur_token == Token::LBrace { self.rust_literal(strukt, start)? } else { self.call_literal(strukt, start)? };
+        let mut lit = if self.cur_token == Token::LBrace { self.rust_literal(strukt.to_string(), start)? } else { self.call_literal(strukt.to_string(), start)? };
         if let Expr::StructLit { heap, .. } = &mut lit {
             *heap = Heap::IfPointer;
         }
@@ -1618,7 +1619,7 @@ impl Parser {
     /// `Point { x: 1, y }` (Rust; `y` alone is `y: y`), also with C's `.x = 1` and C++'s values by
     /// position (`Point {1, 2}`); the current token is `{`.
     fn rust_literal(&mut self, strukt: String, start: usize) -> PResult<Expr> {
-        self.braces(Some(strukt), start, true)
+        self.braces(Some(strukt.into()), start, true)
     }
 
     /// `Point(1, 2)`, `Point(x=1, y=2)` (Python); the current token is `(`.
@@ -1646,25 +1647,25 @@ impl Parser {
             }
         }
         self.expect_closing(Token::RParen, open, "`,` or `)`")?;
-        Ok(self.struct_literal(Some(strukt), fields, true, Span::new(start, self.prev_end)))
+        Ok(self.struct_literal(Some(strukt.into()), fields, true, Span::new(start, self.prev_end)))
     }
 
     /// `{1, 2}`, `{ .x = 1 }` (C), `{ x: 1 }` (TypeScript): a struct whose type comes from where
     /// it goes (or `strukt`, in C's `(Point){...}`); the current token is `{`.
-    pub(super) fn brace_literal(&mut self, strukt: Option<String>, start: usize) -> PResult<Expr> {
+    pub(super) fn brace_literal(&mut self, strukt: Option<Name>, start: usize) -> PResult<Expr> {
         self.braces(strukt, start, false)
     }
 
     /// A struct literal's `{ ... }`: fields `x: 1` (Rust, TypeScript), `.x = 1` (C) and values by
     /// position, and with `shorthand`, Rust's `x` for `x: x`. After an error, skips to its `}`.
-    fn braces(&mut self, strukt: Option<String>, start: usize, shorthand: bool) -> PResult<Expr> {
+    fn braces(&mut self, strukt: Option<Name>, start: usize, shorthand: bool) -> PResult<Expr> {
         let open = self.cur_span;
         self.advance(); // `{`
         // (a variable declared a map: `{k: v}`, `{}` are a map's, whatever the keys are)
         if std::mem::take(&mut self.map_wanted) && strukt.is_none() {
             if self.cur_token == Token::RBrace {
                 self.advance();
-                return Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args: Vec::new() });
+                return Ok(Expr::Call { name: super::super::maps::LITERAL.into(), args: Vec::new() });
             }
             let first = self.nested(Self::parse_logic);
             return match first.and_then(|first| self.map_literal(first, open)) {
@@ -1710,7 +1711,7 @@ impl Parser {
                 self.skip_to_closing_brace();
                 return Err(error);
             }
-            return Ok(Expr::Call { name: super::super::maps::SET_LITERAL.to_string(), args: values });
+            return Ok(Expr::Call { name: super::super::maps::SET_LITERAL.into(), args: values });
         }
         let mut fields = Vec::new();
         while self.cur_token != Token::RBrace {
@@ -1765,7 +1766,7 @@ impl Parser {
             args.push(self.nested(Self::parse_logic)?);
         }
         self.closing_brace(open)?;
-        Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args })
+        Ok(Expr::Call { name: super::super::maps::LITERAL.into(), args })
     }
 
     /// Python's `dict()`, an empty map (of the type where it goes, or of what's put in it first:
@@ -1790,11 +1791,11 @@ impl Parser {
         }
         self.expect_closing(Token::RParen, open, "`)`")?;
         let args = match id.as_str() {
-            "defaultdict" => vec![Expr::Variable(super::super::maps::MADE.to_string()), Expr::Literal(Literal::Int(5))],
-            "OrderedDict" => vec![Expr::Variable(super::super::maps::MADE.to_string()), Expr::Literal(Literal::Int(6))],
+            "defaultdict" => vec![Expr::Variable(super::super::maps::MADE.into()), Expr::Literal(Literal::Int(5))],
+            "OrderedDict" => vec![Expr::Variable(super::super::maps::MADE.into()), Expr::Literal(Literal::Int(6))],
             _ => Vec::new(),
         };
-        Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args })
+        Ok(Expr::Call { name: super::super::maps::LITERAL.into(), args })
     }
 
     /// Python's `set()`, an empty set (of the type where it goes, or of what's added to it first:
@@ -1805,11 +1806,11 @@ impl Parser {
         let open = self.expect(Token::LParen, "`(`")?;
         if self.cur_token == Token::RParen {
             self.advance();
-            return Ok(Expr::Call { name: super::super::maps::SET_LITERAL.to_string(), args: Vec::new() });
+            return Ok(Expr::Call { name: super::super::maps::SET_LITERAL.into(), args: Vec::new() });
         }
         let values = self.nested(Self::parse_logic)?;
         self.expect_closing(Token::RParen, open, "`)`")?;
-        Ok(Expr::Call { name: super::super::maps::SET_FROM.to_string(), args: vec![values] })
+        Ok(Expr::Call { name: super::super::maps::SET_FROM.into(), args: vec![values] })
     }
 
     /// A set made Rust's way (`HashSet` or `BTreeSet`, whose values stay in the order they were
@@ -1837,7 +1838,7 @@ impl Parser {
             self.nested(Self::parse_logic)?;
         }
         self.expect_closing(Token::RParen, open, "`)`")?;
-        Ok(Expr::Call { name: super::super::maps::set_name(false, 1), args })
+        Ok(Expr::Call { name: super::super::maps::set_name(false, 1).into(), args })
     }
 
     /// A set made JavaScript's way, `new Set()` (an empty one) and `new Set([a, b])` (one of those
@@ -1856,7 +1857,7 @@ impl Parser {
         let open = self.expect(Token::LParen, "`(`")?;
         if self.cur_token == Token::RParen {
             self.advance();
-            return Ok(Expr::Call { name: super::super::maps::set_name(false, how), args: Vec::new() });
+            return Ok(Expr::Call { name: super::super::maps::set_name(false, how).into(), args: Vec::new() });
         }
         // (JavaScript's values written out: `new Set([1, 2])`)
         if !java && self.cur_token == Token::LBracket {
@@ -1872,11 +1873,11 @@ impl Parser {
             }
             self.expect_closing(Token::RBracket, list, "`]` after the values")?;
             self.expect_closing(Token::RParen, open, "`)`")?;
-            return Ok(Expr::Call { name: super::super::maps::set_name(false, how), args });
+            return Ok(Expr::Call { name: super::super::maps::set_name(false, how).into(), args });
         }
         let values = self.nested(Self::parse_logic)?;
         self.expect_closing(Token::RParen, open, "`)`")?;
-        Ok(Expr::Call { name: super::super::maps::set_name(true, how), args: vec![values] })
+        Ok(Expr::Call { name: super::super::maps::set_name(true, how).into(), args: vec![values] })
     }
 
     /// Java's `Set.of(a, b)`: a set of those values (see `maps::set_literal`).
@@ -1894,7 +1895,7 @@ impl Parser {
             self.advance();
         }
         self.expect_closing(Token::RParen, open, "`)`")?;
-        Ok(Expr::Call { name: super::super::maps::set_name(false, 2), args })
+        Ok(Expr::Call { name: super::super::maps::set_name(false, 2).into(), args })
     }
 
     /// A map made Rust's way (`HashMap` or `BTreeMap`, which keep their keys in the order they
@@ -1927,7 +1928,7 @@ impl Parser {
             self.nested(Self::parse_logic)?;
         }
         self.expect_closing(Token::RParen, open, "`)`")?;
-        Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args })
+        Ok(Expr::Call { name: super::super::maps::LITERAL.into(), args })
     }
 
     /// A map made JavaScript's way: `new Map()` an empty one, `new Map([[k1, v1], [k2, v2]])` one
@@ -1955,7 +1956,7 @@ impl Parser {
             self.expect_closing(Token::RBracket, list, "`]` after the keys and values")?;
         }
         self.expect_closing(Token::RParen, open, "`)`")?;
-        Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args })
+        Ok(Expr::Call { name: super::super::maps::LITERAL.into(), args })
     }
 
     /// C#'s `out var v` and `out int v` given to a call: where a new variable `v` is (declared
@@ -1971,9 +1972,9 @@ impl Parser {
         let ty = if written == "var" { Type::Infer } else { self.type_named(&written).unwrap_or(Type::Infer) };
         let (name, span) = self.identifier("a variable name")?;
         let var = self.declare(&name, span);
-        self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
-        self.hoisted.push(IRNode::VarDecl(vec![Local { name: var.clone(), ty, init: None, data: None }]));
-        Ok(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(var)) })
+        self.vars.insert(var.as_str().into(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
+        self.hoisted.push(IRNode::VarDecl(vec![Local { name: var.as_str().into(), ty, init: None, data: None }]));
+        Ok(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(var.into())) })
     }
 
     /// One field of a struct literal's braces (see `braces`).
@@ -1998,7 +1999,7 @@ impl Parser {
             let (field, span) = self.identifier("a field name")?;
             let value = match self.bare_field(&field, span) {
                 Some(value) => value,
-                None => Expr::Variable(self.variable(&field, span)),
+                None => Expr::Variable(self.variable(&field, span).into()),
             };
             return Ok(LitField { name: Some((field, span)), value, span });
         } else {
@@ -2043,10 +2044,10 @@ impl Parser {
     /// `Point()`: struct `strukt` made by its constructor taking nothing (C++'s `Point p;`), written
     /// at `span`.
     pub(super) fn made_by_default(&mut self, strukt: String, span: Span) -> Expr {
-        self.struct_literal(Some(strukt), Vec::new(), true, span)
+        self.struct_literal(Some(strukt.into()), Vec::new(), true, span)
     }
 
-    fn struct_literal(&mut self, name: Option<String>, fields: Vec<LitField>, call: bool, span: Span) -> Expr {
+    fn struct_literal(&mut self, name: Option<Name>, fields: Vec<LitField>, call: bool, span: Span) -> Expr {
         for f in &fields {
             self.moving(&f.value, f.span, Into::Other);
         }
@@ -2055,7 +2056,7 @@ impl Parser {
             fields: fields.iter().map(|f| (f.name.clone(), f.value.clone(), f.span)).collect(),
             call,
             span,
-            from: self.current_func.clone().unwrap_or_default(),
+            from: self.current_func.clone().unwrap_or_default().to_string(),
         });
         Expr::StructLit { name, fields: fields.into_iter().map(|f| (f.name.map(|(n, _)| n), f.value)).collect(), call, at: span.start, heap: Heap::No }
     }
@@ -2067,18 +2068,18 @@ impl Parser {
         let (name, span) = self.identifier("a field or method name")?;
         let from = self.current_func.clone().unwrap_or_default();
         // Python's `super().__init__(...)`
-        let name = if name == "__init__" && self.cur_token == Token::LParen { CONSTRUCTOR.to_string() } else { name };
+        let name = if name == "__init__" && self.cur_token == Token::LParen { CONSTRUCTOR.to_string() } else { name.to_string() };
         let base = Part::new(base);
-        self.checks.push(Check::Member { base: base.clone(), name: name.clone(), span, from });
+        self.checks.push(Check::Member { base: base.clone(), name: name.clone(), span, from: from.to_string() });
         // numpy's `m.T`: a matrix turned around (`m.transpose()`), in a program with matrices
         if self.cur_token != Token::LParen && name == "T" && self.struct_names.iter().any(|s| s.starts_with("Matrix<")) {
             self.checks.push(Check::Method { receiver: base.clone(), method: "transpose".to_string(), args: Vec::new(), span, call: span, receiver_span: base_span });
             self.method_sites.push((self.current_func.clone().unwrap_or_default(), self.checks.len() - 1));
-            return Ok(Expr::Method { receiver: base, method: "transpose".to_string(), args: Vec::new() });
+            return Ok(Expr::Method { receiver: base, method: ("transpose").into(), args: Vec::new() });
         }
         if self.cur_token != Token::LParen {
             self.checks.push(Check::Field { base: base.clone(), field: name.clone(), span, base_span });
-            return Ok(Expr::Field { base, field: name });
+            return Ok(Expr::Field { base, field: name.into() });
         }
         self.method_call(base.take(), name, span, base_span)
     }
@@ -2098,7 +2099,7 @@ impl Parser {
                 let at = self.cur_span.start;
                 // (values in braces given to a method that isn't the program's: a set's, as a
                 // function's are, `a.product({1, 2})`)
-                if self.cur_token == Token::LBrace && !self.method_names.contains(&name) {
+                if self.cur_token == Token::LBrace && !self.method_names.contains(name.as_str()) {
                     self.set_wanted = Some(false);
                 }
                 let arg = self.nested(Self::parse_logic);
@@ -2120,8 +2121,8 @@ impl Parser {
         // `opt.unwrap()`, `opt.expect("why")`, `opt.unwrap_or(d)`, `opt.is_some()`, `opt.is_none()`,
         // Java's `opt.isPresent()`, `opt.orElse(d)`, `opt.orElseThrow()`, C++'s `opt.has_value()`,
         // `opt.value_or(d)`
-        if !self.method_names.contains(&name) {
-            let test = |variant: &str, base: Expr| Expr::Field { base: Part::new(base), field: structs::variant_test(variant) };
+        if !self.method_names.contains(name.as_str()) {
+            let test = |variant: &str, base: Expr| Expr::Field { base: Part::new(base), field: structs::variant_test(variant).into() };
             match (name.as_str(), args.len()) {
                 ("unwrap" | "orElseThrow", 0) => return Ok(self.forced(base, span.start, None)),
                 ("expect", 1) => {
@@ -2132,7 +2133,7 @@ impl Parser {
                     let otherwise = args.remove(0).0;
                     return Ok(self.kept(base, |a| Expr::Ternary {
                         cond: Part::new(test(structs::SOME, a.clone())),
-                        then: Part::new(Expr::Field { base: Part::new(a), field: structs::VALUE.to_string() }),
+                        then: Part::new(Expr::Field { base: Part::new(a), field: structs::VALUE.into() }),
                         otherwise: Part::new(otherwise),
                     }));
                 }
@@ -2145,18 +2146,18 @@ impl Parser {
         }
         // Python's `"{} is {}".format(name, age)`: a string put together from pieces
         if let (Expr::Literal(Literal::String(template)), "format") = (&base, name.as_str()) {
-            return self.format_of(template.clone(), base_span, args, call);
+            return self.format_of(template.to_string(), base_span, args, call);
         }
         self.moving(&base, base_span, Into::Receiver { receiver: base.clone(), method: name.clone() });
         let base = Part::new(base);
         self.checks.push(Check::Method { receiver: base.clone(), method: name.clone(), args: args.clone(), span, call, receiver_span: base_span });
         self.method_sites.push((self.current_func.clone().unwrap_or_default(), self.checks.len() - 1));
-        let method = Expr::Method { receiver: base, method: name.clone(), args: args.into_iter().map(|(a, _)| a).collect() };
+        let method = Expr::Method { receiver: base, method: name.as_str().into(), args: args.into_iter().map(|(a, _)| a).collect() };
         // a string's method that stops the program if it fails (`s.parse()`) keeps where it's
         // written, and so do a vector's that read or write an array (`a.simd(i)`, `v.store(a, i)`)
         let vector = matches!(name.as_str(), "simd" | "store");
-        Ok(if (vector || super::super::strings::string_method(&name).is_some_and(|m| m.at)) && !self.method_names.contains(&name) {
-            Expr::At { expr: Part::new(method), at: self.location(span.start) }
+        Ok(if (vector || super::super::strings::string_method(&name).is_some_and(|m| m.at)) && !self.method_names.contains(name.as_str()) {
+            Expr::At { expr: Part::new(method), at: self.location(span.start).into() }
         } else {
             method
         })

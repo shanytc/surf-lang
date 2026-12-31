@@ -11,6 +11,7 @@
 //! numpy. A whole row or column (`m[i]`, `m[i, :]`, `m[:, j]`) has methods of its own, as has a
 //! number written in many places: shorter calls, and no matrix made of the number.
 
+use crate::frontend::names::Name;
 use std::cell::RefCell;
 use crate::fast::{HashMap, HashSet};
 
@@ -57,13 +58,13 @@ pub fn is_slice(e: &Expr) -> bool {
 
 /// What brackets with `parts` (slices or not) give of a `kind` of `element`s: the struct's name,
 /// or None for one value (`m[i, j]`, `v[i]`).
-pub fn indexed(kind: Kind, element: &str, parts: &[bool]) -> Option<String> {
+pub fn indexed(kind: Kind, element: &str, parts: &[bool]) -> Option<Name> {
     match (kind, parts) {
-        (Kind::Vector, [true]) => Some(format!("Vector<{element}>")),
+        (Kind::Vector, [true]) => Some(format!("Vector<{element}>").into()),
         (Kind::Vector, _) => None,
-        (Kind::Matrix, [false]) => Some(format!("Vector<{element}>")),
-        (Kind::Matrix, [true]) | (Kind::Matrix, [true, true]) => Some(format!("Matrix<{element}>")),
-        (Kind::Matrix, [true, false] | [false, true]) => Some(format!("Vector<{element}>")),
+        (Kind::Matrix, [false]) => Some(format!("Vector<{element}>").into()),
+        (Kind::Matrix, [true]) | (Kind::Matrix, [true, true]) => Some(format!("Matrix<{element}>").into()),
+        (Kind::Matrix, [true, false] | [false, true]) => Some(format!("Vector<{element}>").into()),
         (Kind::Matrix, _) => None,
     }
 }
@@ -72,7 +73,7 @@ struct Ctx<'a> {
     types: &'a Types,
     defs: &'a Defs,
     /// the variables given a matrix's row (see `Brackets::rows`)
-    rows: RefCell<HashSet<String>>,
+    rows: RefCell<HashSet<Name>>,
 }
 
 /// What `brackets` finds out besides.
@@ -80,10 +81,10 @@ struct Ctx<'a> {
 pub struct Brackets {
     /// the variables given a matrix's row, a new vector (`for row in m`): theirs, not a view of
     /// the matrix's (see `Defs::borrowed`)
-    pub rows: HashSet<String>,
+    pub rows: HashSet<Name>,
     /// the variables that hold a matrix or a vector: one given another variable or a function is
     /// that same matrix (see `loop_views`)
-    pub shared: HashSet<String>,
+    pub shared: HashSet<Name>,
 }
 
 /// Whether the program read has brackets with commas or a step (see `INDEX`): `text[::-1]` needs no matrix.
@@ -162,7 +163,7 @@ fn stmt(node: IRNode, ctx: &Ctx) -> IRNode {
 }
 
 fn method(receiver: Expr, name: &str, args: Vec<Expr>) -> Expr {
-    Expr::Method { receiver: Part::new(receiver), method: name.to_string(), args }
+    Expr::Method { receiver: Part::new(receiver), method: name.into(), args }
 }
 
 fn int(n: i64) -> Expr {

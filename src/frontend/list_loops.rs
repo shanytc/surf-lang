@@ -8,6 +8,7 @@
 //! done in vector registers, as an array's), else the loop with them, which stops where the program
 //! as written does.
 
+use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
 
 mod near;
@@ -31,16 +32,16 @@ const AT: &str = "__sf_list_at";
 pub const INDEX_OF: &str = "__sf_list_index";
 
 /// Where a list's values are and how many it has: the variables that hold them during a loop.
-type Held = HashMap<String, (String, String)>;
+type Held = HashMap<Name, (Name, Name)>;
 
 struct Loops<'a> {
     /// the variables of the function whose address is taken: something else may change them
-    taken: HashSet<String>,
+    taken: HashSet<Name>,
     /// the variables declared in the function, and its parameters
-    own: HashSet<String>,
+    own: HashSet<Name>,
     /// the program's functions that change nothing but their own variables (see `harmless`)
-    quiet: &'a HashSet<String>,
-    function: String,
+    quiet: &'a HashSet<Name>,
+    function: Name,
     pointer: i64,
     small: bool,
     /// how many loops the one looked at is in
@@ -49,17 +50,17 @@ struct Loops<'a> {
     declared: Vec<Local>,
     /// the variables declared without a type of their own (or a 64-bit number's): what they're
     /// given has theirs
-    declared_plain: HashSet<String>,
+    declared_plain: HashSet<Name>,
     /// how many times each variable is named in the function (but to clear it)
-    mentioned: HashMap<String, usize>,
+    mentioned: HashMap<Name, usize>,
     /// the variables that are 1 all through the function
-    ones: HashSet<String>,
+    ones: HashSet<Name>,
     /// those that are 1 less than 0 where a loop uses them (see `turned_round`)
-    less_ones: HashSet<String>,
+    less_ones: HashSet<Name>,
     /// the parameters that are the places of 64-bit numbers handed over
-    handed: HashSet<String>,
+    handed: HashSet<Name>,
     /// the variables whose place goes where it can be used to change them (see `near::shown`)
-    shown: HashSet<String>,
+    shown: HashSet<Name>,
 }
 
 /// What the name of an int variable that's never below 0 has in it (the code generator needn't
@@ -99,7 +100,7 @@ pub fn list_loops(mut nodes: Vec<IRNode>, pointer: i64, small: bool) -> Vec<IRNo
                         taken.insert(v.clone());
                     }
                 });
-                let mut own: HashSet<String> = params.iter().map(|(p, _)| param(name, p)).collect();
+                let mut own: HashSet<Name> = params.iter().map(|(p, _)| param(name, p)).map(Name::from).collect();
                 declared(body, &mut own);
                 let mut declared_plain = HashSet::default();
                 plainly_declared(body, &mut declared_plain);
@@ -112,7 +113,7 @@ pub fn list_loops(mut nodes: Vec<IRNode>, pointer: i64, small: bool) -> Vec<IRNo
                 let mut less_ones = HashSet::default();
                 turned_round(body, &mut less_ones);
                 less_ones.retain(|v| !taken.contains(v));
-                let handed: HashSet<String> = params.iter().filter(|(_, ty)| super::by_value::is_place(ty)).map(|(p, _)| param(name, p)).collect();
+                let handed: HashSet<Name> = params.iter().filter(|(_, ty)| super::by_value::is_place(ty)).map(|(p, _)| param(name, p)).map(Name::from).collect();
                 let shown = near::shown(body, &handed);
                 let mut loops = Loops { ones, less_ones, handed, shown, declared_plain, mentioned, taken, own, quiet: &quiet, function: name.clone(), pointer, small, depth: 0, made: 0, declared: Vec::new() };
                 *body = loops.nodes(std::mem::take(body), &Held::default());
@@ -133,7 +134,7 @@ pub(super) fn param(func: &str, param: &str) -> String {
     format!("{func}_{param}{VAR_NAME_EXTENSION}")
 }
 
-pub(super) fn declared(nodes: &[IRNode], names: &mut HashSet<String>) {
+pub(super) fn declared(nodes: &[IRNode], names: &mut HashSet<Name>) {
     for node in nodes {
         match node {
             IRNode::VarDecl(locals) => names.extend(locals.iter().map(|l| l.name.clone())),
@@ -151,7 +152,7 @@ pub(super) fn declared(nodes: &[IRNode], names: &mut HashSet<String>) {
 }
 
 /// The variables `nodes` declare as 1.
-fn always_one(nodes: &[IRNode], names: &mut HashSet<String>) {
+fn always_one(nodes: &[IRNode], names: &mut HashSet<Name>) {
     for node in nodes {
         match node {
             IRNode::VarDecl(locals) => names.extend(locals.iter().filter(|l| matches!(l.init, Some(Literal::Int(1)))).map(|l| l.name.clone())),
@@ -167,8 +168,8 @@ fn always_one(nodes: &[IRNode], names: &mut HashSet<String>) {
 
 /// The variables `nodes` declare as 1 and then turn round, once: how far apart the values of a range gone through from its end
 /// are (see the parser's `lower_iterable`).
-fn turned_round(nodes: &[IRNode], names: &mut HashSet<String>) {
-    fn turns(nodes: &[IRNode], names: &mut HashSet<String>) {
+fn turned_round(nodes: &[IRNode], names: &mut HashSet<Name>) {
+    fn turns(nodes: &[IRNode], names: &mut HashSet<Name>) {
         for node in nodes {
             match node {
                 IRNode::Assign { name, value: Expr::Binary { left, op: Token::Minus, right } } if name.contains("_.step") && same(left, &int(0)) && same(right, &var(name)) => {
@@ -198,7 +199,7 @@ pub(super) fn rename(nodes: &mut [IRNode], from: &str, to: &str) {
     fn given(nodes: &mut [IRNode], from: &str, to: &str) {
         for node in nodes {
             match node {
-                IRNode::Assign { name, .. } if name == from => *name = to.to_string(),
+                IRNode::Assign { name, .. } if name == from => *name = to.into(),
                 IRNode::If { then_branch, else_branch, .. } => {
                     given(then_branch, from, to);
                     given(else_branch.as_deref_mut().unwrap_or_default(), from, to);
@@ -217,7 +218,7 @@ pub(super) fn rename(nodes: &mut [IRNode], from: &str, to: &str) {
 }
 
 /// The variables `nodes` declare without a type, or as a 64-bit number.
-fn plainly_declared(nodes: &[IRNode], names: &mut HashSet<String>) {
+fn plainly_declared(nodes: &[IRNode], names: &mut HashSet<Name>) {
     for node in nodes {
         match node {
             IRNode::VarDecl(locals) => names.extend(locals.iter().filter(|l| matches!(l.ty, Type::Infer) || plain_size(&l.ty) == 8 && l.ty != Type::Float).map(|l| l.name.clone())),
@@ -233,8 +234,8 @@ fn plainly_declared(nodes: &[IRNode], names: &mut HashSet<String>) {
 
 /// How many times each variable is named in `nodes`, read or written (a 64-bit number cleared where
 /// it's declared aside).
-fn all_mentions(nodes: &[IRNode]) -> HashMap<String, usize> {
-    let mut found: HashMap<String, usize> = HashMap::default();
+fn all_mentions(nodes: &[IRNode]) -> HashMap<Name, usize> {
+    let mut found: HashMap<Name, usize> = HashMap::default();
     each_expr(nodes, &mut |e| {
         if let Expr::Variable(v) = e {
             *found.entry(v.clone()).or_default() += 1;
@@ -245,7 +246,7 @@ fn all_mentions(nodes: &[IRNode]) -> HashMap<String, usize> {
     for v in changed {
         *found.entry(v).or_default() += 1;
     }
-    fn cleared(nodes: &[IRNode], found: &mut HashMap<String, usize>) {
+    fn cleared(nodes: &[IRNode], found: &mut HashMap<Name, usize>) {
         for node in nodes {
             match node {
                 IRNode::Call { name, args } if name == super::lower::ZERO => {
@@ -270,7 +271,7 @@ fn all_mentions(nodes: &[IRNode]) -> HashMap<String, usize> {
 }
 
 /// The variables `nodes` assign (each as many times as it's written).
-fn values_given(nodes: &[IRNode], names: &mut Vec<String>) {
+fn values_given(nodes: &[IRNode], names: &mut Vec<Name>) {
     for node in nodes {
         match node {
             IRNode::Assign { name, .. } => names.push(name.clone()),
@@ -288,7 +289,7 @@ fn values_given(nodes: &[IRNode], names: &mut Vec<String>) {
 }
 
 /// The variables given values in `nodes`.
-pub(super) fn assigned(nodes: &[IRNode], names: &mut Vec<String>) {
+pub(super) fn assigned(nodes: &[IRNode], names: &mut Vec<Name>) {
     for node in nodes {
         match node {
             IRNode::Assign { name, .. } => names.push(name.clone()),
@@ -341,7 +342,7 @@ fn plain_place(e: &Expr) -> bool {
 
 /// Whether nothing in `nodes` can change a list, or what a variable it doesn't name holds: no
 /// function is called but those known not to, and only plain places are written.
-fn harmless(nodes: &[IRNode], quiet: &HashSet<String>) -> bool {
+fn harmless(nodes: &[IRNode], quiet: &HashSet<Name>) -> bool {
     let mut fine = true;
     let mut call = |name: &str, args: &[Expr]| {
         fine &= quiet.contains(name) || known(name);
@@ -381,7 +382,7 @@ fn harmless(nodes: &[IRNode], quiet: &HashSet<String>) -> bool {
 }
 
 /// The program's functions that change nothing but their own variables and lists' values.
-fn quiet_functions(nodes: &[IRNode]) -> HashSet<String> {
+fn quiet_functions(nodes: &[IRNode]) -> HashSet<Name> {
     let mut quiet = HashSet::default();
     loop {
         let before = quiet.len();
@@ -390,7 +391,7 @@ fn quiet_functions(nodes: &[IRNode]) -> HashSet<String> {
             if quiet.contains(name) || super::runtime::is_runtime(name) {
                 continue;
             }
-            let mut own: HashSet<String> = params.iter().map(|(p, _)| param(name, p)).collect();
+            let mut own: HashSet<Name> = params.iter().map(|(p, _)| param(name, p)).map(Name::from).collect();
             declared(body, &mut own);
             let mut changed = Vec::new();
             assigned(body, &mut changed);
@@ -414,7 +415,7 @@ pub(super) fn int(n: i64) -> Expr {
 }
 
 pub(super) fn var(name: &str) -> Expr {
-    Expr::Variable(name.to_string())
+    Expr::Variable(name.into())
 }
 
 pub(super) fn bin(left: Expr, op: Token, right: Expr) -> Expr {
@@ -428,7 +429,7 @@ fn load(at: Expr, ty: Type) -> Expr {
 /// The counter of a loop: the variable, what's added to it each round, and its limit (the last
 /// value it can have in the body, or the first it can't).
 struct Counter {
-    name: String,
+    name: Name,
     by: Expr,
     /// the least it is in any round
     low: Expr,
@@ -451,7 +452,7 @@ impl Loops<'_> {
     fn fresh(&mut self, what: &str, ty: Type) -> String {
         self.made += 1;
         let name = format!("{}_.{what}{}_var", self.function, self.made);
-        self.declared.push(Local { name: name.clone(), ty, init: None, data: None });
+        self.declared.push(Local { name: name.as_str().into(), ty, init: None, data: None });
         name
     }
 
@@ -540,7 +541,7 @@ impl Loops<'_> {
         assigned(one, &mut changed);
         let mut held = held.clone();
         // the lists the loop can't change: where their values are and how many, read before it
-        let mut lists: Vec<String> = Vec::new();
+        let mut lists: Vec<Name> = Vec::new();
         each_expr(one, &mut |e| {
             if let Expr::Call { name, args } = e
                 && (name == AT || length_of(name))
@@ -558,14 +559,14 @@ impl Loops<'_> {
                 let count = self.fresh("count", Type::Int);
                 // (a variable not given a list yet: a loop that doesn't run reads nothing of it)
                 let bytes = Type::Pointer(Box::new(Type::U8));
-                out.push(IRNode::Assign { name: items.clone(), value: Expr::Cast { expr: Part::new(int(0)), ty: bytes.clone() } });
-                out.push(IRNode::Assign { name: count.clone(), value: int(0) });
+                out.push(IRNode::Assign { name: items.as_str().into(), value: Expr::Cast { expr: Part::new(int(0)), ty: bytes.clone() } });
+                out.push(IRNode::Assign { name: count.as_str().into(), value: int(0) });
                 let there = vec![
-                    IRNode::Assign { name: items.clone(), value: load(var(&v), bytes) },
-                    IRNode::Assign { name: count.clone(), value: load(bin(var(&v), Token::Plus, int(self.pointer)), Type::Int) },
+                    IRNode::Assign { name: items.as_str().into(), value: load(var(&v), bytes) },
+                    IRNode::Assign { name: count.as_str().into(), value: load(bin(var(&v), Token::Plus, int(self.pointer)), Type::Int) },
                 ];
                 out.push(IRNode::If { cond: bin(var(&v), Token::BangEqual, int(0)), then_branch: there, else_branch: None });
-                held.insert(v, (items, count));
+                held.insert(v, (items.into(), count.into()));
             }
         }
         if held.is_empty() {
@@ -588,7 +589,7 @@ impl Loops<'_> {
             let own = self.fresh(NATURAL, Type::Int);
             let inside = mentions(&quick, &counter);
             rename(&mut quick, &counter, &own);
-            out.push(IRNode::Assign { name: own.clone(), value: var(&counter) });
+            out.push(IRNode::Assign { name: own.as_str().into(), value: var(&counter) });
             out.append(&mut quick);
             if inside + 1 < self.mentioned.get(&counter).copied().unwrap_or(usize::MAX) {
                 out.push(IRNode::Assign { name: counter, value: var(&own) });
@@ -640,7 +641,7 @@ impl Loops<'_> {
                     {
                         quick.insert(0, fours);
                     }
-                    quick.insert(0, IRNode::Assign { name: own.clone(), value: var(&counter) });
+                    quick.insert(0, IRNode::Assign { name: own.as_str().into(), value: var(&counter) });
                     if after.is_empty() {
                         if mentions(&slow, &counter) < self.mentioned.get(&counter).copied().unwrap_or(usize::MAX) {
                             quick.push(IRNode::Assign { name: counter, value: var(&own) });
@@ -677,7 +678,7 @@ impl Loops<'_> {
             {
                 quick.insert(0, fours);
             }
-            quick.insert(0, IRNode::Assign { name: own.clone(), value: var(&counter) });
+            quick.insert(0, IRNode::Assign { name: own.as_str().into(), value: var(&counter) });
             if mentions(&slow, &counter) < self.mentioned.get(&counter).copied().unwrap_or(usize::MAX) {
                 quick.push(IRNode::Assign { name: counter, value: var(&own) });
             }
@@ -714,7 +715,7 @@ impl Loops<'_> {
             return None;
         }
         // (every use of the counter: `(values as *T) + counter`, the counter with what's beside it)
-        let mut kinds: Vec<(String, Type)> = Vec::new();
+        let mut kinds: Vec<(Name, Type)> = Vec::new();
         let mut uses = 0;
         let mut fine = true;
         each_expr(&body, &mut |e| {
@@ -744,15 +745,15 @@ impl Loops<'_> {
             for (items, ty) in &kinds {
                 let moved = self.fresh("values", bytes.clone());
                 let place = bin(cast(var(items), &Type::Pointer(Box::new(ty.clone()))), Token::Plus, bin((**by).clone(), Token::Star, int(k)));
-                then.push(IRNode::Assign { name: moved.clone(), value: cast(place, &bytes) });
+                then.push(IRNode::Assign { name: moved.as_str().into(), value: cast(place, &bytes) });
                 exprs_mut(&mut round, &mut |e| put_at(e, items, &moved, counter));
             }
             rounds.extend(round);
         }
         let (four, most) = (self.fresh("four", Type::Int), self.fresh("most", Type::Int));
-        then.push(IRNode::Assign { name: four.clone(), value: bin((**by).clone(), Token::Star, int(4)) });
-        then.push(IRNode::Assign { name: most.clone(), value: bin((**limit).clone(), Token::Minus, bin((**by).clone(), Token::Star, int(3))) });
-        let step = vec![IRNode::Assign { name: counter.to_string(), value: bin(var(counter), Token::Plus, var(&four)) }];
+        then.push(IRNode::Assign { name: four.as_str().into(), value: bin((**by).clone(), Token::Star, int(4)) });
+        then.push(IRNode::Assign { name: most.as_str().into(), value: bin((**limit).clone(), Token::Minus, bin((**by).clone(), Token::Star, int(3))) });
+        let step = vec![IRNode::Assign { name: counter.into(), value: bin(var(counter), Token::Plus, var(&four)) }];
         then.push(IRNode::Loop { cond: Some(bin(var(counter), op.clone(), var(&most))), body: rounds, step });
         // (four times the step, an int)
         Some(IRNode::If { cond: bin((**by).clone(), Token::Less, int(1 << 28)), then_branch: then, else_branch: None })
@@ -761,7 +762,7 @@ impl Loops<'_> {
     /// Loop `node` that goes on while a count of its rounds, one fewer after each, is above 0, and
     /// whose counter goes up by 1, as one that goes on up to the counter's last value: that value's
     /// variable, what it's given before the loop, and the loop.
-    fn up_to_last(&mut self, node: &IRNode) -> Option<(String, Expr, IRNode)> {
+    fn up_to_last(&mut self, node: &IRNode) -> Option<(Name, Expr, IRNode)> {
         let IRNode::Loop { cond: Some(Expr::Binary { left, op: Token::Greater, right }), body, step } = node else { return None };
         let Expr::Variable(rounds) = &**left else { return None };
         let [IRNode::Assign { name: fewer, value: Expr::Binary { left: from, op: Token::Minus, right: one } }, IRNode::Assign { name: counter, value: Expr::Binary { left: at, op: Token::Plus, right: by } }] = &step[..] else { return None };
@@ -775,20 +776,20 @@ impl Loops<'_> {
         if down {
             let value = bin(var(counter), Token::Minus, bin(var(rounds), Token::Minus, int(1)));
             let step = vec![IRNode::Assign { name: counter.clone(), value: bin(var(counter), Token::Minus, int(1)) }];
-            return Some((last.clone(), value, IRNode::Loop { cond: Some(bin(var(counter), Token::GreaterEqual, var(&last))), body: body.clone(), step }));
+            return Some((last.as_str().into(), value, IRNode::Loop { cond: Some(bin(var(counter), Token::GreaterEqual, var(&last))), body: body.clone(), step }));
         }
         let value = bin(var(counter), Token::Plus, bin(var(rounds), Token::Minus, int(1)));
         let step = vec![IRNode::Assign { name: counter.clone(), value: bin(var(counter), Token::Plus, int(1)) }];
-        Some((last.clone(), value, IRNode::Loop { cond: Some(bin(var(counter), Token::LessEqual, var(&last))), body: body.clone(), step }))
+        Some((last.as_str().into(), value, IRNode::Loop { cond: Some(bin(var(counter), Token::LessEqual, var(&last))), body: body.clone(), step }))
     }
 
     /// Loop `node` with the ints that a round only works out from the loop's counter and what stays the same, to use as an index
     /// or two, written out where they're read: `let j = n - 1 - i; s += a[j];`. If it has any. `changed` is what the loop changes.
-    fn spelled_out(&self, node: &IRNode, changed: &[String]) -> Option<IRNode> {
+    fn spelled_out(&self, node: &IRNode, changed: &[Name]) -> Option<IRNode> {
         let IRNode::Loop { cond, body, step } = node else { return None };
         let mut given = Vec::new();
         values_given(std::slice::from_ref(node), &mut given);
-        let once = |name: &String| given.iter().filter(|g| *g == name).count() == 1;
+        let once = |name: &Name| given.iter().filter(|g| *g == name).count() == 1;
         // (what goes on in each round by the same number: the counter, among others)
         let mut counters = Vec::new();
         for n in step.iter().chain(body.last()) {
@@ -805,7 +806,7 @@ impl Loops<'_> {
             if !self.own.contains(name) || self.taken.contains(name) || counters.contains(name) || !once(name) {
                 continue;
             }
-            let from_counter = |c: &String| !matches!(beside(value, c, changed), None | Some(Beside::Nothing));
+            let from_counter = |c: &Name| !matches!(beside(value, c, changed), None | Some(Beside::Nothing));
             if !counters.iter().any(from_counter) || mentions(&body[..at], name) != 0 || mentions(step, name) != 0 || cond.iter().any(|c| count(c, name) != 0) {
                 continue;
             }
@@ -832,7 +833,7 @@ impl Loops<'_> {
 
     /// Whether `e` is worked out from numbers and the function's own variables that the loop, which
     /// changes `changed`, doesn't change.
-    fn steady(&self, e: &Expr, changed: &[String]) -> bool {
+    fn steady(&self, e: &Expr, changed: &[Name]) -> bool {
         steady(e, changed) && {
             let mut fine = true;
             let mut names = |v: &str| fine &= self.own.contains(v) && !self.taken.contains(v);
@@ -851,7 +852,7 @@ impl Loops<'_> {
 
     /// `changed`, the variables loop `node` changes, with those in it that may change unseen: globals, and those whose address
     /// is taken.
-    fn unsteady(&self, node: &IRNode, mut changed: Vec<String>, held: &Held) -> Vec<String> {
+    fn unsteady(&self, node: &IRNode, mut changed: Vec<Name>, held: &Held) -> Vec<Name> {
         each_expr(std::slice::from_ref(node), &mut |e| {
             if let Expr::Variable(v) = e
                 && (!self.own.contains(v) || self.taken.contains(v))
@@ -867,7 +868,7 @@ impl Loops<'_> {
     /// If the loop counts up to a limit, and lists it has the places of are indexed with the
     /// counter: the test before it that every such index is in range in every round, and the
     /// counter's name.
-    fn sure(&self, node: &IRNode, changed: &[String], held: &Held) -> Option<(Expr, String)> {
+    fn sure(&self, node: &IRNode, changed: &[Name], held: &Held) -> Option<(Expr, Name)> {
         let IRNode::Loop { cond: Some(Expr::Binary { left, op, right }), body, step } = node else { return None };
         let Expr::Variable(name) = &**left else { return None };
         // (or down to one)
@@ -917,7 +918,7 @@ impl Loops<'_> {
             }
         };
         let mut found = false;
-        let mut all: Vec<(String, Beside)> = Vec::new();
+        let mut all: Vec<(Name, Beside)> = Vec::new();
         each_expr(std::slice::from_ref(node), &mut |e| {
             if let Expr::Call { name, args } = e
                 && name == AT
@@ -994,7 +995,7 @@ impl Loops<'_> {
     }
 
     /// The same as `steady`, with what a list's length was found to be before the loop.
-    fn steady_or_held(&self, e: &Expr, changed: &[String], held: &Held) -> bool {
+    fn steady_or_held(&self, e: &Expr, changed: &[Name], held: &Held) -> bool {
         match e {
             Expr::Variable(v) if held.values().any(|(_, count)| count == v) => true,
             Expr::Binary { left, op: Token::Plus | Token::Minus, right } => self.steady_or_held(left, changed, held) && self.steady_or_held(right, changed, held),
@@ -1201,7 +1202,7 @@ fn lists_at(nodes: &[IRNode], v: &str) -> bool {
 }
 
 /// Whether `e` is worked out from numbers and variables not in `changed`, with `+`, `-` and `*`.
-pub(super) fn steady(e: &Expr, changed: &[String]) -> bool {
+pub(super) fn steady(e: &Expr, changed: &[Name]) -> bool {
     match e {
         Expr::Literal(Literal::Int(n)) => i32::try_from(*n).is_ok(),
         Expr::Variable(v) => !changed.contains(v),
@@ -1228,7 +1229,7 @@ fn calls_others(nodes: &[IRNode]) -> bool {
 }
 
 /// Index `e` as the counter and what's beside it, if it's that.
-fn beside(e: &Expr, counter: &str, changed: &[String]) -> Option<Beside> {
+fn beside(e: &Expr, counter: &str, changed: &[Name]) -> Option<Beside> {
     let is_it = |e: &Expr| matches!(e, Expr::Variable(v) if v == counter);
     match e {
         e if is_it(e) => Some(Beside::Nothing),
@@ -1265,7 +1266,7 @@ fn beside(e: &Expr, counter: &str, changed: &[String]) -> Option<Beside> {
 /// values are at `items`.
 fn checked(items: Expr, count: Expr, to: &Type, args: &[Expr]) -> Expr {
     let values = Expr::Cast { expr: Part::new(items), ty: Type::Pointer(Box::new(to.clone())) };
-    bin(values, Token::Plus, Expr::Call { name: INDEX_OF.to_string(), args: vec![args[1].clone(), count, args[3].clone()] })
+    bin(values, Token::Plus, Expr::Call { name: INDEX_OF.into(), args: vec![args[1].clone(), count, args[3].clone()] })
 }
 
 /// `e` with each value of a list that isn't looked at in a quick loop read as an array's element is,
@@ -1293,7 +1294,7 @@ fn others(e: &mut Expr, pointer: i64) {
 /// `e` with each index of a list in `held` made from where its values are and how many it has,
 /// known before the loop, and its length that number; with `sure`, unchecked where the index is
 /// made of that counter (and variables not in the names given with it).
-fn replace(e: &mut Expr, held: &Held, sure: Option<(&String, &Vec<String>)>) {
+fn replace(e: &mut Expr, held: &Held, sure: Option<(&Name, &Vec<Name>)>) {
     // (`*(p as *int)` of a value: as an array's element is written, `*((values as *int) + i)`)
     if let Expr::Cast { expr, ty: Type::Pointer(to) } = e
         && let Expr::Call { name, args } = &**expr
@@ -1349,7 +1350,7 @@ fn replace(e: &mut Expr, held: &Held, sure: Option<(&String, &Vec<String>)>) {
         *e = bin(var(items), Token::Plus, bin(index, Token::Star, size));
         return;
     }
-    *e = Expr::Call { name: "__sf_list_in".to_string(), args: vec![var(items), var(count), index, size, args[3].clone()] };
+    *e = Expr::Call { name: ("__sf_list_in").into(), args: vec![var(items), var(count), index, size, args[3].clone()] };
 }
 
 /// A type whose values take `size` bytes, if that's what a register takes.

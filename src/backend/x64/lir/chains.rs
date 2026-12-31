@@ -13,6 +13,7 @@
 //!
 //! What's added up mustn't go past an int in between: a round with a number too great for that, and all after it, are left
 //! to the loop itself (`Plan::stops`). Nothing is added up where the variable is only compared: nothing's looked at then.
+use crate::frontend::names::Name;
 use super::lanes::valued;
 use super::*;
 
@@ -61,12 +62,12 @@ pub(super) struct Found<'e> {
 #[derive(Clone, Copy)]
 enum Arm<'e> {
     Is(&'e Expr),
-    Same(&'e String),
+    Same(&'e Name),
 }
 
 struct Reach<'l, 'c, 'a, 'e> {
     lower: &'l Lower<'c, 'a>,
-    changed: &'l HashSet<String>,
+    changed: &'l HashSet<Name>,
     own: HashSet<&'e str>,
     /// the variables made of the round before so far
     of: Vec<(&'e str, Chain)>,
@@ -76,7 +77,7 @@ struct Reach<'l, 'c, 'a, 'e> {
 }
 
 /// The variables `nodes` give values to.
-fn given<'e>(nodes: &'e [IRNode], out: &mut Vec<&'e String>) {
+fn given<'e>(nodes: &'e [IRNode], out: &mut Vec<&'e Name>) {
     for node in nodes {
         match node {
             IRNode::Assign { name, .. } => out.push(name),
@@ -176,10 +177,10 @@ pub(super) fn kept_back(plan: &mut Plan<'_>, n: usize, op: VBin, value: usize) -
 impl Lower<'_, '_> {
     /// A variable of loop body `body` that's made of what it was a round before (see the top of this file), with what the round makes
     /// of it put in `plan`.
-    pub(super) fn chain<'e>(&self, body: &'e [IRNode], own: &HashSet<&'e str>, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<Found<'e>> {
+    pub(super) fn chain<'e>(&self, body: &'e [IRNode], own: &HashSet<&'e str>, plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<Found<'e>> {
         let mut names = Vec::new();
         given(body, &mut names);
-        let mut tried: Vec<&'e String> = Vec::new();
+        let mut tried: Vec<&'e Name> = Vec::new();
         for name in names {
             let fine = !tried.contains(&name) && !own.contains(name.as_str()) && name != plan.counter && matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int)));
             if !fine {
@@ -204,7 +205,7 @@ impl Lower<'_, '_> {
 }
 
 impl<'e> Reach<'_, '_, '_, 'e> {
-    fn body(&mut self, body: &'e [IRNode], name: &'e String, plan: &mut Plan<'e>) -> Option<Found<'e>> {
+    fn body(&mut self, body: &'e [IRNode], name: &'e Name, plan: &mut Plan<'e>) -> Option<Found<'e>> {
         let gives = |node: &'e IRNode| {
             let mut names = Vec::new();
             given(std::slice::from_ref(node), &mut names);
@@ -229,7 +230,7 @@ impl<'e> Reach<'_, '_, '_, 'e> {
                     if ours == 0 {
                         continue;
                     }
-                    let chained = |v: &String| self.of.iter().any(|(of, _)| of == v);
+                    let chained = |v: &Name| self.of.iter().any(|(of, _)| of == v);
                     if ours == to.len() && !to.iter().any(|v| chained(v)) && !self.mentions(cond) && !ways.0.iter().chain(ways.1).any(|n| matches!(n, IRNode::Assign { value, .. } if self.mentions(value))) {
                         self.lower.branch_lanes(cond, ways, &self.own, plan, self.changed)?;
                     } else {
@@ -260,7 +261,7 @@ impl<'e> Reach<'_, '_, '_, 'e> {
     }
 
     /// Variable `to` given `side`.
-    fn give(&mut self, to: &'e String, side: Side, name: &String, plan: &mut Plan<'e>) -> Option<()> {
+    fn give(&mut self, to: &'e Name, side: Side, name: &Name, plan: &mut Plan<'e>) -> Option<()> {
         self.of.retain(|(of, _)| of != to);
         plan.temps.retain(|(of, _)| of != to);
         match side {

@@ -2,6 +2,7 @@
 //! array or a text is given for becomes its method (`random.choice(xs)` is `xs.random_choice(g)`), `g` being where the
 //! generator is: the program's one, `random.random()`, or that of `rng = random.Random(42)`.
 
+use crate::frontend::names::Name;
 use super::algorithms::{Imports, Tok, call, declares, is, values, word, words};
 use super::token::Token;
 
@@ -128,8 +129,8 @@ fn made(function: &str, given: &[Vec<Tok>], place: Vec<Tok>, from: &Tok, end: &T
 }
 
 /// The names of the program's own generators: what `random.Random(...)` is given to, and what's said to be one (`rng: random.Random`).
-fn generators(tokens: &[Tok], imports: &Imports) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+fn generators(tokens: &[Tok], imports: &Imports) -> Vec<Name> {
+    let mut out: Vec<Name> = Vec::new();
     for i in 0..tokens.len() {
         let Some(from) = class_at(tokens, i, imports).map(|_| i) else { continue };
         if from >= 2
@@ -137,7 +138,7 @@ fn generators(tokens: &[Tok], imports: &Imports) -> Vec<String> {
             && let Some(name) = word(tokens, from - 2)
             && !out.iter().any(|o| o == name)
         {
-            out.push(name.to_string());
+            out.push(name.into());
         }
     }
     out
@@ -178,7 +179,7 @@ pub fn random(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
         // `random.Random(42)`, and `rng: random.Random`
         if let Some(size) = class_at(tokens, i, imports) {
             let at = tokens[i].1;
-            let class = (Token::Identifier("__sf_Random".to_string()), at);
+            let class = (Token::Identifier(("__sf_Random").into()), at);
             match values(tokens, i + size).filter(|_| is(tokens, i + size, &Token::LParen)) {
                 Some((given, close)) => {
                     let mut new = vec![class, (Token::ColonColon, at)];
@@ -219,7 +220,7 @@ pub fn random(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
         if let Some(("random", function, open)) = imports.called(tokens, i) {
             let Some((given, close)) = values(tokens, open) else { continue };
             let at = tokens[i].1;
-            let place = vec![(Token::Ampersand, at), (Token::Identifier("__sf_twister".to_string()), at)];
+            let place = vec![(Token::Ampersand, at), (Token::Identifier(("__sf_twister").into()), at)];
             if let Some(new) = made(function, &given, place, &tokens[i], &tokens[close]) {
                 tokens.splice(i..=close, new);
                 any = true;

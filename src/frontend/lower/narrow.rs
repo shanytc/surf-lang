@@ -158,7 +158,7 @@ impl Lowering<'_> {
         } else {
             return None;
         };
-        let message = Expr::Literal(Literal::String(format!("error: division by zero at {at}\\n")));
+        let message = Expr::Literal(Literal::String(format!("error: division by zero at {at}\\n").into()));
         let x = self.low_64(left);
         let mut y = self.low_64(right);
         if ty == Ty::U64 && b.0 < 0 {

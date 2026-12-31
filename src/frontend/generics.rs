@@ -18,6 +18,7 @@
 //! the types, until no new name appears. What a copy does with its types is checked as any code
 //! is, in the copy.
 
+use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
 
 use super::token::Token;
@@ -28,7 +29,7 @@ type Tok = (Token, Span);
 /// One parameter of a generic: its name, and the type (or number) it is when none is given.
 #[derive(Debug, Clone)]
 struct Param {
-    name: String,
+    name: Name,
     default: Option<Vec<Token>>,
 }
 
@@ -43,7 +44,7 @@ struct Template {
     /// whether it's a function (a use of it is followed by `(`)
     function: bool,
     /// the `impl` blocks written for it: each one's own names for the parameters, and its tokens
-    impls: Vec<(Vec<String>, Vec<Tok>, Vec<Body>)>,
+    impls: Vec<(Vec<Name>, Vec<Tok>, Vec<Body>)>,
     /// whether it's one of Surf's libraries'
     library: bool,
 }
@@ -63,7 +64,7 @@ fn word(tok: Option<&Tok>) -> Option<&str> {
 /// A token as it's written, for the name of a copy (`Pair<int>`, `Grid<int,3>`).
 fn text(token: &Token) -> String {
     match token {
-        Token::Identifier(w) | Token::NumberLiteral(w) => w.clone(),
+        Token::Identifier(w) | Token::NumberLiteral(w) => w.to_string(),
         other => other.symbol().to_string(),
     }
 }
@@ -172,7 +173,7 @@ fn params(list: Vec<Vec<Tok>>) -> Vec<Param> {
                 [name, ..] => name,
                 [] => return None,
             };
-            Some(Param { name: name.to_string(), default })
+            Some(Param { name: name.into(), default })
         })
         .collect()
 }
@@ -422,7 +423,7 @@ fn lists_method(method: &str) -> bool {
 /// there may be any list.
 fn lists_written(mut tokens: Vec<Tok>, own_range: bool) -> (Vec<Tok>, bool) {
     let builtin = |t: Option<&Tok>| word(t).is_some_and(|w| super::parser::type_named(w).is_some() || w.chars().next().is_some_and(char::is_uppercase));
-    let list = |span: Span| (Token::Identifier("List".to_string()), span);
+    let list = |span: Span| (Token::Identifier(("List").into()), span);
     let mut any = false;
     // Java's `List.of(a, b)` and `Arrays.asList(a, b)`: the values in brackets, `[a, b]`
     let mut i = 0;
@@ -475,10 +476,10 @@ fn lists_written(mut tokens: Vec<Tok>, own_range: bool) -> (Vec<Tok>, bool) {
             let (close, value, variable, mut source, condition, at_for, at_if) = parts;
             // (`range(n)` where a list is wanted)
             if word(source.first()) == Some("range") && source.get(1).is_some_and(|(t, _)| *t == Token::LParen) {
-                source[0].0 = Token::Identifier(range_list(&source, 1).to_string());
+                source[0].0 = Token::Identifier(range_list(&source, 1).into());
             }
             let lambda = |out: &mut Vec<Tok>, method: &str, at: Span, body: &[Tok]| {
-                out.extend([(Token::Dot, at), (Token::Identifier(method.to_string()), at), (Token::LParen, at), (Token::Pipe, at), variable.clone(), (Token::Pipe, at)]);
+                out.extend([(Token::Dot, at), (Token::Identifier(method.into()), at), (Token::LParen, at), (Token::Pipe, at), variable.clone(), (Token::Pipe, at)]);
                 out.extend(body.iter().cloned());
                 out.push((Token::RParen, at));
             };
@@ -516,13 +517,13 @@ fn lists_written(mut tokens: Vec<Tok>, own_range: bool) -> (Vec<Tok>, bool) {
                 continue;
             }
             if !own_range && word(source.first()) == Some("range") && source.get(1).is_some_and(|(t, _)| *t == Token::LParen) {
-                source[0].0 = Token::Identifier(range_list(&source, 1).to_string());
+                source[0].0 = Token::Identifier(range_list(&source, 1).into());
             }
             out.pop();
             let mut made = vec![(Token::LParen, span)];
             made.extend(source);
             let method = if f == "any" { "some" } else { "every" };
-            made.extend([(Token::RParen, span), (Token::Dot, at_for), (Token::Identifier(method.to_string()), at_for), (Token::LParen, at_for), (Token::Pipe, at_for), variable, (Token::Pipe, at_for)]);
+            made.extend([(Token::RParen, span), (Token::Dot, at_for), (Token::Identifier(method.into()), at_for), (Token::LParen, at_for), (Token::Pipe, at_for), variable, (Token::Pipe, at_for)]);
             if let Some(condition) = condition {
                 if f == "all" {
                     made.push((Token::Bang, at_for));
@@ -577,7 +578,7 @@ fn lists_written(mut tokens: Vec<Tok>, own_range: bool) -> (Vec<Tok>, bool) {
                     // (`sum(...)` around it stays as brackets, and so does `list(...)`: it's the list itself)
                     out.remove(out.len() - 2);
                 }
-                out.push((Token::Identifier(made.to_string()), span));
+                out.push((Token::Identifier(made.into()), span));
                 i += 1;
                 continue;
             }
@@ -595,7 +596,7 @@ fn lists_written(mut tokens: Vec<Tok>, own_range: bool) -> (Vec<Tok>, bool) {
             && let Some((semi, close)) = repeated(&tokens, i + 2)
         {
             any = true;
-            let of = |name: &str| (Token::Identifier(name.to_string()), span);
+            let of = |name: &str| (Token::Identifier(name.into()), span);
             let value = i + 3;
             let inner = (word(tokens.get(value)) == Some("vec") && tokens.get(value + 2).is_some_and(|(t, _)| *t == Token::LBracket)).then(|| repeated(&tokens, value + 2)).flatten().filter(|(_, end)| end + 1 == semi);
             let mut made = match inner {
@@ -768,7 +769,7 @@ fn list_of_lists(tokens: &[Tok], open: usize, before: &[Tok]) -> Option<(Vec<Tok
         return None;
     }
     let at = tokens[open].1;
-    let name = |w: &str| (Token::Identifier(w.to_string()), at);
+    let name = |w: &str| (Token::Identifier(w.into()), at);
     // (what one of them has in it, for those of none)
     let value: Vec<Tok> = parts.iter().filter(|part| part.len() > 2).map(|part| {
         let mut depth = 0i32;
@@ -797,7 +798,7 @@ fn list_of_lists(tokens: &[Tok], open: usize, before: &[Tok]) -> Option<(Vec<Tok
                 made.push((Token::RParen, at));
             }
             (ty, _) => {
-                made.push((Token::Identifier("list_collect".to_string()), part[0].1));
+                made.push((Token::Identifier(("list_collect").into()), part[0].1));
                 // (`List<int>`: the `<int>` of it)
                 made.extend(ty.iter().flat_map(|ty| ty[1..].iter().cloned()));
                 made.push((Token::LParen, part[0].1));
@@ -860,7 +861,7 @@ fn new_lists(mut tokens: Vec<Tok>) -> Vec<Tok> {
         if let Some(close) = close {
             let made = matches!(out.last().map(|(t, _)| t), Some(Token::LParen)) && out.len() >= 2 && word(out.get(out.len() - 2)) == Some("make");
             let called = tokens.get(close + 1).is_some_and(|(t, _)| *t == Token::LParen) && tokens.get(close + 2).is_some_and(|(t, _)| *t == Token::RParen);
-            let new = [(Token::ColonColon, span), (Token::Identifier("new".to_string()), span), (Token::LParen, span), (Token::RParen, span)];
+            let new = [(Token::ColonColon, span), (Token::Identifier(("new").into()), span), (Token::LParen, span), (Token::RParen, span)];
             if made {
                 // (up to the `)` of `make(`)
                 let mut depth = 1i32;
@@ -913,7 +914,7 @@ fn new_lists(mut tokens: Vec<Tok>) -> Vec<Tok> {
             (word(tokens.get(i)), tokens.get(i + 1), word(tokens.get(i + 2)), tokens.get(i + 3), word(tokens.get(i + 4)), tokens.get(i + 5))
             && target == same
         {
-            out.extend([tokens[i].clone(), (Token::Dot, span), (Token::Identifier("push".to_string()), span), (Token::LParen, span)]);
+            out.extend([tokens[i].clone(), (Token::Dot, span), (Token::Identifier(("push").into()), span), (Token::LParen, span)]);
             i += 6;
             continue;
         }
@@ -994,12 +995,12 @@ pub(super) fn comprehension(tokens: &[Tok], open: usize) -> Option<(usize, Vec<T
 /// templates, for the copies that calls without types turn out to need (see `resolve`).
 #[derive(Debug, Clone, Default)]
 pub struct Generics {
-    templates: HashMap<String, Template>,
+    templates: HashMap<Name, Template>,
     /// the copies made, and how many of them are written out
     made: Made,
     done: usize,
     /// where each copy is among the tokens: its name, and its first token and the one after its last
-    copies: Vec<(String, usize, usize)>,
+    copies: Vec<(Name, usize, usize)>,
     /// the tokens before the first copy: the program as written
     base: usize,
     /// what's wrong with how the generics are used (too many types)
@@ -1008,7 +1009,7 @@ pub struct Generics {
     grown: bool,
     /// the names a method of a library's struct may be called by, if they've been looked for: the copies' other
     /// methods have no body (see `UNWRITTEN`)
-    kept: Option<HashSet<String>>,
+    kept: Option<HashSet<Name>>,
     /// whether the program is made for speed, if what that and the types decide is to be left out of the copies (see `decided`)
     fast: Option<bool>,
     /// what's read of the libraries, if not all
@@ -1048,7 +1049,7 @@ const OF_MATRICES: &[&str] = &[
 
 /// The names in `tokens` that could be a method's: those of the program (what isn't in `library`), those the
 /// libraries' functions of such names use in turn, and so on.
-fn names_needed<'t>(lists: &[&'t [Tok]], library: &dyn Fn(usize) -> bool) -> HashSet<String> {
+fn names_needed<'t>(lists: &[&'t [Tok]], library: &dyn Fn(usize) -> bool) -> HashSet<Name> {
     // (each function of the libraries, generic or a method or neither: the names in it, up to the next one)
     let mut inside: HashMap<&'t str, Vec<&'t str>> = HashMap::default();
     let mut todo: Vec<&'t str> = FORESEEN.to_vec();
@@ -1087,10 +1088,10 @@ fn names_needed<'t>(lists: &[&'t [Tok]], library: &dyn Fn(usize) -> bool) -> Has
             }
         }
     }
-    let mut found: HashSet<String> = HashSet::default();
+    let mut found: HashSet<Name> = HashSet::default();
     while let Some(name) = todo.pop() {
         if !found.contains(name) {
-            found.insert(name.to_string());
+            found.insert(name.into());
             for function in called.get(name).into_iter().flatten() {
                 todo.extend(&inside[function]);
             }
@@ -1101,7 +1102,7 @@ fn names_needed<'t>(lists: &[&'t [Tok]], library: &dyn Fn(usize) -> bool) -> Has
 
 /// A function in an `impl`: its name, where its body's `{` and `}` are, and what stands for the body if it's left out as
 /// nothing may call it (nothing, of a library read in part: those there are wanted).
-type Body = (String, usize, usize, String);
+type Body = (Name, usize, usize, Name);
 
 /// The functions in `item` (an `impl`) that have bodies; with what stands for each if `all` of the library is there.
 fn bodies(item: &[Tok], all: bool) -> Vec<Body> {
@@ -1126,7 +1127,7 @@ fn bodies(item: &[Tok], all: bool) -> Vec<Body> {
     let (mut depth, mut current) = (0, None);
     for (k, (token, _)) in item.iter().enumerate() {
         match token {
-            Token::Identifier(w) if w == "fn" && depth == 1 => current = word(item.get(k + 1)).map(|name| (name.to_string(), 0)),
+            Token::Identifier(w) if w == "fn" && depth == 1 => current = word(item.get(k + 1)).map(|name| (Name::from(name), 0)),
             Token::LBrace => {
                 depth += 1;
                 if let Some((_, open @ 0)) = &mut current
@@ -1140,7 +1141,7 @@ fn bodies(item: &[Tok], all: bool) -> Vec<Body> {
                 if depth == 1
                     && let Some((name, open)) = current.take()
                 {
-                    found.push((name, open, k, if all { stub(open, k) } else { String::new() }));
+                    found.push((name, open, k, if all { stub(open, k).into() } else { Name::default() }));
                 }
             }
             _ => {}
@@ -1151,7 +1152,7 @@ fn bodies(item: &[Tok], all: bool) -> Vec<Body> {
 
 /// What a generic struct's methods say of its types: each method's parameters after `self` that are of one
 /// alone (`x: T`: which one) or a list of them (`xs: List<T>`).
-pub type Says = Vec<(String, Vec<Option<(usize, bool)>>)>;
+pub type Says = Vec<(Name, Vec<Option<(usize, bool)>>)>;
 
 impl Generics {
     /// How many types generic struct `name` takes, and what its methods say of them (see `Types::new_generic`);
@@ -1195,7 +1196,7 @@ impl Generics {
                         _ => None,
                     })
                     .collect();
-                says.push((method.to_string(), parts));
+                says.push((method.into(), parts));
             }
         }
         Some((template.params.len(), says))
@@ -1224,22 +1225,22 @@ impl Generics {
 
     /// What to add to an error at `at` in the text, if that's inside a generic: which copies of
     /// it there are, since the error is in one of them.
-    pub fn note_for(&self, at: usize) -> Option<String> {
+    pub fn note_for(&self, at: usize) -> Option<Name> {
         let (name, _) = self.templates.iter().find(|(_, t)| {
             let inside = |item: &[Tok]| matches!((item.first(), item.last()), (Some((_, first)), Some((_, last))) if first.start <= at && at < last.end.max(last.start + 1));
             inside(&t.item) || t.impls.iter().any(|(_, item, _)| inside(item))
         })?;
-        let copies: Vec<&String> = self.made.iter().filter(|copy| types_of(copy).0 == name).collect();
+        let copies: Vec<&Name> = self.made.iter().filter(|copy| types_of(copy).0 == *name).collect();
         match &copies[..] {
             [] => None,
-            [one] => Some(format!("this is in `{one}`: `{name}` written out for the types it's used with")),
+            [one] => Some(format!("this is in `{one}`: `{name}` written out for the types it's used with").into()),
             many => {
                 const ENOUGH: usize = 8;
-                let mut named: Vec<String> = many.iter().take(ENOUGH).map(|c| format!("`{c}`")).collect();
+                let mut named: Vec<Name> = many.iter().take(ENOUGH).map(|c| format!("`{c}`")).map(Name::from).collect();
                 if many.len() > ENOUGH {
-                    named.push(format!("... ({} in all)", many.len()));
+                    named.push(format!("... ({} in all)", many.len()).into());
                 }
-                Some(format!("`{name}` is written out for each use; this is in one of {}", named.join(", ")))
+                Some(format!("`{name}` is written out for each use; this is in one of {}", named.join(", ")).into())
             }
         }
     }
@@ -1263,9 +1264,9 @@ impl Generics {
     /// The generic functions an operator's free function `python` may also be written as, for
     /// other types (`__add___vector` for two vectors, beside `__add__` for two matrices: see
     /// `matrix.sf`), in order.
-    pub fn alternates(&self, python: &str) -> Vec<String> {
+    pub fn alternates(&self, python: &str) -> Vec<Name> {
         let prefix = format!("{python}_");
-        let mut names: Vec<String> = self.templates.iter().filter(|(name, t)| t.function && name.starts_with(&prefix)).map(|(name, _)| name.clone()).collect();
+        let mut names: Vec<Name> = self.templates.iter().filter(|(name, t)| t.function && name.starts_with(&prefix)).map(|(name, _)| name.clone()).collect();
         names.sort();
         names
     }
@@ -1294,7 +1295,7 @@ impl Generics {
             return false;
         }
         // (and what's a function of `lists.sf` under a method's name, or Python's own: `xs.map(f)`, `sum(xs)`)
-        let named = |w: &str| self.templates.contains_key(&format!("list_{w}")) || matches!(w, "split" | "split_whitespace" | "splitlines" | "lines" | "join" | "chars" | "range");
+        let named = |w: &str| self.templates.contains_key(format!("list_{w}").as_str()) || matches!(w, "split" | "split_whitespace" | "splitlines" | "lines" | "join" | "chars" | "range");
         let lists = self.templates.contains_key("List")
             && tokens.windows(2).any(|w| {
                 (w[0].0 == Token::Dot && matches!(word(Some(&w[1])), Some("push" | "append" | "add" | "push_back" | "insert" | "pop" | "remove" | "clear" | "extend" | "sort" | "par_iter" | "par_iter_mut" | "into_par_iter")))
@@ -1330,14 +1331,14 @@ impl Generics {
                 continue;
             }
             let takes = self.parameters(template).map_or(0, |p| p.len());
-            let mut stub = vec![Token::Identifier("fn".to_string()), Token::Identifier(name.clone()), Token::LParen];
+            let mut stub = vec![Token::Identifier(("fn").into()), Token::Identifier(name.clone()), Token::LParen];
             for k in 0..takes {
                 if k > 0 {
                     stub.push(Token::Comma);
                 }
-                stub.push(Token::Identifier(format!("a{k}")));
+                stub.push(Token::Identifier(format!("a{k}").into()));
             }
-            stub.extend([Token::RParen, Token::Arrow, Token::Identifier("_".to_string()), Token::LBrace, Token::RBrace]);
+            stub.extend([Token::RParen, Token::Arrow, Token::Identifier(("_").into()), Token::LBrace, Token::RBrace]);
             out.extend(stub.into_iter().map(|t| (t, span)));
         }
         out.extend(eof);
@@ -1363,9 +1364,9 @@ impl Generics {
     /// named in `args` (`None` where that isn't known): each parameter's type is matched with
     /// its value's (`a: T` with `int`, `p: *T` with `*float`, `pair: Pair<T>` with `Pair<int>`).
     /// `None` if a type parameter is left without a type.
-    pub fn types_for(&self, name: &str, args: &[Option<String>]) -> Option<Vec<String>> {
+    pub fn types_for(&self, name: &str, args: &[Option<Name>]) -> Option<Vec<Name>> {
         let template = self.templates.get(name)?;
-        let mut found: Vec<Option<String>> = vec![None; template.params.len()];
+        let mut found: Vec<Option<Name>> = vec![None; template.params.len()];
         // (the type parameters that are what a function given to it gives: `f: fn(T) -> U`)
         let mut results = vec![false; template.params.len()];
         for (written, given) in self.parameters(template)?.iter().zip(args) {
@@ -1383,13 +1384,13 @@ impl Generics {
                     if is_result {
                         results[n] = true;
                         if gives != "_" && gives != "void" {
-                            found[n] = Some(gives.to_string());
+                            found[n] = Some(gives.into());
                         }
                     } else if let Some(close) = close_of_round(written, at + 1) {
                         let place = parts(written, at + 1, close).iter().position(|part| part.len() == 1 && word(part.first()) == Some(&param.name));
                         let taken: Vec<&str> = takes.split(", ").collect();
                         if let Some(ty) = place.and_then(|p| taken.get(p)).filter(|ty| **ty != "_") {
-                            found[n] = Some(ty.to_string());
+                            found[n] = Some(ty.into());
                         }
                     }
                     continue;
@@ -1408,7 +1409,7 @@ impl Generics {
                     let less = written.iter().position(|(t, _)| *t == Token::Less)?;
                     let list = word(written.get(less.checked_sub(1)?)) == Some("List") && word(written.get(less + 1)) == Some(&param.name) && written.get(less + 2).is_some_and(|(t, _)| *t == Token::Greater);
                     let (element, _) = given.strip_prefix('[')?.rsplit_once(';')?;
-                    (list && !element.starts_with('[')).then(|| element.to_string())
+                    ((list && !element.starts_with('[')).then(|| element.to_string())).map(Name::from)
                 });
                 // (or deeper in: `pairs: List<Tuple2<K, V>>` given a `List<Tuple2<string,int>>`)
                 let inside = inside.or_else(|| {
@@ -1428,7 +1429,7 @@ impl Generics {
                             Some((element, _)) if stars > 0 => element,
                             _ => pointed,
                         };
-                        (pointers >= stars && !pointed.starts_with('[') && !pointed.is_empty() && given != "_").then(|| pointed.to_string())
+                        ((pointers >= stars && !pointed.starts_with('[') && !pointed.is_empty() && given != "_").then(|| pointed.to_string())).map(Name::from)
                     }
                 };
             }
@@ -1444,19 +1445,19 @@ impl Generics {
             .params
             .iter()
             .zip(found)
-            .map(|(param, found)| found.or_else(|| param.default.as_ref().map(|d| d.iter().map(text).collect())))
+            .map(|(param, found)| found.or_else(|| param.default.as_ref().map(|d| d.iter().map(text).collect::<String>().into())))
             .collect()
     }
 
     /// `tokens` with each call in `found` (the function it's in, where its name is written, and
     /// the types worked out for it) made a call of the copy for those types, and the copies it
     /// needs written out. Whether anything changed.
-    pub fn resolve(&mut self, tokens: &mut Vec<Tok>, found: &[(String, usize, String, Vec<String>)], copies: &[String]) -> bool {
+    pub fn resolve(&mut self, tokens: &mut Vec<Tok>, found: &[(Name, usize, Name, Vec<Name>)], copies: &[Name]) -> bool {
         let mut changed = false;
         // (copies asked for by name: a `List<int>` for an array that grows)
         for copy in copies {
             if self.templates.contains_key(types_of(copy).0) && !self.made.contains(copy) {
-                self.made.push(copy.clone());
+                self.made.push(copy.to_string());
                 changed = true;
             }
         }
@@ -1489,11 +1490,11 @@ impl Generics {
             };
             let Some(at) = (first..last.min(tokens.len())).find(|&k| tokens[k].1.start == *start && word(tokens.get(k)).is_some_and(written)) else { continue };
             // (a function that isn't generic: the name alone)
-            let whole = if self.is_function(target) { format!("{target}<{}>", types.join(",")) } else { target.clone() };
-            if self.is_function(target) && !self.made.contains(&whole) {
+            let whole = if self.is_function(target) { format!("{target}<{}>", types.join(",")) } else { target.to_string() };
+            if self.is_function(target) && !self.made.contains(&Name::from(&whole)) {
                 self.made.push(whole.clone());
             }
-            tokens[at].0 = Token::Identifier(whole);
+            tokens[at].0 = Token::Identifier(whole.into());
             changed = true;
         }
         let eof = tokens.pop();
@@ -1517,7 +1518,7 @@ impl Generics {
                 tokens.reserve(copy.len() + (1 << 13));
             }
             tokens.extend(copy);
-            self.copies.push((name, first, tokens.len()));
+            self.copies.push((name.into(), first, tokens.len()));
         }
         self.made.now = None;
     }
@@ -1556,9 +1557,9 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bo
     if !maybe {
         return (tokens, None);
     }
-    let mut templates: HashMap<String, Template> = HashMap::default();
+    let mut templates: HashMap<Name, Template> = HashMap::default();
     let mut rest: Vec<Tok> = Vec::with_capacity(tokens.len());
-    let mut pending_impls: Vec<(String, Vec<String>, Vec<Tok>)> = Vec::new();
+    let mut pending_impls: Vec<(Name, Vec<Name>, Vec<Tok>)> = Vec::new();
     let mut depth = 0i32;
     let mut i = 0;
     while i < tokens.len() {
@@ -1592,7 +1593,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bo
                     && let Some((open, close)) = body(&tokens, i)
                 {
                     rest.extend(tokens[i..=open].iter_mut().map(taken));
-                    rest.push((Token::Identifier(format!("{UNWRITTEN}{AHEAD}")), rest[rest.len() - 1].1));
+                    rest.push((Token::Identifier(format!("{UNWRITTEN}{AHEAD}").into()), rest[rest.len() - 1].1));
                     i = close;
                     rest.push(taken(&mut tokens[i]));
                     i += 1;
@@ -1615,7 +1616,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bo
             && let Some((open, close)) = body(&tokens, i)
         {
             rest.extend(tokens[i..=open].iter_mut().map(taken));
-            rest.push((Token::Identifier(format!("{UNWRITTEN}{AHEAD}")), rest[rest.len() - 1].1));
+            rest.push((Token::Identifier(format!("{UNWRITTEN}{AHEAD}").into()), rest[rest.len() - 1].1));
             rest.push(taken(&mut tokens[close]));
             i = close + 1;
             continue;
@@ -1636,7 +1637,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bo
                     _ => (0, false),
                 };
                 if let Some(name) = word(item.get(name_at)).map(str::to_string) {
-                    templates.insert(name, Template { params: list, item, name_at, function, impls: Vec::new(), library: library(tokens[i].1.start) });
+                    templates.insert(name.into(), Template { params: list, item, name_at, function, impls: Vec::new(), library: library(tokens[i].1.start) });
                     i = end;
                     continue;
                 }
@@ -1654,7 +1655,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bo
                     && let Some(name) = word(item.get(p - 1)).map(str::to_string)
                     && !list.is_empty()
                 {
-                    templates.insert(name, Template { params: list, item, name_at: p - 1, function: true, impls: Vec::new(), library: library(tokens[i].1.start) });
+                    templates.insert(name.into(), Template { params: list, item, name_at: p - 1, function: true, impls: Vec::new(), library: library(tokens[i].1.start) });
                     i = end;
                     continue;
                 }
@@ -1663,7 +1664,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bo
         // `impl<T> Pair<T> { ... }`, `impl<T> Shape for Pair<T> { ... }`
         if first == Some("impl") && next == Some(&Token::Less) {
             if let Some(close) = close_of(&tokens, i + 1) {
-                let own: Vec<String> = params(parts(&tokens, i + 1, close)).into_iter().map(|p| p.name).collect();
+                let own: Vec<Name> = params(parts(&tokens, i + 1, close)).into_iter().map(|p| p.name).collect();
                 let (end, colon) = item_end(&tokens, close + 1, input, i);
                 let mut item = vec![tokens[i].clone()];
                 item.extend(braced(&tokens, close + 1, end, colon));
@@ -1671,7 +1672,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bo
                 let brace = item.iter().position(|(t, _)| *t == Token::LBrace).unwrap_or(item.len());
                 let target = (0..brace).rev().find(|&k| word(item.get(k)).is_some() && item.get(k + 1).is_some_and(|(t, _)| *t == Token::Less));
                 if let Some(k) = target {
-                    pending_impls.push((word(item.get(k)).unwrap_or_default().to_string(), own, item));
+                    pending_impls.push((word(item.get(k)).unwrap_or_default().into(), own, item));
                     i = end;
                     continue;
                 }
@@ -1704,11 +1705,11 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bo
                 // fields written `name: Type,`)
                 if first == Some("type") {
                     item.remove(2);
-                    item[0].0 = Token::Identifier("struct".to_string());
+                    item[0].0 = Token::Identifier(("struct").into());
                     go_fields(&mut item, input);
                 }
                 let name = word(tokens.get(i + 1)).unwrap_or_default().to_string();
-                templates.insert(name, Template { params: list, item, name_at: 1, function, impls: Vec::new(), library: library(tokens[i].1.start) });
+                templates.insert(name.into(), Template { params: list, item, name_at: 1, function, impls: Vec::new(), library: library(tokens[i].1.start) });
                 i = end;
                 continue;
             }
@@ -1741,7 +1742,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bo
             });
             if close.is_some_and(|c| matches!(rest.get(c + 1).map(|(t, _)| t), Some(Token::LBrace | Token::Arrow))) {
                 let name = name.to_string();
-                templates.remove(&name);
+                templates.remove(name.as_str());
             }
         }
     }
@@ -1801,7 +1802,7 @@ fn taken(tok: &mut Tok) -> Tok {
 /// `tokens` with each use of a generic (`Pair<int>`, `max<float>(...)`, `Pair[int]`, or the
 /// name alone of one whose parameters all have defaults) made one name; names not seen before
 /// are added to `made`.
-fn uses(mut tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut Made, errors: &mut Vec<Diagnostic>) -> Vec<Tok> {
+fn uses(mut tokens: Vec<Tok>, templates: &HashMap<Name, Template>, made: &mut Made, errors: &mut Vec<Diagnostic>) -> Vec<Tok> {
     let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
@@ -1850,7 +1851,7 @@ fn uses(mut tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut 
             );
         }
         // what's given, each itself looked at for uses, then the defaults of the rest
-        let mut types: Vec<String> = Vec::new();
+        let mut types: Vec<Name> = Vec::new();
         for (k, param) in template.params.iter().enumerate() {
             let part: Vec<Tok> = match (given.get(k), &param.default) {
                 (Some(part), _) => part.clone(),
@@ -1864,10 +1865,10 @@ fn uses(mut tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut 
                 [(Token::Identifier(w), _)] => crate::frontend::parser::type_named(w).filter(|t| !matches!(t, crate::frontend::Type::Infer | crate::frontend::Type::Auto | crate::frontend::Type::Void)).map(|t| t.name()),
                 _ => None,
             };
-            types.push(built_in.unwrap_or_else(|| part.iter().map(|(t, _)| text(t)).collect::<Vec<_>>().join(" ").replace(" ", "")));
+            types.push(built_in.unwrap_or_else(|| part.iter().map(|(t, _)| text(t)).collect::<Vec<_>>().join(" ").replace(" ", "")).into());
         }
         let whole = format!("{name}<{}>", types.join(","));
-        if !made.contains(&whole) {
+        if !made.contains(&Name::from(&whole)) {
             // (a copy that needs another of a type made of its own, and so on: there's no end to them)
             if let Some(last) = made.endless(name, &whole) {
                 let message = format!("`{name}` would be written out for more and more types, without an end");
@@ -1880,12 +1881,12 @@ fn uses(mut tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut 
                     );
                 }
                 // (a type that's there, for one error where there'd be two)
-                out.push((Token::Identifier(if template.function { whole } else { last }), span));
+                out.push((Token::Identifier(if template.function { whole.into() } else { last.into() }), span));
                 continue;
             }
             made.push(whole.clone());
         }
-        out.push((Token::Identifier(whole), span));
+        out.push((Token::Identifier(whole.into()), span));
     }
     out
 }
@@ -1893,7 +1894,7 @@ fn uses(mut tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut 
 /// The copies made of the generics, by name (`max<int>`), in the order they're first needed.
 #[derive(Debug, Clone, Default)]
 struct Made {
-    names: Vec<String>,
+    names: Vec<Name>,
     /// for each, the copy that needs it first (none: the program itself)
     by: Vec<Option<usize>>,
     /// the copy that's being written out
@@ -1901,16 +1902,16 @@ struct Made {
 }
 
 impl std::ops::Deref for Made {
-    type Target = [String];
+    type Target = [Name];
 
-    fn deref(&self) -> &[String] {
+    fn deref(&self) -> &[Name] {
         &self.names
     }
 }
 
 impl Made {
     fn push(&mut self, name: String) {
-        self.names.push(name);
+        self.names.push(name.into());
         self.by.push(self.now);
     }
 
@@ -1949,9 +1950,9 @@ fn nesting(name: &str) -> usize {
 /// The type that type parameter `name` stands for where a parameter of type `written`
 /// (`List<Tuple2<K, V>>`, as written) is given a value of type `given` (`List<Tuple2<string,int>>`),
 /// if `written` says.
-fn bound(written: &[Tok], given: &str, name: &str) -> Option<String> {
+fn bound(written: &[Tok], given: &str, name: &str) -> Option<Name> {
     if written.len() == 1 && word(written.first()) == Some(name) {
-        return (given != "_").then(|| given.to_string());
+        return ((given != "_").then(|| given.to_string())).map(Name::from);
     }
     let less = written.iter().position(|(t, _)| *t == Token::Less)?;
     let close = close_of(written, less)?;
@@ -1963,7 +1964,7 @@ fn bound(written: &[Tok], given: &str, name: &str) -> Option<String> {
     parts(written, less, close).iter().zip(types.iter()).find_map(|(part, ty)| bound(part, ty, name))
 }
 
-fn types_of(name: &str) -> (&str, Vec<String>) {
+fn types_of(name: &str) -> (&str, Vec<Name>) {
     let Some(open) = name.find('<') else { return (name, Vec::new()) };
     let inside = &name[open + 1..name.len() - 1];
     let mut out = vec![String::new()];
@@ -1980,13 +1981,13 @@ fn types_of(name: &str) -> (&str, Vec<String>) {
         }
         out.last_mut().unwrap().push(c);
     }
-    (&name[..open], out)
+    (&name[..open], out.into_iter().map(Name::from).collect())
 }
 
 /// The copy named `name` (`Pair<int>`) of its template: the template's tokens with each
 /// parameter replaced by its type, the generic's own name by the copy's, and its `impl` blocks
 /// after it.
-fn instance(name: &str, templates: &HashMap<String, Template>, kept: Option<&HashSet<String>>, fast: Option<bool>) -> Vec<Tok> {
+fn instance(name: &str, templates: &HashMap<Name, Template>, kept: Option<&HashSet<Name>>, fast: Option<bool>) -> Vec<Tok> {
     let (base, types) = types_of(name);
     // (a `BinaryHeap` of `Reverse(x)`s has a template of its own, for the `x`s: see `heap.sf`)
     if base == "BinaryHeap"
@@ -1999,7 +2000,7 @@ fn instance(name: &str, templates: &HashMap<String, Template>, kept: Option<&Has
         while let Some(at) = copy.iter().position(|t| word(Some(t)) == Some("__sf_LeastHeap")) {
             let open = (at..copy.len()).find(|&k| copy[k].0 == Token::LBrace).unwrap_or(copy.len());
             let span = copy[at].1;
-            copy.splice(at..open, [(Token::Identifier(name.to_string()), span)]);
+            copy.splice(at..open, [(Token::Identifier(name.into()), span)]);
         }
         return numpy_types(copy);
     }
@@ -2012,7 +2013,7 @@ fn instance(name: &str, templates: &HashMap<String, Template>, kept: Option<&Has
         && let Some((open, close)) = body(&copy, 0)
     {
         let mut head = copy[..=open].to_vec();
-        head.push((Token::Identifier(format!("{UNWRITTEN}{AHEAD}")), copy[open].1));
+        head.push((Token::Identifier(format!("{UNWRITTEN}{AHEAD}").into()), copy[open].1));
         head.push(copy[close].clone());
         return head;
     }
@@ -2045,7 +2046,7 @@ fn number_kind(ty: &str) -> Option<(u8, u8, bool)> {
 
 /// The type numpy gives an operator on numbers of types `a` and `b` (`promote<int, float>` is
 /// `float`); `None` if either isn't a number type.
-pub fn promote(a: &str, b: &str) -> Option<String> {
+pub fn promote(a: &str, b: &str) -> Option<Name> {
     let ((ka, sa, ua), (kb, sb, ub)) = (number_kind(a)?, number_kind(b)?);
     let int = |bytes: u8, signed: bool| -> &'static str {
         match (bytes, signed) {
@@ -2065,42 +2066,42 @@ pub fn promote(a: &str, b: &str) -> Option<String> {
         t => t.to_string(),
     };
     if canonical(a) == canonical(b) {
-        return Some(canonical(a));
+        return Some(canonical(a).into());
     }
     Some(match (ka.max(kb), ka.min(kb)) {
-        (3, _) => "complex".to_string(),
+        (3, _) => ("complex").into(),
         // a float and a whole number: a float big enough for the number (`f32` holds `i16`s)
         (2, 1) => {
             let (float, other) = if ka == 2 { (sa, sb) } else { (sb, sa) };
-            if float == 4 && other <= 2 { "f32".to_string() } else { "float".to_string() }
+            if float == 4 && other <= 2 { ("f32").into() } else { ("float").into() }
         }
-        (2, _) if ka == kb => "float".to_string(),
-        (2, _) => canonical(if ka == 2 { a } else { b }),
-        (1, 1) if ua == ub => int(sa.max(sb), ua).to_string(),
+        (2, _) if ka == kb => ("float").into(),
+        (2, _) => canonical(if ka == 2 { a } else { b }).into(),
+        (1, 1) if ua == ub => int(sa.max(sb), ua).into(),
         // a signed and an unsigned whole number: a signed type that holds both, if there's one
         (1, 1) => {
             let (signed, unsigned) = if ua { (sa, sb) } else { (sb, sa) };
             if unsigned < signed {
-                int(signed, true).to_string()
+                int(signed, true).into()
             } else if unsigned < 8 {
-                int(unsigned * 2, true).to_string()
+                int(unsigned * 2, true).into()
             } else {
-                "float".to_string()
+                ("float").into()
             }
         }
         // a bool and something else: that
-        _ => canonical(if ka == 0 { b } else { a }),
+        _ => canonical(if ka == 0 { b } else { a }).into(),
     })
 }
 
 /// The type numpy gives work that needs fractions (an inverse, a square root) on numbers of type
 /// `t`: `float` for a bool or a whole number, else `t` (`inexact<f32>` is `f32`).
-pub fn inexact(t: &str) -> Option<String> {
+pub fn inexact(t: &str) -> Option<Name> {
     let (kind, ..) = number_kind(t)?;
     Some(match kind {
-        0 | 1 => "float".to_string(),
-        _ if t == "f64" => "float".to_string(),
-        _ => t.to_string(),
+        0 | 1 => ("float").into(),
+        _ if t == "f64" => ("float").into(),
+        _ => t.into(),
     })
 }
 
@@ -2173,7 +2174,7 @@ fn method_ahead(name: &str, method: &str) -> bool {
 
 /// `template` (the generic named `base`) written out as `name`, with `types` for its parameters; a library's methods
 /// whose names aren't in `kept` without their bodies.
-fn written(template: &Template, base: &str, name: &str, types: &[String], kept: Option<&HashSet<String>>) -> Vec<Tok> {
+fn written(template: &Template, base: &str, name: &str, types: &[Name], kept: Option<&HashSet<Name>>) -> Vec<Tok> {
     let lexed = |text: &str| -> Vec<Token> {
         let mut lexer = super::lexer::Lexer::new(text);
         let mut out = Vec::new();
@@ -2186,18 +2187,18 @@ fn written(template: &Template, base: &str, name: &str, types: &[String], kept: 
         out
     };
     let types: Vec<Vec<Token>> = types.iter().map(|t| lexed(t)).collect();
-    let write = |tokens: &[Tok], names: &[String], name_at: Option<usize>| -> Vec<Tok> {
+    let write = |tokens: &[Tok], names: &[Name], name_at: Option<usize>| -> Vec<Tok> {
         let mut out = Vec::with_capacity(tokens.len());
         for (k, (token, span)) in tokens.iter().enumerate() {
             match token {
-                _ if Some(k) == name_at => out.push((Token::Identifier(name.to_string()), *span)),
+                _ if Some(k) == name_at => out.push((Token::Identifier(name.into()), *span)),
                 Token::Identifier(w) => match names.iter().position(|p| p == w) {
                     Some(n) => match types.get(n) {
                         Some(ty) => out.extend(ty.iter().map(|t| (t.clone(), *span))),
-                        None => out.push((Token::Identifier("int".to_string()), *span)),
+                        None => out.push((Token::Identifier(("int").into()), *span)),
                     },
                     // (its own name, alone: this copy)
-                    None if w == base && !matches!(tokens.get(k + 1).map(|(t, _)| t), Some(Token::Less | Token::LBracket)) => out.push((Token::Identifier(name.to_string()), *span)),
+                    None if w == base && !matches!(tokens.get(k + 1).map(|(t, _)| t), Some(Token::Less | Token::LBracket)) => out.push((Token::Identifier(name.into()), *span)),
                     None => out.push((token.clone(), *span)),
                 },
                 _ => out.push((token.clone(), *span)),
@@ -2205,7 +2206,7 @@ fn written(template: &Template, base: &str, name: &str, types: &[String], kept: 
         }
         out
     };
-    let own: Vec<String> = template.params.iter().map(|p| p.name.clone()).collect();
+    let own: Vec<Name> = template.params.iter().map(|p| p.name.clone()).collect();
     let mut out = write(&template.item, &own, Some(template.name_at));
     for (names, item, bodies) in &template.impls {
         let mut from = 0;
@@ -2213,7 +2214,7 @@ fn written(template: &Template, base: &str, name: &str, types: &[String], kept: 
             let stub = if !stub.is_empty() && kept.is_some_and(|kept| !kept.contains(method)) {
                 stub.clone()
             } else if template.library && method_ahead(name, method) {
-                format!("{UNWRITTEN}{AHEAD}")
+                format!("{UNWRITTEN}{AHEAD}").into()
             } else {
                 continue;
             };
@@ -2284,7 +2285,7 @@ fn settle(tokens: &[Tok], at: std::ops::Range<usize>, fast: bool, out: &mut Vec<
                 // `if no { ... } else { ... }`: always the other
                 Some(k) => {
                     let (span, end) = (tokens[i].1, chain(tokens, k, at.end));
-                    out.extend([Token::Identifier("if".to_string()), Token::Identifier("true".to_string())].map(|t| (t, span)));
+                    out.extend([Token::Identifier(("if").into()), Token::Identifier(("true").into())].map(|t| (t, span)));
                     settle(tokens, k..end, fast, out);
                     i = end;
                 }
@@ -2433,7 +2434,7 @@ fn number(tokens: &[Tok], at: std::ops::Range<usize>, fast: bool) -> Option<i64>
 
 /// The type of what pointer `path` points to, as the last one declared of its name in `before` says: `a: *int`, or
 /// the values of a list (`xs.items` of `xs: List<int>`).
-fn held_at(before: &[Tok], path: &[Tok]) -> Option<String> {
+fn held_at(before: &[Tok], path: &[Tok]) -> Option<Name> {
     let declared = |name: &str| (1..before.len()).rev().find(|&k| before[k].0 == Token::Colon && word(before.get(k - 1)) == Some(name)).map(|k| k + 1);
     let named = |from: usize, ends: &dyn Fn(&Token) -> bool| {
         let mut depth = 0i32;
@@ -2455,16 +2456,16 @@ fn held_at(before: &[Tok], path: &[Tok]) -> Option<String> {
     match path {
         [name] => {
             let at = declared(word(Some(name))?)?;
-            (before.get(at)?.0 == Token::Star).then(|| named(at + 1, &ends)).flatten()
+            ((before.get(at)?.0 == Token::Star).then(|| named(at + 1, &ends)).flatten()).map(Name::from)
         }
         [name, (Token::Dot, _), items] if word(Some(items)) == Some("items") => {
             if word(Some(name)) == Some("self") {
                 // (the struct's field, before any of its methods)
                 let at = (1..before.len()).find(|&k| before[k].0 == Token::Colon && word(before.get(k - 1)) == Some("items"))? + 1;
-                return (before.get(at)?.0 == Token::Star).then(|| named(at + 1, &ends)).flatten();
+                return ((before.get(at)?.0 == Token::Star).then(|| named(at + 1, &ends)).flatten()).map(Name::from);
             }
             let at = declared(word(Some(name))?)?;
-            named(at, &ends)?.strip_prefix("List<")?.strip_suffix('>').map(str::to_string)
+            named(at, &ends)?.strip_prefix("List<")?.strip_suffix('>').map(str::to_string).map(Name::from)
         }
         _ => None,
     }

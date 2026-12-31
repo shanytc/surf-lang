@@ -14,6 +14,7 @@
 //!
 //! What's divided by is compared with 0 in all lanes at once: a round with one that's 0 isn't done, and the loop itself, one
 //! element after another from there on, stops the program where it always did (`Plan::stops`).
+use crate::frontend::names::Name;
 use super::*;
 
 static NEGATIVE_ZERO: Expr = Expr::Literal(Literal::Float(-0.0));
@@ -86,7 +87,7 @@ impl Lower<'_, '_> {
         // (the variables of the loop's own: each what it was last given in the round)
         let mut own: HashSet<&'e str> = HashSet::default();
         let mut folded: HashSet<&'e str> = HashSet::default();
-        let mut fold = |plan: &mut Plan<'e>, name: &'e String, of: &Ty, how: Fold, value: usize| {
+        let mut fold = |plan: &mut Plan<'e>, name: &'e Name, of: &Ty, how: Fold, value: usize| {
             let fine = name != counter && matches!(self.vars.get(name), Some((Place::Reg(_), ty)) if ty == of) && folded.insert(name);
             plan.folds.push((name.as_str(), how, value));
             fine.then_some(())
@@ -187,7 +188,7 @@ impl Lower<'_, '_> {
 
     /// `e` in every lane, a number the lanes hold exactly: with `rounded`, one of more digits that's asked for only rounded to
     /// theirs.
-    fn real_lanes<'e>(&self, e: &'e Expr, rounded: bool, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+    fn real_lanes<'e>(&self, e: &'e Expr, rounded: bool, plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<usize> {
         let single = plan.size == 4;
         let real = if single { Ty::F32 } else { Ty::Float };
         // (what has been worked out from what's an `f32` each: rounded once, see `singles`)
@@ -281,7 +282,7 @@ impl Lower<'_, '_> {
     }
 
     /// Every bit set in the lanes where `cond` holds, a comparison of what the lanes hold; none in the others.
-    fn real_mask<'e>(&self, cond: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+    fn real_mask<'e>(&self, cond: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<usize> {
         let value = match cond {
             Expr::At { expr, .. } => return self.real_mask(expr, plan, changed),
             Expr::Cast { expr, ty: Type::Bool | Type::Int } if truth(expr) => return self.real_mask(expr, plan, changed),
@@ -356,7 +357,7 @@ impl Lower<'_, '_> {
     }
 
     /// `if cond { x = ..; }` of variables of the loop's own, each given a value before: what each has then.
-    fn real_branch<'e>(&self, cond: &'e Expr, (then, otherwise): (&'e [IRNode], &'e [IRNode]), plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<()> {
+    fn real_branch<'e>(&self, cond: &'e Expr, (then, otherwise): (&'e [IRNode], &'e [IRNode]), plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<()> {
         let mask = self.real_mask(cond, plan, changed)?;
         let (from, nulls, before) = (plan.values.len(), plan.nulls.len(), plan.temps.clone());
         let mut ways = Vec::new();

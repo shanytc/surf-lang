@@ -1,9 +1,10 @@
+use crate::frontend::names::Name;
 use super::{ast::{Expr, Literal, PrintArg, Type}};
 
 /// A variable declared by a [`IRNode::VarDecl`].
 #[derive(Debug, Clone)]
 pub struct Local {
-    pub name: String,
+    pub name: Name,
     pub ty: Type,
     pub init: Option<Literal>,
     /// a global that starts with constants (`const int DX[] = {0, 1, 0, -1};`, `int limit = 10;`,
@@ -19,13 +20,13 @@ pub enum Data {
     Bytes(Vec<u8>),
     /// addresses, each as wide as a pointer: of a global (by its name) and a number of bytes past
     /// its start, or with no name, the number itself (a short string's value); the rest are 0
-    Addresses(Vec<(String, i64)>),
+    Addresses(Vec<(Name, i64)>),
 }
 #[derive(Debug, Clone)]
 pub enum IRNode {
     Function {
-        name: String,
-        params: Vec<(String, Type)>,     // e.g [("x", Type::Int), ("y", Type::Float)]
+        name: Name,
+        params: Vec<(Name, Type)>,     // e.g [("x", Type::Int), ("y", Type::Float)]
         return_type: Type,              // e.g Type::Int
         body: Vec<IRNode>
     },
@@ -33,7 +34,7 @@ pub enum IRNode {
     /// ([`Type::Infer`] if none) and its constant initial value (0 if none; values computed at
     /// run time are assigned by the [`IRNode::Assign`]s that follow).
     VarDecl(Vec<Local>),
-    Assign { name: String, value: Expr },
+    Assign { name: Name, value: Expr },
     /// `print(...)`; the line is ended unless `newline` is false (`lower` prints an array's
     /// elements one at a time)
     Print { args: Vec<PrintArg>, newline: bool },
@@ -54,7 +55,7 @@ pub enum IRNode {
         else_branch: Option<Vec<IRNode>>,
     },
     Call { // function call
-        name: String, // function name
+        name: Name, // function name
         args: Vec<Expr>, // arguments to the function
     },
     Return(Option<Expr>),

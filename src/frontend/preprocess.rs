@@ -15,6 +15,7 @@
 //! The files' texts are kept one after another (see `Sources`), so every token's span says which
 //! file it's in; a macro's tokens get the span of where the macro is used.
 
+use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
 use std::sync::Arc;
 use std::path::{Path, PathBuf};
@@ -146,7 +147,7 @@ fn tuple_spellings(tokens: &mut Vec<Tok>) {
                     tokens[close].0 = Token::Greater;
                     tokens[i].0 = Token::Less;
                     let span = tokens[i].1;
-                    tokens.insert(i, (Token::Identifier(format!("Tuple{n}")), span));
+                    tokens.insert(i, (Token::Identifier(format!("Tuple{n}").into()), span));
                     open.push(true);
                     i += 2;
                     continue;
@@ -166,7 +167,7 @@ fn tuple_spellings(tokens: &mut Vec<Tok>) {
                 tokens[close].0 = Token::Greater;
                 tokens[i].0 = Token::Less;
                 let span = tokens[i].1;
-                tokens.insert(i, (Token::Identifier(format!("Tuple{n}")), span));
+                tokens.insert(i, (Token::Identifier(format!("Tuple{n}").into()), span));
                 open.push(true);
                 i += 2;
                 continue;
@@ -195,7 +196,7 @@ fn tuple_spellings(tokens: &mut Vec<Tok>) {
             && (1..=super::tuples::MOST).contains(&n)
             && !tokens[i + 2..close].iter().any(|t| t.0 == Token::DotDot)
         {
-            tokens[i].0 = Token::Identifier(format!("Tuple{n}"));
+            tokens[i].0 = Token::Identifier(format!("Tuple{n}").into());
             tokens[i + 1].0 = Token::Less;
             tokens[close].0 = Token::Greater;
             i += 2;
@@ -206,7 +207,7 @@ fn tuple_spellings(tokens: &mut Vec<Tok>) {
             && (1..=super::tuples::MOST).contains(&n)
         {
             // `std::pair<A, B>`, `std::tuple<A, B, C>`: `Tuple2<A, B>`, `Tuple3<A, B, C>`
-            tokens[i + 2].0 = Token::Identifier(format!("Tuple{n}"));
+            tokens[i + 2].0 = Token::Identifier(format!("Tuple{n}").into());
             tokens.drain(i..i + 2);
             i += 2;
             continue;
@@ -223,7 +224,7 @@ fn tuple_spellings(tokens: &mut Vec<Tok>) {
             // `std::get<1>(t)`: `(t)._1`
             let Some(Token::NumberLiteral(n)) = at(i + 4).cloned() else { unreachable!("matched above") };
             let span = tokens[i].1;
-            tokens.splice(close + 1..close + 1, [(Token::Dot, span), (Token::Identifier(format!("_{n}")), span)]);
+            tokens.splice(close + 1..close + 1, [(Token::Dot, span), (Token::Identifier(format!("_{n}").into()), span)]);
             tokens.drain(i..i + 6);
             i += 1;
             continue;
@@ -261,14 +262,14 @@ fn map_spellings(tokens: &mut Vec<Tok>, collections: bool) -> bool {
             continue;
         }
         if python_counter && word(i, "Counter") && tokens.get(i + 1).is_some_and(|t| t.0 == Token::LParen) && !(i > 0 && (tokens[i - 1].0 == Token::Dot || is_word(&tokens[i - 1].0, "fn") || is_word(&tokens[i - 1].0, "import") || is_word(&tokens[i - 1].0, "new"))) {
-            tokens[i].0 = Token::Identifier("counter".to_string());
+            tokens[i].0 = Token::Identifier(("counter").into());
             any = true;
             continue;
         }
         if python_counter && word(i, "most_common") && i > 0 && tokens[i - 1].0 == Token::Dot && tokens.get(i + 1).is_some_and(|t| t.0 == Token::LParen) && tokens.get(i + 2).is_some_and(|t| t.0 == Token::RParen) {
             let at = tokens[i + 2].1;
             tokens.insert(i + 2, (Token::Minus, at));
-            tokens.insert(i + 3, (Token::NumberLiteral("1".to_string()), at));
+            tokens.insert(i + 3, (Token::NumberLiteral(("1").into()), at));
             continue;
         }
         // Python's `dict.fromkeys(keys, value)`: `fromkeys(keys, value)` (see `maps.sf`)
@@ -305,7 +306,7 @@ fn map_spellings(tokens: &mut Vec<Tok>, collections: bool) -> bool {
                 tokens.insert(close + 1, (Token::RParen, end));
                 tokens.insert(at_for, (Token::RParen, before));
                 tokens[colon].0 = Token::Comma;
-                tokens.splice(i..i + 1, [(Token::Identifier("dict".to_string()), open), (Token::LParen, open), (Token::LBracket, open), (Token::LParen, open)]);
+                tokens.splice(i..i + 1, [(Token::Identifier(("dict").into()), open), (Token::LParen, open), (Token::LBracket, open), (Token::LParen, open)]);
                 any = true;
                 continue;
             }
@@ -365,7 +366,7 @@ fn map_spellings(tokens: &mut Vec<Tok>, collections: bool) -> bool {
                 }
             }
             if let Some(close) = close {
-                tokens[i].0 = Token::Identifier("Map".to_string());
+                tokens[i].0 = Token::Identifier(("Map").into());
                 tokens[i + 1].0 = Token::Less;
                 tokens[close].0 = Token::Greater;
                 any = true;
@@ -376,11 +377,11 @@ fn map_spellings(tokens: &mut Vec<Tok>, collections: bool) -> bool {
         if rust {
             any = true;
             if tokens.get(i + 1).is_some_and(|t| t.0 == Token::Less) {
-                tokens[i].0 = Token::Identifier("Map".to_string());
+                tokens[i].0 = Token::Identifier(("Map").into());
             }
         }
         if js_each {
-            tokens[i].0 = Token::Identifier("forEach_js".to_string());
+            tokens[i].0 = Token::Identifier(("forEach_js").into());
         }
         i += 1;
     }
@@ -460,7 +461,7 @@ fn java_new_maps(tokens: &mut Vec<Tok>) {
                     out.extend([(Token::LBrace, span), (Token::RBrace, span)]);
                 } else {
                     out.extend(tokens[i + 1..=close].iter().cloned());
-                    out.extend([(Token::ColonColon, span), (Token::Identifier("new".to_string()), span), (Token::LParen, span), (Token::RParen, span)]);
+                    out.extend([(Token::ColonColon, span), (Token::Identifier(("new").into()), span), (Token::LParen, span), (Token::RParen, span)]);
                 }
                 i = close + 3;
                 continue;
@@ -502,7 +503,7 @@ fn set_spellings(tokens: &mut Vec<Tok>) -> bool {
         // Python's `frozenset(xs)` and `frozenset[T]`: a set's (one that's another set's value is
         // shown as a `frozenset`, see `Seg::Set`)
         if named(tokens, i, "frozenset") && !after_dot && matches!(at(tokens, i + 1), Some(Token::LParen | Token::LBracket)) {
-            tokens[i].0 = Token::Identifier("set".to_string());
+            tokens[i].0 = Token::Identifier(("set").into());
         }
         // `set[T]`, `Set[T]`: `Set<T>` (nested brackets are another type's: a list's)
         if (named(tokens, i, "set") || named(tokens, i, "Set")) && !after_dot && at(tokens, i + 1) == Some(&Token::LBracket) {
@@ -523,7 +524,7 @@ fn set_spellings(tokens: &mut Vec<Tok>) -> bool {
                 }
             }
             if let Some(close) = close {
-                tokens[i].0 = Token::Identifier("Set".to_string());
+                tokens[i].0 = Token::Identifier(("Set").into());
                 tokens[i + 1].0 = Token::Less;
                 tokens[close].0 = Token::Greater;
                 any = true;
@@ -536,7 +537,7 @@ fn set_spellings(tokens: &mut Vec<Tok>) -> bool {
             any = true;
             // (`set(range(n))`: of a list of 0 to n - 1)
             if named(tokens, i + 2, "range") && at(tokens, i + 3) == Some(&Token::LParen) {
-                tokens[i + 2].0 = Token::Identifier(super::generics::range_list(tokens, i + 3).to_string());
+                tokens[i + 2].0 = Token::Identifier(super::generics::range_list(tokens, i + 3).into());
             }
         }
         // `itertools.product(a, b)`: `(a).product(b)` (see `Set::product`)
@@ -582,7 +583,7 @@ fn set_spellings(tokens: &mut Vec<Tok>) -> bool {
                     made.extend(first);
                     made.push((Token::RParen, span));
                 }
-                made.extend([(Token::Dot, span), (Token::Identifier("product".to_string()), span), (Token::LParen, span)]);
+                made.extend([(Token::Dot, span), (Token::Identifier(("product").into()), span), (Token::LParen, span)]);
                 made.extend(tokens[comma + 1..close].iter().cloned());
                 made.push((Token::RParen, span));
                 tokens.splice(i..close + 1, made);
@@ -598,7 +599,7 @@ fn set_spellings(tokens: &mut Vec<Tok>) -> bool {
                 tokens[i].0 = Token::LBracket;
                 tokens[close].0 = Token::RBracket;
                 tokens.insert(close + 1, (Token::RParen, end));
-                tokens.splice(i..i, [(Token::Identifier("set".to_string()), open), (Token::LParen, open)]);
+                tokens.splice(i..i, [(Token::Identifier(("set").into()), open), (Token::LParen, open)]);
                 any = true;
                 i += 3;
                 continue;
@@ -648,7 +649,7 @@ fn other_sets(tokens: &mut Vec<Tok>) -> bool {
     let mut i = 0;
     while i + 3 < tokens.len() {
         if is_word(&tokens[i].0, "std") && tokens[i + 1].0 == Token::ColonColon && (is_word(&tokens[i + 2].0, "set") || is_word(&tokens[i + 2].0, "unordered_set")) && tokens[i + 3].0 == Token::Less {
-            tokens[i + 2].0 = Token::Identifier("Set".to_string());
+            tokens[i + 2].0 = Token::Identifier(("Set").into());
             tokens.drain(i..i + 2);
             any = true;
         }
@@ -703,19 +704,19 @@ fn other_sets(tokens: &mut Vec<Tok>) -> bool {
             {
                 out.pop(); // `new`
                 let how = if named(i + 2).is_some_and(|w| JAVA_TYPES.contains(&w)) { "2" } else { "0" };
-                let mut ty: Vec<Tok> = vec![(Token::Identifier("Set".to_string()), span)];
+                let mut ty: Vec<Tok> = vec![(Token::Identifier(("Set").into()), span)];
                 ty.extend(tokens[i + 1..=close].iter().cloned());
                 out.extend(ty);
                 out.push((Token::ColonColon, span));
-                let number = |n: &str| (Token::NumberLiteral(n.to_string()), span);
+                let number = |n: &str| (Token::NumberLiteral(n.into()), span);
                 if token(close + 1) == Some(&Token::LParen) && token(close + 2) == Some(&Token::RParen) {
-                    out.extend([(Token::Identifier("made_new".to_string()), span), (Token::LParen, span), number(how), (Token::RParen, span)]);
+                    out.extend([(Token::Identifier(("made_new").into()), span), (Token::LParen, span), number(how), (Token::RParen, span)]);
                     i = close + 3;
                     continue;
                 }
                 // (`(xs)`, `{ a, b }`: the values, a list's)
                 let last = closing(tokens, close + 1);
-                out.extend([(Token::Identifier("made_from".to_string()), span), (Token::LParen, span), number(how), (Token::Comma, span)]);
+                out.extend([(Token::Identifier(("made_from").into()), span), (Token::LParen, span), number(how), (Token::Comma, span)]);
                 let braces = token(close + 1) == Some(&Token::LBrace);
                 if braces {
                     out.push((Token::LBracket, span));
@@ -728,7 +729,7 @@ fn other_sets(tokens: &mut Vec<Tok>) -> bool {
                 i = last + 1;
                 continue;
             }
-            out.push((Token::Identifier("Set".to_string()), span));
+            out.push((Token::Identifier(("Set").into()), span));
             i += 1;
             continue;
         }
@@ -759,7 +760,7 @@ fn go_maps(tokens: &mut Vec<Tok>) -> bool {
     if !go {
         return false;
     }
-    let word = |t: &str, span: Span| (Token::Identifier(t.to_string()), span);
+    let word = |t: &str, span: Span| (Token::Identifier(t.into()), span);
     let mut out: Vec<Tok> = Vec::with_capacity(tokens.len() + 16);
     // (where a `)` goes after: the `}` of a map written out)
     let mut closes: Vec<usize> = Vec::new();
@@ -880,7 +881,7 @@ fn java_method_references(tokens: &mut Vec<Tok>) {
             && !tokens.get(k + 3).is_some_and(|(t, _)| *t == Token::LParen)
         {
             let span = tokens[k].1;
-            let word = |w: &str| (Token::Identifier(w.to_string()), span);
+            let word = |w: &str| (Token::Identifier(w.into()), span);
             let (a, b) = (word("a_"), word("b_"));
             out.extend([(Token::LParen, span), a.clone(), (Token::Comma, span), b.clone(), (Token::RParen, span), (Token::Arrow, span)]);
             match what {
@@ -975,7 +976,7 @@ fn cpp_maps(tokens: &mut Vec<Tok>) -> bool {
         }
         None
     };
-    let word = |t: &str, span: Span| (Token::Identifier(t.to_string()), span);
+    let word = |t: &str, span: Span| (Token::Identifier(t.into()), span);
     let mut out: Vec<Tok> = Vec::with_capacity(tokens.len() + 16);
     // (whether each `{` open is a struct's or a class's, whose fields aren't given values here)
     let mut braces: Vec<bool> = Vec::new();
@@ -1150,8 +1151,8 @@ fn decimal_spellings(tokens: &mut Vec<Tok>) -> bool {
 /// `tokens` with decimals spelled Surf's way (see `decimal_spellings`); `variable` if `decimal`
 /// is a variable's name.
 fn spell_decimals(tokens: &[Tok], variable: bool) -> Vec<Tok> {
-    let word = |w: &str, span: Span| (Token::Identifier(w.to_string()), span);
-    let number = |text: String, span: Span| (Token::NumberLiteral(text), span);
+    let word = |w: &str, span: Span| (Token::Identifier(w.into()), span);
+    let number = |text: String, span: Span| (Token::NumberLiteral(text.into()), span);
     // (where the group opened at `tokens[k]` closes, and the commas at its top level)
     let close = |k: usize| -> (usize, Vec<usize>) {
         let mut depth = 0;
@@ -1440,7 +1441,7 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
     let rust_channels = tokens.iter().any(|(t, _)| is_word(t, "mpsc") || is_word(t, "channel_sender"));
     // the `>` (or half a `>>`) that closes each Rust `Arc<` and `Rc<` left out: `Arc<T>` is `T`
     let mut closes: Vec<i32> = Vec::new();
-    let lock = |span: Span| (Token::Identifier("Lock".to_string()), span);
+    let lock = |span: Span| (Token::Identifier(("Lock").into()), span);
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
@@ -1458,7 +1459,7 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
             )
         {
             used = true;
-            out.push((Token::Identifier(format!("__sf_{w}")), *span));
+            out.push((Token::Identifier(format!("__sf_{w}").into()), *span));
             i += 1;
             continue;
         }
@@ -1466,7 +1467,7 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
         if at(0, "std") && path(1) && at(2, "thread") && tokens.get(i + 3).is_some_and(|(t, _)| matches!(t, Token::Greater | Token::Comma | Token::Ampersand | Token::Star | Token::RParen)) {
             used = true;
             let span = tokens[i].1;
-            out.extend([(Token::Identifier("Thread".to_string()), span), (Token::Less, span), (Token::Identifier("int".to_string()), span), (Token::Greater, span)]);
+            out.extend([(Token::Identifier(("Thread").into()), span), (Token::Less, span), (Token::Identifier(("int").into()), span), (Token::Greater, span)]);
             i += 3;
             continue;
         }
@@ -1477,7 +1478,7 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
         }
         // Rust's `Arc::new(x)`, `Arc::clone(&x)`, `Rc::...`: `x`, shared and counted already
         if (at(0, "Arc") || at(0, "Rc")) && path(1) && (at(2, "new") || at(2, "clone")) && tokens.get(i + 3).is_some_and(|(t, _)| *t == Token::LParen) {
-            out.push((Token::Identifier("arc_new".to_string()), tokens[i].1));
+            out.push((Token::Identifier(("arc_new").into()), tokens[i].1));
             out.push(tokens[i + 3].clone());
             let amp = tokens.get(i + 4).is_some_and(|(t, _)| *t == Token::Ampersand);
             i += if amp { 5 } else { 4 };
@@ -1522,8 +1523,8 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
         // (a bool's is an int, as an atomic is changed 4 bytes at a time: see `Parser::mark_atomic`)
         {
             let span = tokens[i].1;
-            let atomic = (Token::Identifier("_Atomic".to_string()), span);
-            let int = (Token::Identifier("int".to_string()), span);
+            let atomic = (Token::Identifier(("_Atomic").into()), span);
+            let int = (Token::Identifier(("int").into()), span);
             let named = |w: &str| matches!(w, "atomic_int" | "atomic_uint" | "atomic_bool");
             if at(0, "std") && path(1) && tokens.get(i + 2).is_some_and(|(t, _)| matches!(t, Token::Identifier(w) if named(w))) {
                 used = true;
@@ -1564,9 +1565,9 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
                             out.push(tokens[i].clone());
                             out.push((Token::Assign, tokens[i + 1].1));
                             if end == i + 2 {
-                                out.push((Token::NumberLiteral("0".to_string()), tokens[i + 1].1));
+                                out.push((Token::NumberLiteral(("0").into()), tokens[i + 1].1));
                             } else {
-                                out.extend(tokens[i + 2..end].iter().map(|(t, s)| (if is_word(t, "false") { Token::NumberLiteral("0".to_string()) } else if is_word(t, "true") { Token::NumberLiteral("1".to_string()) } else { t.clone() }, *s)));
+                                out.extend(tokens[i + 2..end].iter().map(|(t, s)| (if is_word(t, "false") { Token::NumberLiteral(("0").into()) } else if is_word(t, "true") { Token::NumberLiteral(("1").into()) } else { t.clone() }, *s)));
                             }
                             i = end + 1;
                         }
@@ -1579,9 +1580,9 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
         // (and the others): 0, as every step is the strongest (see `threads.sf`)
         if !own_atomic && let Some((Token::Identifier(w), span)) = tokens.get(i) && rust_atomic(w) {
             let span = *span;
-            out.push((Token::Identifier("Atomic".to_string()), span));
+            out.push((Token::Identifier(("Atomic").into()), span));
             if path(1) && at(2, "new") {
-                out.extend([(Token::ColonColon, span), (Token::Identifier("of".to_string()), span)]);
+                out.extend([(Token::ColonColon, span), (Token::Identifier(("of").into()), span)]);
                 i += 3;
             } else {
                 i += 1;
@@ -1593,7 +1594,7 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
             continue;
         }
         if at(0, "Ordering") && path(1) && (at(2, "SeqCst") || at(2, "Relaxed") || at(2, "Acquire") || at(2, "Release") || at(2, "AcqRel")) {
-            out.push((Token::NumberLiteral("0".to_string()), tokens[i].1));
+            out.push((Token::NumberLiteral(("0").into()), tokens[i].1));
             i += 3;
             continue;
         }
@@ -1601,19 +1602,19 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
         if at(0, "atomic") && dot(1) && let Some((Token::Identifier(w), _)) = tokens.get(i + 2) {
             let span = tokens[i].1;
             if go_atomic_type(w) && !own_atomic {
-                out.push((Token::Identifier("Atomic".to_string()), span));
+                out.push((Token::Identifier(("Atomic").into()), span));
                 i += 3;
                 continue;
             }
             if go_atomic_function(w) {
-                out.push((Token::Identifier(format!("atomic_{w}")), span));
+                out.push((Token::Identifier(format!("atomic_{w}").into()), span));
                 i += 3;
                 continue;
             }
         }
         // Rust's `Mutex::new(x)`: `mutex_new(x)`, whose type comes from `x` (see `threads.sf`)
         if !own_mutex && at(0, "Mutex") && path(1) && at(2, "new") && tokens.get(i + 3).is_some_and(|(t, _)| *t == Token::LParen) {
-            out.push((Token::Identifier("mutex_new".to_string()), tokens[i].1));
+            out.push((Token::Identifier(("mutex_new").into()), tokens[i].1));
             i += 3;
             continue;
         }
@@ -1654,7 +1655,7 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
         }
         // C's `PTHREAD_MUTEX_INITIALIZER`: a lock not yet made (see `threads.sf`)
         if at(0, "PTHREAD_MUTEX_INITIALIZER") {
-            out.push((Token::Identifier("NULL".to_string()), tokens[i].1));
+            out.push((Token::Identifier(("NULL").into()), tokens[i].1));
             i += 1;
             continue;
         }
@@ -1662,7 +1663,7 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
             let span = tokens[i].1;
             // Go's `mu.Lock()`: `lock` (a `Lock`'s method can't have its name)
             if at(0, "Lock") && matches!(out.last(), Some((Token::Dot, _))) && tokens.get(i + 1).is_some_and(|(t, _)| *t == Token::LParen) {
-                out.push((Token::Identifier("lock".to_string()), span));
+                out.push((Token::Identifier(("lock").into()), span));
                 i += 1;
                 continue;
             }
@@ -1692,7 +1693,7 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
             };
             if skip > 0 {
                 used = true;
-                out.extend([lock(span), (Token::ColonColon, span), (Token::Identifier("new".to_string()), span)]);
+                out.extend([lock(span), (Token::ColonColon, span), (Token::Identifier(("new").into()), span)]);
                 i += skip;
                 continue;
             }
@@ -1720,8 +1721,8 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
                 if named && opens {
                     used = true;
                     let name = tokens[k].clone();
-                    out.extend([(Token::Identifier("let".to_string()), span), name, (Token::Assign, span)]);
-                    out.extend([(Token::Identifier("LockGuard".to_string()), span), (Token::ColonColon, span), (Token::Identifier("new".to_string()), span), (Token::LParen, span)]);
+                    out.extend([(Token::Identifier(("let").into()), span), name, (Token::Assign, span)]);
+                    out.extend([(Token::Identifier(("LockGuard").into()), span), (Token::ColonColon, span), (Token::Identifier(("new").into()), span), (Token::LParen, span)]);
                     // (the values, up to the bracket that closes)
                     let mut depth = 0;
                     let mut m = k + 2;
@@ -1744,7 +1745,7 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
         // `sync.WaitGroup`
         if at(0, "sync") && dot(1) && at(2, "WaitGroup") {
             used = true;
-            out.push((Token::Identifier("WaitGroup".to_string()), tokens[i].1));
+            out.push((Token::Identifier(("WaitGroup").into()), tokens[i].1));
             i += 3;
             continue;
         }
@@ -1757,7 +1758,7 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
         };
         if skip > 0 {
             used = true;
-            out.push((Token::Identifier("thread_spawn".to_string()), tokens[i].1));
+            out.push((Token::Identifier(("thread_spawn").into()), tokens[i].1));
             i += skip;
             continue;
         }
@@ -1777,12 +1778,12 @@ fn go_type(tokens: &[Tok], k: usize) -> Option<(Vec<Tok>, usize)> {
     let arrow = |k: usize| matches!((tokens.get(k), tokens.get(k + 1)), (Some((Token::Less, a)), Some((Token::Minus, b))) if a.end == b.start);
     match token {
         Token::Identifier(w) if w == "struct" && tokens.get(k + 1).is_some_and(|(t, _)| *t == Token::LBrace) && tokens.get(k + 2).is_some_and(|(t, _)| *t == Token::RBrace) => {
-            Some((vec![(Token::Identifier("bool".to_string()), span)], k + 3))
+            Some((vec![(Token::Identifier(("bool").into()), span)], k + 3))
         }
         Token::Identifier(w) if w == "chan" => {
             let from = if arrow(k + 1) { k + 3 } else { k + 1 };
             let (inner, end) = go_type(tokens, from)?;
-            let mut out = vec![(Token::Identifier("Channel".to_string()), span), (Token::Less, span)];
+            let mut out = vec![(Token::Identifier(("Channel").into()), span), (Token::Less, span)];
             out.extend(inner);
             out.push((Token::Greater, span));
             Some((out, end))
@@ -1803,7 +1804,7 @@ fn go_type(tokens: &[Tok], k: usize) -> Option<(Vec<Tok>, usize)> {
             if !typelike(&value) {
                 return None;
             }
-            let mut out = vec![(Token::Identifier("Map".to_string()), span), (Token::Less, span)];
+            let mut out = vec![(Token::Identifier(("Map").into()), span), (Token::Less, span)];
             out.extend(key);
             out.push((Token::Comma, span));
             out.extend(value);
@@ -1884,7 +1885,7 @@ fn channel_spellings(tokens: &mut Vec<Tok>) -> bool {
     if !go && !rust && !python {
         return false;
     }
-    let word = |t: &str, span: Span| (Token::Identifier(t.to_string()), span);
+    let word = |t: &str, span: Span| (Token::Identifier(t.into()), span);
     let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
@@ -1907,7 +1908,7 @@ fn channel_spellings(tokens: &mut Vec<Tok>) -> bool {
                 if tokens.get(end).is_some_and(|(t, _)| *t == Token::Comma) {
                     out.extend(tokens[end + 1..close.min(tokens.len())].iter().cloned());
                 } else {
-                    out.push((Token::NumberLiteral("0".to_string()), span));
+                    out.push((Token::NumberLiteral(("0").into()), span));
                 }
                 out.push((Token::RParen, tokens.get(close).map_or(span, |(_, s)| *s)));
                 i = close + 1;
@@ -2039,7 +2040,7 @@ fn channel_spellings(tokens: &mut Vec<Tok>) -> bool {
                                 if sync {
                                     out.extend(tokens[n + 1..close].iter().cloned());
                                 } else {
-                                    out.extend([(Token::Minus, span), (Token::NumberLiteral("1".to_string()), span)]);
+                                    out.extend([(Token::Minus, span), (Token::NumberLiteral(("1").into()), span)]);
                                 }
                                 out.extend([(Token::RParen, span), (Token::SemiColon, span)]);
                                 out.extend([word("let", span), (Token::Identifier(sender.0.clone()), sender.1), (Token::Assign, span), word("channel_sender", span)]);
@@ -2096,7 +2097,7 @@ fn channel_spellings(tokens: &mut Vec<Tok>) -> bool {
                         inside = &inside[2..];
                     }
                     if inside.is_empty() {
-                        out.push((Token::NumberLiteral("0".to_string()), span));
+                        out.push((Token::NumberLiteral(("0").into()), span));
                     } else {
                         out.extend(inside.iter().cloned());
                     }
@@ -2305,7 +2306,7 @@ fn parallel_spellings(tokens: &mut Vec<Tok>) -> bool {
                 _ => None,
             };
             if let Some(name) = made_call {
-                out.push((Token::Identifier(name.to_string()), span));
+                out.push((Token::Identifier(name.into()), span));
                 i += 1;
                 continue;
             }
@@ -2411,7 +2412,7 @@ fn parallel_spellings(tokens: &mut Vec<Tok>) -> bool {
         if algorithms && at(0, "std") && is(1, Token::ColonColon) && is(3, Token::LParen) {
             let name = match &tokens[i + 2].0 {
                 Token::Identifier(n) if matches!(n.as_str(), "for_each" | "transform" | "reduce" | "transform_reduce") => n.clone(),
-                _ => String::new(),
+                _ => String::new().into(),
             };
             if !name.is_empty() {
                 let (mut parts, close) = arguments(tokens, i + 3);
@@ -2420,9 +2421,9 @@ fn parallel_spellings(tokens: &mut Vec<Tok>) -> bool {
                     parts.remove(0);
                 }
                 // `v.begin()`, `v.end()`: `v`
-                let list_of = |(a, b): (usize, usize)| -> Option<String> {
+                let list_of = |(a, b): (usize, usize)| -> Option<Name> {
                     let written = text(a, b).replace(' ', "");
-                    written.strip_suffix(".begin()").map(str::to_string)
+                    written.strip_suffix(".begin()").map(str::to_string).map(Name::from)
                 };
                 let whole = |(a, b): (usize, usize)| text(a, b);
                 let made_text = match (name.as_str(), parts.len()) {
@@ -2487,7 +2488,7 @@ fn omp_for(tokens: &[Tok], at: usize, clauses: &[Tok], n: usize, span: Span) -> 
     }
     let body_end = statement_end(tokens, close + 1);
     // `reduction(op: a, b)`
-    let mut reductions: Vec<(String, String)> = Vec::new();
+    let mut reductions: Vec<(Name, Name)> = Vec::new();
     let mut k = 0;
     while k < clauses.len() {
         if is_word(&clauses[k].0, "reduction") && clauses.get(k + 1).is_some_and(|(t, _)| *t == Token::LParen) {
@@ -2497,7 +2498,7 @@ fn omp_for(tokens: &[Tok], at: usize, clauses: &[Tok], n: usize, span: Span) -> 
                 let op: String = clauses[k + 2..colon].iter().map(|(t, _)| token_text(t)).collect();
                 for (t, _) in &clauses[colon + 1..end] {
                     if let Token::Identifier(name) = t {
-                        reductions.push((op.clone(), name.clone()));
+                        reductions.push((op.as_str().into(), name.clone()));
                     }
                 }
             }
@@ -2549,7 +2550,7 @@ fn omp_for(tokens: &[Tok], at: usize, clauses: &[Tok], n: usize, span: Span) -> 
 /// A token as it's written.
 fn token_text(t: &Token) -> String {
     match t {
-        Token::Identifier(w) | Token::NumberLiteral(w) => w.clone(),
+        Token::Identifier(w) | Token::NumberLiteral(w) => w.to_string(),
         Token::StringLiteral(s) => format!("{s:?}"),
         Token::CharLiteral(c) => format!("{c:?}"),
         other => other.symbol().to_string(),
@@ -2596,8 +2597,8 @@ fn fraction_spellings(tokens: &mut Vec<Tok>) -> bool {
 /// One pass of `fraction_spellings` over `tokens` (`go`: the program uses Go's `big.Rat`).
 fn spell_fractions(tokens: &[Tok], go: bool) -> Vec<Tok> {
     let rust_names = ["Ratio", "BigRational", "Rational64", "Rational32"];
-    let word = |w: &str, span: Span| (Token::Identifier(w.to_string()), span);
-    let number = |n: &str, span: Span| (Token::NumberLiteral(n.to_string()), span);
+    let word = |w: &str, span: Span| (Token::Identifier(w.into()), span);
+    let number = |n: &str, span: Span| (Token::NumberLiteral(n.into()), span);
     // (where the group opened at `tokens[k]` closes)
     let close = |k: usize| -> usize {
         let mut depth = 0;
@@ -2749,14 +2750,14 @@ fn bignum_spellings(tokens: &mut Vec<Tok>, go: bool) -> bool {
     }
     let go = go || tokens.windows(4).any(|w| is_word(&w[0].0, "big") && w[1].0 == Token::Dot && is_word(&w[2].0, "NewInt") && w[3].0 == Token::LParen);
     let csharp = tokens.iter().any(|(t, _)| is_word(t, "BigInteger"));
-    let word = |w: &str, span: Span| (Token::Identifier(w.to_string()), span);
+    let word = |w: &str, span: Span| (Token::Identifier(w.into()), span);
     // `big_of(n)` (`n` maybe negative)
     let number = |n: i64, span: Span| -> Vec<Tok> {
         let mut t = vec![word("big_of", span), (Token::LParen, span)];
         if n < 0 {
             t.push((Token::Minus, span));
         }
-        t.push((Token::NumberLiteral(n.abs().to_string()), span));
+        t.push((Token::NumberLiteral(n.abs().to_string().into()), span));
         t.push((Token::RParen, span));
         t
     };
@@ -2993,7 +2994,7 @@ fn complex_spellings(tokens: &mut Vec<Tok>) -> bool {
     let mut i = 0;
     let mut inserts: HashMap<usize, Vec<Tok>> = HashMap::default();
     let name = |span: Span| -> Vec<Tok> {
-        vec![(Token::Identifier("complex".to_string()), span), (Token::ColonColon, span), (Token::Identifier("new".to_string()), span)]
+        vec![(Token::Identifier(("complex").into()), span), (Token::ColonColon, span), (Token::Identifier(("new").into()), span)]
     };
     while i < tokens.len() {
         if let Some(missing) = inserts.remove(&i) {
@@ -3005,9 +3006,9 @@ fn complex_spellings(tokens: &mut Vec<Tok>) -> bool {
                 used = true;
                 out.extend(name(span));
                 out.push((Token::LParen, span));
-                out.push((Token::NumberLiteral("0.0".to_string()), span));
+                out.push((Token::NumberLiteral(("0.0").into()), span));
                 out.push((Token::Comma, span));
-                out.push((Token::NumberLiteral(text[..text.len() - 1].to_string()), span));
+                out.push((Token::NumberLiteral(text[..text.len() - 1].into()), span));
                 out.push((Token::RParen, span));
             }
             Token::Identifier(w) if w == "complex" => {
@@ -3039,7 +3040,7 @@ fn complex_spellings(tokens: &mut Vec<Tok>) -> bool {
                 }
                 // (what's missing is added before its `)`; what's inside is looked at as any tokens)
                 let end = tokens.get(close).map_or(span, |(_, s)| *s);
-                let zero = (Token::NumberLiteral("0.0".to_string()), end);
+                let zero = (Token::NumberLiteral(("0.0").into()), end);
                 let missing = if close == i + 2 { vec![zero.clone(), (Token::Comma, end), zero] } else if commas == 0 { vec![(Token::Comma, end), zero] } else { Vec::new() };
                 inserts.insert(close, missing);
                 out.extend(name(span));
@@ -3090,7 +3091,7 @@ pub struct TokenStream {
     pub sources: Arc<Sources>,
     /// the names files are used by (`board` for `board.sf`): in `board.draw()`, `board.` can be
     /// left out (the parser does, unless a variable has that name)
-    pub modules: Arc<HashSet<String>>,
+    pub modules: Arc<HashSet<Name>>,
     /// the program's generics, if it has any (see `generics`)
     pub(crate) generics: Option<Arc<super::generics::Generics>>,
     /// whether the runtime's functions are read without their bodies, and then those the program comes to call with them
@@ -3137,7 +3138,7 @@ impl TokenStream {
 
     /// The calls in `found` made calls of the copies for their types (see `Generics::resolve`),
     /// to be read again from the start. Whether anything changed.
-    pub(crate) fn resolve(&mut self, found: &[(String, usize, String, Vec<String>)], copies: &[String]) -> bool {
+    pub(crate) fn resolve(&mut self, found: &[(Name, usize, Name, Vec<Name>)], copies: &[Name]) -> bool {
         let Some(generics) = self.generics.as_mut() else { return false };
         let changed = Arc::make_mut(generics).resolve(Arc::make_mut(&mut self.tokens), found, copies);
         if changed {
@@ -3676,7 +3677,7 @@ fn argument_spellings(tokens: &mut Vec<Tok>) -> bool {
     };
     // (C#'s `Main`, where the program has no `main`)
     let sharp = !tokens.windows(2).any(|w| is_word(&w[0].0, "main") && w[1].0 == Token::LParen);
-    let call = |name: &str, at: Span| vec![(Token::Identifier(name.to_string()), at), (Token::LParen, at), (Token::RParen, at)];
+    let call = |name: &str, at: Span| vec![(Token::Identifier(name.into()), at), (Token::LParen, at), (Token::RParen, at)];
     // (a program's own variable, struct or module named so)
     let own = |tokens: &[Tok], name: &str| tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "let" | "var" | "const" | "struct" | "class" | "fn" | "mut" | "mod")) && is_word(&w[1].0, name));
     let free: Vec<&str> = ["sys", "os", "process", "env"].into_iter().filter(|name| !own(tokens, name)).collect();
@@ -3688,7 +3689,7 @@ fn argument_spellings(tokens: &mut Vec<Tok>) -> bool {
             continue;
         };
         if name == "Main" && sharp && tokens[i + 1].0 == Token::LParen && matches!(&before, Some(Token::Identifier(w)) if w == "void" || w == "int") {
-            name = "main".to_string();
+            name = ("main").into();
             tokens[i].0 = Token::Identifier(name.clone());
         }
         if matches!(before, Some(Token::Dot | Token::ColonColon)) || name != "std" && name != "main" && !free.contains(&name.as_str()) {
@@ -3706,7 +3707,7 @@ fn argument_spellings(tokens: &mut Vec<Tok>) -> bool {
                     None
                 }
                 ("os", Token::Identifier(w)) if w == "Exit" && is(tokens, i + 3, Token::LParen) => {
-                    tokens.splice(i..i + 3, [(Token::Identifier("exit".to_string()), at)]);
+                    tokens.splice(i..i + 3, [(Token::Identifier(("exit").into()), at)]);
                     None
                 }
                 _ => None,
@@ -3757,7 +3758,7 @@ fn argument_spellings(tokens: &mut Vec<Tok>) -> bool {
     }
     // (Java's and C#'s, in a class: the program's calls it)
     if let Some((class, returns, at)) = in_class {
-        let word = |w: &str| (Token::Identifier(w.to_string()), at);
+        let word = |w: &str| (Token::Identifier(w.into()), at);
         let mark = |t: Token| (t, at);
         tokens.extend([word("fn"), word("main"), mark(Token::LParen), mark(Token::RParen)]);
         if returns {
@@ -3774,7 +3775,7 @@ fn argument_spellings(tokens: &mut Vec<Tok>) -> bool {
 
 /// The class that has the program's `static void main(...)` (Java; C#'s `Main`), if no function outside one is called
 /// that: its name, whether its `main` returns a number, and where that's written.
-fn main_in_class(tokens: &[Tok]) -> Option<(String, bool, Span)> {
+fn main_in_class(tokens: &[Tok]) -> Option<(Name, bool, Span)> {
     let is_main = |k: usize| (is_word(&tokens[k].0, "main") || is_word(&tokens[k].0, "Main")) && tokens.get(k + 1).is_some_and(|(t, _)| *t == Token::LParen);
     let named = crate::fast::any_at(tokens.len(), |k| k > 1 && is_main(k) && (is_word(&tokens[k - 2].0, "static") || is_word(&tokens[k - 2].0, "async")));
     if !named {
@@ -3852,7 +3853,7 @@ fn main_parameters(tokens: &mut Vec<Tok>, i: usize) -> bool {
         let Some((Token::Identifier(name), at)) = name else { continue };
         // (one the body has no use for isn't worked out)
         if tokens[open..end].iter().any(|(t, _)| is_word(t, &name)) {
-            let text = |w: &str| (Token::Identifier(w.to_string()), at);
+            let text = |w: &str| (Token::Identifier(w.into()), at);
             first.extend([text("let"), text(&name), (Token::Assign, at), text(function), (Token::LParen, at), (Token::RParen, at), (Token::SemiColon, at)]);
         }
     }
@@ -4006,7 +4007,7 @@ fn go_packages(tokens: &mut Vec<Tok>) {
         };
         let method = |receiver: &[Tok], name: &str, rest: &[Vec<Tok>]| {
             let mut out = group(receiver);
-            out.extend([(Token::Dot, at), (Token::Identifier(name.to_string()), at), (Token::LParen, at)]);
+            out.extend([(Token::Dot, at), (Token::Identifier(name.into()), at), (Token::LParen, at)]);
             for (n, part) in rest.iter().enumerate() {
                 if n > 0 {
                     out.push((Token::Comma, at));
@@ -4017,7 +4018,7 @@ fn go_packages(tokens: &mut Vec<Tok>) {
             out
         };
         let call = |name: &str, part: &[Tok]| {
-            let mut out = vec![(Token::Identifier(name.to_string()), at), (Token::LParen, at)];
+            let mut out = vec![(Token::Identifier(name.into()), at), (Token::LParen, at)];
             out.extend(part.iter().cloned());
             out.push((Token::RParen, end));
             out
@@ -4046,7 +4047,7 @@ fn go_packages(tokens: &mut Vec<Tok>) {
             ("slices", "Contains", [s, x]) => {
                 let mut out = vec![(Token::LParen, at)];
                 out.extend(group(x));
-                out.push((Token::Identifier("in".to_string()), at));
+                out.push((Token::Identifier(("in").into()), at));
                 out.extend(group(s));
                 out.push((Token::RParen, end));
                 out
@@ -4074,7 +4075,7 @@ fn go_packages(tokens: &mut Vec<Tok>) {
 ///   `-1`) a vector, `x.reshape1(n)`.
 ///
 /// Arrays of more than two dimensions are an error: Surf's have one or two.
-fn numpy_spellings(tokens: &mut Vec<Tok>, aliases: &[String], names: &[String], errors: &mut Vec<Diagnostic>) {
+fn numpy_spellings(tokens: &mut Vec<Tok>, aliases: &[Name], names: &[Name], errors: &mut Vec<Diagnostic>) {
     if aliases.is_empty() && names.is_empty() {
         return;
     }
@@ -4139,7 +4140,7 @@ fn numpy_spellings(tokens: &mut Vec<Tok>, aliases: &[String], names: &[String], 
         let head = match &tokens[i].0 {
             Token::Identifier(a) if aliases.contains(a) && !after_dot && tokens.get(i + 1).is_some_and(|t| t.0 == Token::Dot) => {
                 match (tokens.get(i + 2).map(|t| &t.0), tokens.get(i + 3).map(|t| &t.0), tokens.get(i + 4).map(|t| &t.0)) {
-                    (Some(Token::Identifier(l)), Some(Token::Dot), Some(Token::Identifier(f))) if l == "linalg" => Some((format!("linalg.{f}"), i + 5)),
+                    (Some(Token::Identifier(l)), Some(Token::Dot), Some(Token::Identifier(f))) if l == "linalg" => Some((Name::from(format!("linalg.{f}")), i + 5)),
                     (Some(Token::Identifier(f)), ..) => Some((f.clone(), i + 3)),
                     _ => None,
                 }
@@ -4156,8 +4157,8 @@ fn numpy_spellings(tokens: &mut Vec<Tok>, aliases: &[String], names: &[String], 
             }
             _ => None,
         };
-        let id = |s: &str| (Token::Identifier(s.to_string()), at);
-        let number = |n: &str| (Token::NumberLiteral(n.to_string()), at);
+        let id = |s: &str| (Token::Identifier(s.into()), at);
+        let number = |n: &str| (Token::NumberLiteral(n.into()), at);
         // `x.reshape((r, c))` and `x.reshape(n)`
         // a reduction as a method with an axis, `keepdims=` or `ddof=` (`m.sum(axis=0)`,
         // `m.mean(1)`, `v.std(ddof=1)`): the function for it (see `numpy_reduction`)
@@ -4236,7 +4237,7 @@ fn numpy_spellings(tokens: &mut Vec<Tok>, aliases: &[String], names: &[String], 
         };
         // (the values given, and those given by name: `dtype=float`)
         let mut args: Vec<Vec<Tok>> = Vec::new();
-        let mut named: Vec<(String, Vec<Tok>)> = Vec::new();
+        let mut named: Vec<(Name, Vec<Tok>)> = Vec::new();
         for part in all {
             match (part.first().map(|t| &t.0), part.get(1).map(|t| &t.0)) {
                 (Some(Token::Identifier(k)), Some(Token::Assign)) => named.push((k.clone(), part[2..].to_vec())),
@@ -4247,7 +4248,7 @@ fn numpy_spellings(tokens: &mut Vec<Tok>, aliases: &[String], names: &[String], 
         let kind = keyword("dtype").map(|v| dtype(&v).ok_or(v));
         let kind = match kind {
             Some(Err(v)) => {
-                let text: Vec<String> = v.iter().map(|t| match &t.0 { Token::Identifier(n) | Token::NumberLiteral(n) | Token::StringLiteral(n) => n.clone(), other => other.symbol().to_string() }).collect();
+                let text: Vec<Name> = v.iter().map(|t| match &t.0 { Token::Identifier(n) | Token::NumberLiteral(n) | Token::StringLiteral(n) => n.clone(), other => other.symbol().into() }).collect();
                 errors.push(Diagnostic::error(format!("numpy's dtype `{}` isn't one Surf has", text.join(""))).label(at, "here").help("a matrix or a vector holds bools, ints, floats or complex numbers: `dtype=bool`, `int`, `float` or `complex`"));
                 i += 1;
                 continue;
@@ -4369,7 +4370,7 @@ fn numpy_spellings(tokens: &mut Vec<Tok>, aliases: &[String], names: &[String], 
             }
             ("eye" | "identity", [n]) => Some(made_by("Matrix", kind.unwrap_or("float"), "eye", &[n.clone()])),
             ("arange", list) if (1..=3).contains(&list.len()) => {
-                let list: Vec<Vec<Tok>> = list.iter().map(|v| match kind { Some(k) => cast(v, k), None => v.clone() }).collect();
+                let list: Vec<Vec<Tok>> = list.iter().map(|v| match kind { Some(k) => cast(v, k), None => v.to_vec() }).collect();
                 Some(call(&format!("vector_arange{}", list.len()), &list))
             }
             ("linspace", [start, stop, rest @ ..]) if rest.len() <= 1 => {
@@ -4455,7 +4456,7 @@ fn numpy_reduction(name: &str, args: &[Vec<Tok>], at: Span, end: Span) -> Result
     }
     let mut values: Vec<Vec<Tok>> = Vec::new();
     let suffix = if keep {
-        values.push(axis.unwrap_or_else(|| vec![(Token::Identifier("MATRIX_MISSING".to_string()), at)]));
+        values.push(axis.unwrap_or_else(|| vec![(Token::Identifier(("MATRIX_MISSING").into()), at)]));
         "_kept"
     } else if let Some(axis) = axis {
         values.push(axis);
@@ -4466,9 +4467,9 @@ fn numpy_reduction(name: &str, args: &[Vec<Tok>], at: Span, end: Span) -> Result
         ""
     };
     if deviation && !suffix.is_empty() {
-        values.push(ddof.unwrap_or_else(|| vec![(Token::NumberLiteral("0".to_string()), at)]));
+        values.push(ddof.unwrap_or_else(|| vec![(Token::NumberLiteral(("0").into()), at)]));
     }
-    let mut out = vec![(Token::Identifier(format!("{name}{suffix}")), at), (Token::LParen, at)];
+    let mut out = vec![(Token::Identifier(format!("{name}{suffix}").into()), at), (Token::LParen, at)];
     for (n, value) in values.into_iter().enumerate() {
         if n > 0 {
             out.push((Token::Comma, at));
@@ -4576,14 +4577,14 @@ fn python_keywords(tokens: &mut Vec<Tok>) -> Vec<Diagnostic> {
             if let [(Token::Identifier(map), map_at), (Token::Dot, _), (Token::Identifier(get), _)] = &k[..]
                 && get == "get"
             {
-                let x = (Token::Identifier("key_value_".to_string()), at);
+                let x = (Token::Identifier(("key_value_").into()), at);
                 return vec![(Token::Pipe, at), x.clone(), (Token::Pipe, at), (Token::Identifier(map.clone()), *map_at), (Token::LBracket, at), x, (Token::RBracket, at)];
             }
             let lambda = matches!(k.first(), Some((Token::Pipe, _))) || matches!(k.first(), Some((Token::Identifier(w), _)) if w == "lambda");
             if lambda {
                 return k;
             }
-            let x = (Token::Identifier("key_value_".to_string()), at);
+            let x = (Token::Identifier(("key_value_").into()), at);
             let mut wrapped = vec![(Token::Pipe, at), x.clone(), (Token::Pipe, at)];
             wrapped.extend(k);
             wrapped.extend([(Token::LParen, at), x, (Token::RParen, at)]);
@@ -4608,7 +4609,7 @@ fn python_keywords(tokens: &mut Vec<Tok>) -> Vec<Diagnostic> {
             ("popitem", ..) if !last => "popitem_first",
             (other, ..) => other,
         };
-        let mut call = vec![(Token::Identifier(target.to_string()), at), (Token::LParen, tokens[i + 1].1)];
+        let mut call = vec![(Token::Identifier(target.into()), at), (Token::LParen, tokens[i + 1].1)];
         let mut values: Vec<Vec<Tok>> = positional;
         values.extend(key);
         values.extend(default);
@@ -4649,7 +4650,7 @@ fn predefined(target: Target) -> Vec<(&'static str, &'static str)> {
 /// A C macro: its parameters if it's function-like (`#define SQ(x) ...`), and what it stands for.
 #[derive(Debug, Clone)]
 struct Macro {
-    params: Option<Vec<String>>,
+    params: Option<Vec<Name>>,
     body: Vec<Tok>,
 }
 
@@ -4673,7 +4674,7 @@ enum Matcher {
     /// a token written as itself
     Token(Token),
     /// `$name:kind` (`expr`, `ident`, `ty`, `tt`, `literal`, `block`, ...)
-    Var(String, String),
+    Var(Name, Name),
     /// `$( ... ) sep op`: what's inside, any number of times (`*`), at least once (`+`) or at
     /// most once (`?`), separated by `sep`
     Repeat(Vec<Matcher>, Option<Token>, char),
@@ -4690,8 +4691,8 @@ struct Rule {
 /// repetition.
 #[derive(Debug, Clone)]
 enum Bound {
-    One(Vec<Tok>, String),
-    Many(Vec<HashMap<String, Bound>>),
+    One(Vec<Tok>, Name),
+    Many(Vec<HashMap<Name, Bound>>),
 }
 
 #[derive(Default)]
@@ -4700,17 +4701,17 @@ struct Pre {
     out: Vec<Tok>,
     errors: Vec<Diagnostic>,
     hit_unterminated_string: bool,
-    macros: HashMap<String, Macro>,
+    macros: HashMap<Name, Macro>,
     /// Those of the target, all that Surf's libraries know: a program's `#define count 7` isn't meant for them.
-    of_target: HashMap<String, Macro>,
-    rules: HashMap<String, Vec<Rule>>,
+    of_target: HashMap<Name, Macro>,
+    rules: HashMap<Name, Vec<Rule>>,
     /// files with `#pragma once`
     once: HashSet<PathBuf>,
     /// files imported (each is read once)
     imported: HashSet<PathBuf>,
     /// files being read (an include of one of them would never end)
     reading: Vec<PathBuf>,
-    modules: HashSet<String>,
+    modules: HashSet<Name>,
     /// what it imports from Python's modules of algorithms (see `algorithms.rs`)
     imports: super::algorithms::Imports,
     /// the main file's folder: other files are named from it
@@ -4730,15 +4731,15 @@ struct Pre {
     collections: bool,
     /// the names the program imports numpy as (`import numpy as np`), and the names it imports
     /// from it alone (`from numpy import zeros`): see `numpy_spellings`
-    numpy: Vec<String>,
-    numpy_names: Vec<String>,
+    numpy: Vec<Name>,
+    numpy_names: Vec<Name>,
     /// what's read of the libraries, if not all of each
     in_part: Option<super::libraries::Reading>,
 }
 
 /// A file read ahead of its import: its text, and its tokens as if the program were this file alone.
 struct Ahead {
-    text: String,
+    text: Name,
     /// the same as characters, a line ending after it, and where the line endings are
     chars: Vec<char>,
     ends: Vec<usize>,
@@ -4747,13 +4748,13 @@ struct Ahead {
     hit_unterminated_string: bool,
     /// the names in it, if they're all that may change it (a macro's, a file's): it has no directive and
     /// imports nothing
-    names: Option<HashSet<String>>,
+    names: Option<HashSet<Name>>,
 }
 
 /// The names in `tokens`, if nothing but one that's a macro's or a file's makes them anything else than
 /// they are (see `Ahead::names`).
-fn names_of_plain(tokens: &[Tok]) -> Option<HashSet<String>> {
-    let mut names: HashSet<String> = HashSet::default();
+fn names_of_plain(tokens: &[Tok]) -> Option<HashSet<Name>> {
+    let mut names: HashSet<Name> = HashSet::default();
     for (token, _) in tokens {
         match token {
             Token::Directive(_) | Token::Dollar => return None,
@@ -4846,7 +4847,7 @@ impl Pre {
         };
         self.sources.files[index].library = library;
         let (start, end) = (self.sources.files[index].start, self.sources.files[index].end);
-        let known = |name: &String| self.macros.contains_key(name) || self.modules.contains(name) || self.rules.contains_key(name);
+        let known = |name: &Name| self.macros.contains_key(name) || self.modules.contains(name) || self.rules.contains_key(name);
         let (mut tokens, errors, unterminated) = match ahead {
             Some(ahead) if ahead.names.as_ref().is_some_and(|names| !names.iter().any(known)) => {
                 self.whole.push((self.out.len(), start, ahead.tokens));
@@ -4947,7 +4948,7 @@ impl Pre {
                 let (tokens, errors, hit_unterminated_string) = lexed(&chars, 0);
                 let names = names_of_plain(&tokens);
                 let ends = crate::diagnostics::line_ends(&chars);
-                Some((named, path, Ahead { text, chars, ends, tokens, errors, hit_unterminated_string, names }))
+                Some((named, path, Ahead { text: text.into(), chars, ends, tokens, errors, hit_unterminated_string, names }))
             });
             read.collect::<Vec<_>>()
         });
@@ -5071,7 +5072,7 @@ impl Pre {
 
     /// `tokens` with the C macros in them replaced (and what they're replaced by, again), except
     /// those in `hide` (being replaced already).
-    fn expand(&mut self, tokens: &[Tok], hide: &HashSet<String>, depth: usize) -> Vec<Tok> {
+    fn expand(&mut self, tokens: &[Tok], hide: &HashSet<Name>, depth: usize) -> Vec<Tok> {
         let mut out = Vec::new();
         let mut i = 0;
         while i < tokens.len() {
@@ -5232,7 +5233,7 @@ impl Pre {
                 // OpenMP's `#pragma omp parallel for ...`: `__sf_omp(parallel for ...)`, for what
                 // follows it (see `parallel_spellings`)
                 if active && line.first().is_some_and(|(t, _)| is_word(t, "omp")) {
-                    self.out.push((Token::Identifier("__sf_omp".to_string()), span));
+                    self.out.push((Token::Identifier(("__sf_omp").into()), span));
                     self.out.push((Token::LParen, span));
                     self.out.extend(line[1..].iter().cloned());
                     self.out.push((Token::RParen, whole));
@@ -5243,7 +5244,7 @@ impl Pre {
                     [(Token::StringLiteral(text), _)] => text.clone(),
                     _ => {
                         let text: String = self.sources.text[span.end..whole.end].iter().collect();
-                        text.trim().to_string()
+                        text.trim().into()
                     }
                 };
                 self.errors.push(Diagnostic::error(message).label(whole, "`#error`"));
@@ -5308,7 +5309,7 @@ impl Pre {
                     _ => (None, i + 1),
                 };
                 let value = name.is_some_and(|n| self.macros.contains_key(&n));
-                tokens.push((Token::NumberLiteral(if value { "1" } else { "0" }.to_string()), line[i].1));
+                tokens.push((Token::NumberLiteral((if value { "1" } else { "0" }).into()), line[i].1));
                 i = next;
                 continue;
             }
@@ -5378,10 +5379,10 @@ impl Pre {
         }
         let text = match self.ahead.get(&canonical) {
             Some(ahead) => ahead.text.clone(),
-            None => match crate::incremental::read(&canonical) {
+            None => (match crate::incremental::read(&canonical) {
                 Ok(text) => text,
                 Err(_) => return false,
-            },
+            }).into(),
         };
         let name = self.shown_name(&canonical);
         crate::incremental::file(&name, &canonical);
@@ -5418,7 +5419,7 @@ impl Pre {
     /// Whether the module `names` name, imported in folder `dir`, is Surf's own: not where the program has a file of that
     /// name there, which is the one meant, as in Python. (But a `random.sf` that imports `random` doesn't mean itself, nor
     /// is a file with a `main` one to import: that's another program, which happens to have the name.)
-    fn surfs_own(&self, names: &[String], dir: &Path) -> bool {
+    fn surfs_own(&self, names: &[Name], dir: &Path) -> bool {
         let theirs = |name: &str| {
             let file = dir.join(name).with_extension("sf");
             let mains = |text: String| {
@@ -5462,7 +5463,7 @@ impl Pre {
                         break;
                     }
                 }
-                let names: Vec<String> = names.into_iter().skip_while(|n| matches!(n.as_str(), "crate" | "self" | "super")).collect();
+                let names: Vec<Name> = names.into_iter().skip_while(|n| matches!(n.as_str(), "crate" | "self" | "super")).collect();
                 let span = Span::new(at.start, tokens[end.min(tokens.len() - 1)].1.end);
                 // Rust's own library: nothing to read (nor rayon's, Surf's own: see `threads.sf`)
                 // (nor num-bigint's, Surf's own big integers: see `bignum.sf`)
@@ -5518,16 +5519,16 @@ impl Pre {
                             if numpy {
                                 self.numpy.push(alias);
                             } else if built_in {
-                                self.imports.modules.push((alias, names.join(".")));
+                                self.imports.modules.push((alias, names.join(".").into()));
                             } else {
                                 self.modules.insert(alias);
                             }
                         }
                         k += 2;
                     } else if numpy {
-                        self.numpy.push("numpy".to_string());
+                        self.numpy.push(("numpy").into());
                     } else if built_in {
-                        self.imports.modules.push((names.join("."), names.join(".")));
+                        self.imports.modules.push((names.join(".").into(), names.join(".").into()));
                     }
                     let base = names.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
                     if !built_in {
@@ -5611,9 +5612,10 @@ impl Pre {
                     self.errors.push(Diagnostic::error("expected the file this imports from").label(at, "an import"));
                     return k;
                 };
-                let (file, written) = if Path::new(&written).extension().is_some() { (dir.join(&written), written) } else { (dir.join(format!("{written}.sf")), format!("{written}.sf")) };
+                let written = if Path::new(&*written).extension().is_some() { written } else { format!("{written}.sf").into() };
+                let file = dir.join(written);
                 if let Some(stem) = file.file_stem() {
-                    self.modules.insert(stem.to_string_lossy().to_string());
+                    self.modules.insert((&*stem.to_string_lossy()).into());
                 }
                 self.import_file(&[file], &written, Span::new(at.start, file_at.end));
                 let mut next = k + 1;
@@ -5697,19 +5699,19 @@ impl Pre {
     }
 
     /// The rules of a `macro_rules!` (the tokens inside its braces).
-    fn rules_of(&self, tokens: &[Tok]) -> Result<Vec<Rule>, (String, Option<Span>)> {
+    fn rules_of(&self, tokens: &[Tok]) -> Result<Vec<Rule>, (Name, Option<Span>)> {
         let mut rules = Vec::new();
         let mut i = 0;
         while i < tokens.len() {
             let Some((pattern, after)) = group(tokens, i) else {
-                return Err(("expected a rule: `(pattern) => { ... }`".to_string(), Some(tokens[i].1)));
+                return Err((("expected a rule: `(pattern) => { ... }`").into(), Some(tokens[i].1)));
             };
             let arrow = matches!((tokens.get(after), tokens.get(after + 1)), (Some((Token::Assign, _)), Some((Token::Greater, _))));
             if !arrow {
-                return Err(("expected `=>` after a rule's pattern".to_string(), tokens.get(after).map(|(_, s)| *s)));
+                return Err((("expected `=>` after a rule's pattern").into(), tokens.get(after).map(|(_, s)| *s)));
             }
             let Some((body, next)) = group(tokens, after + 2) else {
-                return Err(("expected the rule's body in braces after `=>`".to_string(), tokens.get(after + 2).map(|(_, s)| *s)));
+                return Err((("expected the rule's body in braces after `=>`").into(), tokens.get(after + 2).map(|(_, s)| *s)));
             };
             rules.push(Rule { pattern: matchers(&pattern)?, body });
             i = next;
@@ -5718,7 +5720,7 @@ impl Pre {
             }
         }
         if rules.is_empty() {
-            return Err(("a `macro_rules!` needs a rule".to_string(), None));
+            return Err((("a `macro_rules!` needs a rule").into(), None));
         }
         Ok(rules)
     }
@@ -5729,7 +5731,7 @@ fn count(n: usize) -> String {
 }
 
 /// A `macro_rules!` pattern's parts.
-fn matchers(tokens: &[Tok]) -> Result<Vec<Matcher>, (String, Option<Span>)> {
+fn matchers(tokens: &[Tok]) -> Result<Vec<Matcher>, (Name, Option<Span>)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
@@ -5742,7 +5744,7 @@ fn matchers(tokens: &[Tok]) -> Result<Vec<Matcher>, (String, Option<Span>)> {
                 }
                 (Some((Token::LParen, _)), _, _) => {
                     let Some((inner, after)) = group(tokens, i + 1) else {
-                        return Err(("`$(` isn't closed".to_string(), Some(tokens[i].1)));
+                        return Err((("`$(` isn't closed").into(), Some(tokens[i].1)));
                     };
                     let op = |t: Option<&Tok>| match t.map(|(t, _)| t) {
                         Some(Token::Star) => Some('*'),
@@ -5754,14 +5756,14 @@ fn matchers(tokens: &[Tok]) -> Result<Vec<Matcher>, (String, Option<Span>)> {
                         Some(op) => (None, op, after + 1),
                         None => match op(tokens.get(after + 1)) {
                             Some(op) => (tokens.get(after).map(|(t, _)| t.clone()), op, after + 2),
-                            None => return Err(("expected `*`, `+` or `?` after `$( ... )`".to_string(), tokens.get(after).map(|(_, s)| *s))),
+                            None => return Err((("expected `*`, `+` or `?` after `$( ... )`").into(), tokens.get(after).map(|(_, s)| *s))),
                         },
                     };
                     out.push(Matcher::Repeat(matchers(&inner)?, sep, op));
                     i = next;
                     continue;
                 }
-                _ => return Err(("expected `$name:kind` or `$( ... )`".to_string(), Some(tokens[i].1))),
+                _ => return Err((("expected `$name:kind` or `$( ... )`").into(), Some(tokens[i].1))),
             }
         }
         out.push(Matcher::Token(tokens[i].0.clone()));
@@ -5771,7 +5773,7 @@ fn matchers(tokens: &[Tok]) -> Result<Vec<Matcher>, (String, Option<Span>)> {
 }
 
 /// The variables of a pattern (inside repetitions too).
-fn variables(pattern: &[Matcher], out: &mut Vec<String>) {
+fn variables(pattern: &[Matcher], out: &mut Vec<Name>) {
     for m in pattern {
         match m {
             Matcher::Var(name, _) => out.push(name.clone()),
@@ -5783,7 +5785,7 @@ fn variables(pattern: &[Matcher], out: &mut Vec<String>) {
 
 /// Match `pattern` against `input` from `pos`, binding its variables; `follow` is the token that
 /// comes after it (an expression stops there). Returns where the match ends.
-fn matches(pattern: &[Matcher], input: &[Tok], mut pos: usize, bound: &mut HashMap<String, Bound>, follow: Option<&Token>) -> Option<usize> {
+fn matches(pattern: &[Matcher], input: &[Tok], mut pos: usize, bound: &mut HashMap<Name, Bound>, follow: Option<&Token>) -> Option<usize> {
     for (k, m) in pattern.iter().enumerate() {
         // what comes after this part: the next token written in the pattern, or what follows it
         let next = match pattern.get(k + 1) {
@@ -5886,7 +5888,7 @@ fn fragment(kind: &str, input: &[Tok], pos: usize, follow: Option<&Token>) -> Op
 }
 
 /// A rule's `body` with its variables replaced by what they matched (`bound`), placed at `span`.
-fn transcribe(body: &[Tok], bound: &HashMap<String, Bound>, span: Span) -> Result<Vec<Tok>, String> {
+fn transcribe(body: &[Tok], bound: &HashMap<Name, Bound>, span: Span) -> Result<Vec<Tok>, String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < body.len() {

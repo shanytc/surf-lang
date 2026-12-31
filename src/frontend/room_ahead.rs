@@ -5,6 +5,7 @@
 //! Only where the loop adds in every round and does nothing else with the list: one emptied again and again as it
 //! fills up needs room for a part of them.
 
+use crate::frontend::names::Name;
 use super::ast::{Expr, Literal};
 use super::ir::IRNode;
 use super::structs::Defs;
@@ -17,7 +18,7 @@ pub const ROOM: &str = "__room__";
 /// What's to be run before `s`, if it's such a loop: a call of [`ROOM`] for each list it fills.
 pub fn before(s: &IRNode, types: &Types, defs: &Defs) -> Vec<IRNode> {
     let IRNode::Loop { cond: Some(cond), body, step } = s else { return Vec::new() };
-    let mut lists: Vec<(&String, i64)> = Vec::new();
+    let mut lists: Vec<(&Name, i64)> = Vec::new();
     for s in body {
         if let Some(list) = added_to(s) {
             match lists.iter_mut().find(|(v, _)| *v == list) {
@@ -44,13 +45,13 @@ pub fn before(s: &IRNode, types: &Types, defs: &Defs) -> Vec<IRNode> {
         .into_iter()
         .map(|(list, times)| {
             let many = if times == 1 { rounds.clone() } else { Expr::Binary { left: rounds.clone().into(), op: Token::Star, right: Expr::Literal(Literal::Int(times)).into() } };
-            IRNode::Eval(Expr::Method { receiver: Expr::Variable(list.clone()).into(), method: ROOM.to_string(), args: vec![many] })
+            IRNode::Eval(Expr::Method { receiver: Expr::Variable(list.clone()).into(), method: ROOM.into(), args: vec![many] })
         })
         .collect()
 }
 
 /// The list a statement adds one value to.
-fn added_to(s: &IRNode) -> Option<&String> {
+fn added_to(s: &IRNode) -> Option<&Name> {
     let IRNode::Eval(e) = s else { return None };
     let Expr::Method { receiver, method, args } = plain(e) else { return None };
     match plain(receiver) {

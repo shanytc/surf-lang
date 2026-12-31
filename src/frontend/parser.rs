@@ -11,6 +11,7 @@
 //!
 //! Types are checked once the whole program is read (see `typecheck`).
 
+use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet, Pieces};
 use std::collections::VecDeque;
 
@@ -94,10 +95,10 @@ pub(crate) fn type_named(name: &str) -> Option<Type> {
 /// The name C's `typedef` gives a vector, and its type written as Surf's (`Simd<i32, 4>`), from the
 /// typedef's words after `typedef`: `int v4si __attribute__((vector_size(16)))`. The size is in
 /// bytes; a lane's type is a number's (`float` is C's: 4 bytes).
-fn c_vector(written: &[Token]) -> Option<(String, Vec<Token>)> {
+fn c_vector(written: &[Token]) -> Option<(Name, Vec<Token>)> {
     let at = written.iter().position(|t| matches!(t, Token::Identifier(w) if w == "__attribute__"))?;
     let Token::Identifier(name) = written.get(at.checked_sub(1)?)? else { return None };
-    let words: Vec<String> = written[..at - 1].iter().map(|t| if let Token::Identifier(w) = t { Some(w.clone()) } else { None }).collect::<Option<_>>()?;
+    let words: Vec<Name> = written[..at - 1].iter().map(|t| if let Token::Identifier(w) = t { Some(w.clone()) } else { None }).collect::<Option<_>>()?;
     // (C's `float` is 4 bytes: what a C programmer writing this typedef means, though Surf's own
     // `float` is 8)
     let lane = match words.as_slice() {
@@ -111,7 +112,7 @@ fn c_vector(written: &[Token]) -> Option<(String, Vec<Token>)> {
     })?;
     let lanes = size / super::vectors::lane_bytes(&lane)?;
     let lane_word = super::vectors::lane_name(&lane).to_string();
-    Some((name.clone(), vec![Token::Identifier("Simd".to_string()), Token::Less, Token::Identifier(lane_word), Token::Comma, Token::NumberLiteral(lanes.to_string()), Token::Greater]))
+    Some((name.clone(), vec![Token::Identifier(("Simd").into()), Token::Less, Token::Identifier(lane_word.into()), Token::Comma, Token::NumberLiteral(lanes.to_string().into()), Token::Greater]))
 }
 
 /// Whether C format `text` shows a float (`%f`, `%e`, `%g`, `%a`) and is written with `%`s only.
@@ -139,7 +140,7 @@ const TYPES_HELP: &str =
 const C_NUMBER_WORDS: &[&str] = &["unsigned", "signed", "long", "short", "int", "char"];
 
 /// The type C's `words` name together (the first is `unsigned`, `signed`, `long` or `short`).
-fn c_number_type(words: &[String]) -> Type {
+fn c_number_type(words: &[Name]) -> Type {
     let has = |word: &str| words.iter().any(|w| w == word);
     let unsigned = has("unsigned");
     if has("char") {
@@ -203,13 +204,13 @@ const STATEMENT_STARTS: &[&str] = &[
 /// A call, kept until every function is known so its argument count can be checked.
 #[derive(Debug, Clone)]
 struct CallSite {
-    name: String,
+    name: Name,
     args: usize,
     span: Span,
     /// its result is used (it's not a statement of its own)
     used: bool,
     /// the function it's in
-    from: String,
+    from: Name,
     /// how many checks were noted when the call had been read: those of its values are the
     /// last ones before that
     checks: usize,
@@ -221,14 +222,14 @@ struct CallSite {
 const NEVER_BACK: [&str; 7] = ["exit", "abort", "_exit", "_Exit", "quick_exit", "ExitProcess", "__sf_exit"];
 
 /// Whether function `name` never comes back: it ends with one that doesn't, and has no `return`.
-fn never_back(name: &str, nodes: &[IRNode], seen: &mut Vec<String>) -> bool {
+fn never_back(name: &str, nodes: &[IRNode], seen: &mut Vec<Name>) -> bool {
     if NEVER_BACK.contains(&name) {
         return true;
     }
     if seen.iter().any(|s| s == name) {
         return false;
     }
-    seen.push(name.to_string());
+    seen.push(name.into());
     let body = nodes.iter().find_map(|node| match node {
         IRNode::Function { name: n, body, .. } if n == name => Some(body),
         _ => None,
@@ -336,14 +337,14 @@ struct LastCall {
 /// A variable in scope: its IR name and where it was declared.
 #[derive(Debug, Clone)]
 struct Var {
-    ir: String,
+    ir: Name,
     span: Span,
 }
 
 /// A `{ ... }` block (or a function's top level, or a `for` header): the variables declared in it.
 #[derive(Debug, Clone, Default)]
 struct Scope {
-    vars: HashMap<String, Var>,
+    vars: HashMap<Name, Var>,
     /// indexes into `Parser::decls`
     decls: Vec<usize>,
 }
@@ -351,7 +352,7 @@ struct Scope {
 /// A declaration in the current function, kept to explain uses that can't see it.
 #[derive(Debug, Clone)]
 struct Decl {
-    name: String,
+    name: Name,
     span: Span,
     /// where its block ends (`usize::MAX` while the block is open)
     scope_end: usize,
@@ -444,7 +445,7 @@ fn by_one(iterable: Iterable) -> Result<(Expr, Stop, bool), Iterable> {
 #[derive(Debug, Clone, Default)]
 struct Mutability {
     /// read-only (`const`, `imut`, `enum`, `: const`, `as const`): where that's written, and how
-    readonly: Option<(Span, String)>,
+    readonly: Option<(Span, Name)>,
     /// `mut`: can change (as every variable can by default)
     mutable: Option<Span>,
     /// C's `const int *p`: what the pointer points to is read-only (where the `const` is)
@@ -474,18 +475,18 @@ pub struct Parser {
     peeked: VecDeque<(Token, Span)>,
     /// where the previous token ended (a missing `;` goes there)
     prev_end: usize,
-    pub functions: HashMap<String, (Vec<(String, Type)>, Type)>, // function name -> (params, return type)
+    pub functions: HashMap<Name, (Vec<(Name, Type)>, Type)>, // function name -> (params, return type)
     /// where each function's name is written in its definition
-    function_spans: HashMap<String, Span>,
+    function_spans: HashMap<Name, Span>,
     /// each function and method: its IR name, and where that, its `{` (or `:`) and the end of its body
     /// are (see `incremental`)
-    pub written: Vec<(String, usize, usize, usize)>,
-    function_info: HashMap<String, FuncInfo>,
+    pub written: Vec<(Name, usize, usize, usize)>,
+    function_info: HashMap<Name, FuncInfo>,
     /// every variable (by IR name): its name as written and how its type is given
-    vars: HashMap<String, VarInfo>,
+    vars: HashMap<Name, VarInfo>,
     /// type checks, run once the whole program is read
     checks: Pieces<Check>,
-    current_func: Option<String>, // the current function being parsed
+    current_func: Option<Name>, // the current function being parsed
     /// the return type of the current function
     return_type: Type,
     /// the current function's return type isn't written (`fn f()`, `def f()`): a `return` with a
@@ -496,21 +497,21 @@ pub struct Parser {
     /// every declaration in the current function
     decls: Vec<Decl>,
     /// each function's declarations, once it's parsed
-    func_decls: HashMap<String, Vec<Decl>>,
+    func_decls: HashMap<Name, Vec<Decl>>,
     /// how many variables of the current function have each name (to give each its own IR name)
-    name_counts: HashMap<String, usize>,
+    name_counts: HashMap<Name, usize>,
     /// hidden variables made for `for ... in` loops in the current function
     hidden_count: usize,
     /// the loop's names given a tuple's values (`for i, (a, b) in ...`: see `parser::tuples`),
     /// and how many such loops there have been (each one's value has a name of its own)
-    loop_pattern: Vec<(usize, Vec<(String, Span)>)>,
+    loop_pattern: Vec<(usize, Vec<(Name, Span)>)>,
     part_count: usize,
     /// `for ... in` loop variables (by IR name): their name as written and where; they can't be assigned
-    loop_vars: HashMap<String, (String, Span)>,
+    loop_vars: HashMap<Name, (Name, Span)>,
     /// the loops around the current statement, innermost last, with their labels
-    loops: Vec<Option<String>>,
+    loops: Vec<Option<Name>>,
     /// parameters declared `const T *p` (C), by IR name: what they point to can't be written
-    const_pointees: HashMap<String, Span>,
+    const_pointees: HashMap<Name, Span>,
     /// the `const` of a `const T *p` declaration being read (see `const_pointees`)
     pending_pointee: Option<Span>,
     /// a C header in parentheses was just read (`if (x)`, `while (x)`, `for (;;)`) and one
@@ -521,13 +522,13 @@ pub struct Parser {
     /// how many brackets (`(`, `[`) the current expression is inside
     nesting: usize,
     /// uses of names that weren't declared (yet): (function, name, where), checked at the end
-    undeclared: Vec<(String, String, Span)>,
+    undeclared: Vec<(Name, String, Span)>,
     calls: Vec<CallSite>,
     /// where each function the program calls that isn't its own is first called (`sorted`,
     /// `printf`): one that's neither Surf's nor the C library's is an error, see `unknown_calls`
-    foreign_calls: HashMap<String, Span>,
+    foreign_calls: HashMap<Name, Span>,
     /// the source file's name, for the locations of run-time errors (`prog.sf:12:9`)
-    file: String,
+    file: Name,
     /// this is the runtime itself (see `runtime`), whose names start with `__sf_`
     is_runtime: bool,
     /// the runtime again, which a test of the compiler's has found to have no errors: not looked for
@@ -539,29 +540,29 @@ pub struct Parser {
     pub defs: Defs,
     /// names of structs and traits, found before parsing (see `items::prescan`), so a struct can
     /// be used above its declaration
-    struct_names: HashSet<String>,
-    trait_names: HashSet<String>,
+    struct_names: HashSet<Name>,
+    trait_names: HashSet<Name>,
     /// C's `typedef struct Tag {...} Name`: `Tag` -> `Name`
-    struct_aliases: HashMap<String, String>,
+    struct_aliases: HashMap<Name, Name>,
     /// other names for types (`typedef float Meters;`, `type Meters = float;`, `using`), found
     /// before parsing (see `items::prescan`), and those defined through themselves
-    aliases: HashMap<String, Type>,
-    alias_cycles: HashSet<String>,
+    aliases: HashMap<Name, Type>,
+    alias_cycles: HashSet<Name>,
     /// where each alias is declared
-    alias_spans: HashMap<String, Span>,
+    alias_spans: HashMap<Name, Span>,
     /// new types (Go's `type Meters float`), which are kept as structs
-    newtype_names: HashSet<String>,
+    newtype_names: HashSet<Name>,
     /// the program's enums, found before parsing (see `enums::prescan_enums`): each one's values,
     /// and for each value's name the enums that have it (`Red` alone names `Color::Red`)
-    enum_infos: HashMap<String, enums::EnumInfo>,
-    variant_owners: HashMap<String, Vec<String>>,
+    enum_infos: HashMap<Name, enums::EnumInfo>,
+    variant_owners: HashMap<Name, Vec<Name>>,
     /// the names C's `enum { A, B };` gives to ints
-    enum_constants: HashMap<String, i64>,
+    enum_constants: HashMap<Name, i64>,
     /// reading the one statement of a `match`'s case (`1 => return 2,`): a `,` ends it
     in_arm: bool,
     /// the optionals (IR names of variables declared as one) that hold something where the code
     /// being read is: a condition around says so (`if x != null { ... }`)
-    narrowed: Vec<String>,
+    narrowed: Vec<Name>,
     /// statements to run before the statement being read: a `match` used as a value whose cases
     /// are blocks (see `matching::match_value`)
     hoisted: Vec<IRNode>,
@@ -581,33 +582,33 @@ pub struct Parser {
     case_value: bool,
     /// names of every function and method, found before parsing: `x.sqrt()` is Rust's float method
     /// only if no struct has a method `sqrt`
-    method_names: HashSet<String>,
+    method_names: HashSet<Name>,
     /// what `Self` is: the struct or trait whose body is being read
     self_type: Option<Type>,
     /// methods written in `impl Trait for Struct` blocks: (struct, trait, method, where), each
     /// checked to be one of the trait's
-    impl_methods: Vec<(String, String, String, Span)>,
+    impl_methods: Vec<(Name, String, String, Span)>,
     /// global variables by name (see `GLOBAL_PREFIX`), and the names of those declared anywhere
     /// in the file (found before parsing, so a function can use one declared below it)
-    globals: HashMap<String, Var>,
-    global_names: HashSet<String>,
+    globals: HashMap<Name, Var>,
+    global_names: HashSet<Name>,
     /// the names of the program's functions, declared anywhere (read ahead, as `global_names`
     /// are): one that isn't a variable where it's written is the function, as a value
-    pub(crate) function_names: HashSet<String>,
+    pub(crate) function_names: HashSet<Name>,
     /// lambdas read so far (each one's function is named by its number), the functions made of
     /// them, and what's known of how their variables are used (see `lambdas.rs`)
     lambda_count: usize,
     /// the calls (their place among `calls`) that are a lambda's value (`|| work(5)`), with the
     /// lambda: one of a function that gives nothing makes the lambda give nothing
-    lambda_values: Vec<(usize, String)>,
+    lambda_values: Vec<(usize, Name)>,
     /// the lambdas made so
-    void_lambdas: HashSet<String>,
+    void_lambdas: HashSet<Name>,
     /// the functions that end with the call of one that gives nothing, where what they give is expected: the
     /// two, and where the call is written
-    void_lasts: Vec<(String, String, Span)>,
+    void_lasts: Vec<(Name, String, Span)>,
     /// C11's `_Atomic int` variables (C++'s `std::atomic<int>`): each use one atomic step (see
     /// `rewrite_atomics`)
-    atomic_vars: HashSet<String>,
+    atomic_vars: HashSet<Name>,
     lifted: Vec<IRNode>,
     lifted_flows: Pieces<Flow>,
     /// the lambda being read is what a value is piped into (`x |> |v| v * 2 |> print`): its
@@ -615,7 +616,7 @@ pub struct Parser {
     stage_lambda: bool,
     /// in a call's arguments: the names standing for the arguments written `_`, which make the
     /// call a function of them (`add(5, _)`), each with where it's written
-    holes: Option<Vec<(String, Span)>>,
+    holes: Option<Vec<(Name, Span)>>,
     /// the lambda being read is a function written inside another, Python's way: its body is
     /// the lines indented under its `:`
     def_block: bool,
@@ -623,27 +624,27 @@ pub struct Parser {
     /// without types are made with (see `generics`): what was found, each call by the function
     /// it's in and where it's written
     probing: bool,
-    probed: Vec<(String, usize, String, Vec<String>)>,
+    probed: Vec<(Name, usize, Name, Vec<Name>)>,
     /// (and the copies of generics it turns out to need: a `List<int>` for an array that grows)
-    probed_copies: Vec<String>,
+    probed_copies: Vec<Name>,
     /// each `x.name(...)` read: the function it's in, and which of the checks is its own
-    pub(crate) method_sites: Vec<(String, usize)>,
+    pub(crate) method_sites: Vec<(Name, usize)>,
     /// uses of globals declared below them: checked to be declared once the file is read
-    global_uses: Vec<(String, String, Span)>,
+    global_uses: Vec<(Name, String, Span)>,
     /// what sets each global, in order (the body of `GLOBALS_FUNCTION`)
     global_inits: Vec<IRNode>,
     /// set while a global declaration is read
     at_top_level: bool,
     /// read-only variables with an int written in the code (by IR name): usable as array sizes
-    constants: HashMap<String, i64>,
+    constants: HashMap<Name, i64>,
     /// set while a `var` declaration is read: Go's `var a [10]int` writes the type after the name
     go_var: bool,
     /// the method being read, and the IR name of its `self` (none in a `static` one)
     method: Option<items::MethodCtx>,
-    self_var: Option<String>,
+    self_var: Option<Name>,
     /// what each struct's methods can use by name alone, without `self.` (C++, Java): its fields and
     /// methods, found by reading the program once before (see `items::members_of`)
-    class_members: HashMap<String, items::ClassMembers>,
+    class_members: HashMap<Name, items::ClassMembers>,
     /// set while the program is read the first time, to find `class_members`
     first_pass: bool,
     /// Whether the bodies of the libraries' functions say nothing a read for the generics' copies looks for
@@ -651,7 +652,7 @@ pub struct Parser {
     written_out: bool,
     /// fields made by assigning to them in a constructor (Python's `self.x = x`): (struct, field,
     /// where), in order; each becomes a field unless the struct declares it (see `resolve_defs`)
-    assigned_fields: Vec<(String, String, Span)>,
+    assigned_fields: Vec<(Name, String, Span)>,
     /// what each function does with its variables, in order (see `typecheck::Flow`)
     flows: Pieces<Flow>,
     /// set by a block opened with `:` (Python): how far its header's line is indented (its lines
@@ -697,10 +698,10 @@ pub struct Parser {
     set_wanted: Option<bool>,
     /// each variable of a function around a lambda that the lambda gives a value (the lambda,
     /// the variable, where): checked for threads changing what others use (see `races`)
-    lambda_writes: Vec<(String, String, Span)>,
+    lambda_writes: Vec<(Name, String, Span)>,
     /// where this parser reads functions ahead of their turn (see `ahead.rs`): the program's functions by
     /// where they start, and where the part it reads does
-    before: Option<(std::sync::Arc<HashMap<String, usize>>, usize)>,
+    before: Option<(std::sync::Arc<HashMap<Name, usize>>, usize)>,
 }
 
 /// A value being piped (`value |> ...`): what `_` is replaced by (the value itself, or the hidden
@@ -762,8 +763,8 @@ impl Parser {
         for s in &self.defs.structs {
             let said = reading.said(s.name.split('<').next().unwrap_or(&s.name));
             if !said.is_empty() {
-                let body = vec![IRNode::Call { name: format!("{}{said}", super::generics::UNWRITTEN), args: Vec::new() }];
-                ir.push(IRNode::Function { name: super::structs::method_function(&s.name, "__unread__"), params: Vec::new(), return_type: Type::Void, body });
+                let body = vec![IRNode::Call { name: format!("{}{said}", super::generics::UNWRITTEN).into(), args: Vec::new() }];
+                ir.push(IRNode::Function { name: super::structs::method_function(&s.name, "__unread__").into(), params: Vec::new(), return_type: Type::Void, body });
             }
         }
     }
@@ -814,7 +815,7 @@ impl Parser {
             undeclared: Vec::new(),
             calls: Vec::new(),
             foreign_calls: HashMap::default(),
-            file: "input.sf".to_string(),
+            file: ("input.sf").into(),
             is_runtime: false,
             trusted: false,
             errors: Vec::new(),
@@ -895,7 +896,7 @@ impl Parser {
     /// Name the source file, for the locations in run-time errors (`prog.sf:12:9`); `input.sf`
     /// if not named.
     pub fn named(mut self, file: &str) -> Self {
-        self.file = file.to_string();
+        self.file = file.into();
         let main = self.lexer.sources.main;
         if let Some(f) = std::sync::Arc::make_mut(&mut self.lexer.sources).files.get_mut(main) {
             f.name = file.to_string();
@@ -913,7 +914,7 @@ impl Parser {
     fn binary(&self, left: impl std::convert::Into<Part<Expr>>, op: Token, right: impl std::convert::Into<Part<Expr>>, op_span: Span) -> Expr {
         let divides = matches!(op, Token::Slash | Token::IntDiv | Token::Percent);
         let expr = bin(left, op, right);
-        if divides { Expr::At { expr: Part::new(expr), at: self.location(op_span.start) } } else { expr }
+        if divides { Expr::At { expr: Part::new(expr), at: self.location(op_span.start).into() } } else { expr }
     }
 
     /// The operator at the current token, if it's one of `ops`: `div` (a word) is integer
@@ -975,12 +976,12 @@ impl Parser {
         if !self.global_inits.is_empty() {
             // sets the globals, top to bottom; `main` calls it first (see `lower`)
             let body = std::mem::take(&mut self.global_inits);
-            nodes.push(IRNode::Function { name: GLOBALS_FUNCTION.to_string(), params: Vec::new(), return_type: Type::Void, body });
-            self.functions.insert(GLOBALS_FUNCTION.to_string(), (Vec::new(), Type::Void));
+            nodes.push(IRNode::Function { name: GLOBALS_FUNCTION.into(), params: Vec::new(), return_type: Type::Void, body });
+            self.functions.insert(GLOBALS_FUNCTION.into(), (Vec::new(), Type::Void));
         }
         // globals used above their declaration must be declared after all
         for (func, source, span) in std::mem::take(&mut self.global_uses) {
-            if !self.globals.contains_key(&source) {
+            if !self.globals.contains_key(source.as_str()) {
                 self.undeclared.push((func, source, span));
             }
         }
@@ -1010,8 +1011,8 @@ impl Parser {
                         && generics.is_function(&format!("array_{method}"))
                     {
                         let copy = super::types::array_function(&element, method);
-                        if !self.probed_copies.contains(&copy) {
-                            self.probed_copies.push(copy);
+                        if !self.probed_copies.contains(&Name::from(&copy)) {
+                            self.probed_copies.push(copy.into());
                         }
                     }
                     // (two `Counter`s added or taken from each other, `a + b`: see `maps::brackets`)
@@ -1021,8 +1022,8 @@ impl Parser {
                         && key != super::types::Ty::Unknown
                     {
                         let copy = format!("{}<{}>", if *op == Token::Plus { "map_counter_add" } else { "map_counter_sub" }, super::types::generic_arg(&key));
-                        if !self.probed_copies.contains(&copy) {
-                            self.probed_copies.push(copy);
+                        if !self.probed_copies.contains(&Name::from(&copy)) {
+                            self.probed_copies.push(copy.into());
                         }
                     }
                     // (two arrays put together, `a + b`: the list of each's values, see `maps::brackets`)
@@ -1032,8 +1033,8 @@ impl Parser {
                         && a != super::types::Ty::Unknown
                     {
                         for copy in [super::types::array_function(&a, "to_vec"), format!("List<{}>", super::types::generic_arg(&a))] {
-                            if !self.probed_copies.contains(&copy) {
-                                self.probed_copies.push(copy);
+                            if !self.probed_copies.contains(&Name::from(&copy)) {
+                                self.probed_copies.push(copy.into());
                             }
                         }
                     }
@@ -1099,7 +1100,7 @@ impl Parser {
                         let mine = std::mem::replace(body, runtime_body);
                         body.extend(mine);
                     }
-                    _ => nodes.push(IRNode::Function { name: GLOBALS_FUNCTION.to_string(), params: Vec::new(), return_type: Type::Void, body: runtime_body }),
+                    _ => nodes.push(IRNode::Function { name: GLOBALS_FUNCTION.into(), params: Vec::new(), return_type: Type::Void, body: runtime_body }),
                 }
             }
             // (the runtime's may have what the program hasn't)
@@ -1116,7 +1117,7 @@ impl Parser {
     }
 
     /// The runtime's functions for a program, the math's too if `math`; without their bodies if `abridged`.
-    fn runtime_for(math: bool, abridged: bool) -> (Vec<IRNode>, HashMap<String, (Vec<(String, Type)>, Type)>, bool) {
+    fn runtime_for(math: bool, abridged: bool) -> (Vec<IRNode>, HashMap<Name, (Vec<(Name, Type)>, Type)>, bool) {
         if abridged {
             let mut functions = runtime::heads(math);
             let (mut nodes, mut signatures, vectors) = Parser::runtime(&runtime::variables(math), true);
@@ -1133,7 +1134,7 @@ impl Parser {
     /// The runtime's functions (its text: `source`), which the code generators emit only if they're used, and
     /// what they take and give; and whether it has vectors. Its errors are looked for only if it isn't `trusted`: it's
     /// the same in every program (see the test `the_runtime_has_no_errors`).
-    pub(crate) fn runtime(source: &str, trusted: bool) -> (Vec<IRNode>, HashMap<String, (Vec<(String, Type)>, Type)>, bool) {
+    pub(crate) fn runtime(source: &str, trusted: bool) -> (Vec<IRNode>, HashMap<Name, (Vec<(Name, Type)>, Type)>, bool) {
         // (its text is Surf's own: nothing of other languages' to look for in it)
         let mut runtime = if trusted {
             let mut quick = Parser::from_stream(preprocess::own(runtime::FILE, source));
@@ -1443,7 +1444,7 @@ impl Parser {
     }
 
     /// A name (not a keyword); `what` describes it in the error.
-    fn identifier(&mut self, what: &str) -> PResult<(String, Span)> {
+    fn identifier(&mut self, what: &str) -> PResult<(Name, Span)> {
         match &self.cur_token {
             Token::Identifier(id) if !KEYWORDS.contains(&id.as_str()) => {
                 let found = (id.clone(), self.cur_span);
@@ -1598,23 +1599,23 @@ impl Parser {
         self.check_reserved(source, span);
         if self.at_top_level {
             let ir = format!("{GLOBAL_PREFIX}{source}");
-            self.globals.insert(source.to_string(), Var { ir: ir.clone(), span });
+            self.globals.insert(source.into(), Var { ir: ir.as_str().into(), span });
             return ir;
         }
         let func = self.current_func.clone().unwrap_or_default();
         let base = format!("{func}_{source}{VAR_NAME_EXTENSION}");
-        let count = self.name_counts.entry(source.to_string()).or_insert(0);
+        let count = self.name_counts.entry(source.into()).or_insert(0);
         let ir = if *count == 0 { base } else { format!("{base}.{count}") };
         *count += 1;
         self.flows.push(Flow::Declare(ir.clone()));
 
-        self.decls.push(Decl { name: source.to_string(), span, scope_end: usize::MAX, for_loop: self.in_for_header, poisoned: false });
+        self.decls.push(Decl { name: source.into(), span, scope_end: usize::MAX, for_loop: self.in_for_header, poisoned: false });
         let index = self.decls.len() - 1;
         if self.scopes.is_empty() {
             self.push_scope();
         }
         let scope = self.scopes.last_mut().unwrap();
-        scope.vars.insert(source.to_string(), Var { ir: ir.clone(), span });
+        scope.vars.insert(source.into(), Var { ir: ir.as_str().into(), span });
         scope.decls.push(index);
         ir
     }
@@ -1636,8 +1637,8 @@ impl Parser {
     fn variable(&mut self, source: &str, span: Span) -> String {
         if let Some(var) = self.lookup(source) {
             let var = var.ir.clone();
-            self.flows.push(Flow::Use { var: var.clone(), span });
-            return var;
+            self.flows.push(Flow::Use { var: var.to_string(), span });
+            return var.to_string();
         }
         let func = self.current_func.clone().unwrap_or_default();
         if self.global_names.contains(source) {
@@ -1685,12 +1686,12 @@ impl Parser {
             } else {
                 let error = Diagnostic::error(format!("cannot find variable `{source}` in this scope")).label(span, "not found in this scope");
                 // names visible at the use
-                let visible: Vec<String> = decls
+                let visible: Vec<Name> = decls
                     .iter()
                     .filter(|d| d.span.start < span.start && d.scope_end > span.start)
                     .map(|d| d.name.clone())
                     .collect();
-                if self.functions.contains_key(&source) {
+                if self.functions.contains_key(source.as_str()) {
                     error.help(format!("`{source}` is a function; call it with `{source}(...)`"))
                 } else if let Some(similar) = closest(&source, &visible) {
                     error.help(format!("a variable with a similar name exists: `{similar}`"))
@@ -1710,19 +1711,19 @@ impl Parser {
     /// The copies the operators on structs in `nodes` need (see `Types::free_operator`): the
     /// struct a number on one side is made (`Matrix<float>` for `m * 2.5`) and the generic
     /// function of the operator for the two sides (`__mul__<int,float>`).
-    fn operator_copies(&self, nodes: &[IRNode]) -> Vec<String> {
+    fn operator_copies(&self, nodes: &[IRNode]) -> Vec<Name> {
         let Some(generics) = self.lexer.generics.as_ref() else { return Vec::new() };
         let types = super::types::Types::infer_with(nodes, HashMap::default(), &self.defs);
-        let mut copies = Vec::new();
+        let mut copies: Vec<Name> = Vec::new();
         super::operators::each_expr(nodes, &mut |e| {
             // `-m`: the generic `__neg__`'s copy for it
             if let Expr::Unary { op: Token::Minus, expr } = e {
                 let t = types.of(expr);
                 if matches!(&t, super::types::Ty::Struct(s) if s.contains('<') && !s.contains('_')) && generics.is_function("__neg__") {
                     // (or one of its alternates for other types: see `Generics::alternates`)
-                    let names = std::iter::once("__neg__".to_string()).chain(generics.alternates("__neg__"));
-                    if let Some((name, found)) = names.into_iter().find_map(|name| generics.types_for(&name, &[Some(t.name())]).map(|found| (name, found))) {
-                        copies.push(format!("{name}<{}>", found.join(",")));
+                    let names = std::iter::once(Name::from("__neg__")).chain(generics.alternates("__neg__"));
+                    if let Some((name, found)) = names.into_iter().find_map(|name| generics.types_for(&name, &[Some(t.name().into())]).map(|found| (name, found))) {
+                        copies.push(format!("{name}<{}>", found.join(",")).into());
                     }
                 }
                 return;
@@ -1735,21 +1736,21 @@ impl Parser {
                 return;
             }
             // (a number: the struct of the other side's kind made for it)
-            let made = |number: &super::types::Ty, other: &super::types::Ty| -> Option<String> {
+            let made = |number: &super::types::Ty, other: &super::types::Ty| -> Option<Name> {
                 let super::types::Ty::Struct(s) = other else { return None };
                 let number = match number {
                     super::types::Ty::Struct(n) => n.to_string(),
                     t => t.name(),
                 };
-                Some(format!("{}<{number}>", &s[..s.find('<')?]))
+                Some(format!("{}<{number}>", &s[..s.find('<')?]).into())
             };
-            let side = |t: &super::types::Ty, other: &super::types::Ty, copies: &mut Vec<String>| -> Option<String> {
+            let side = |t: &super::types::Ty, other: &super::types::Ty, copies: &mut Vec<Name>| -> Option<Name> {
                 if super::operators::scalar(t) && generic(other) {
                     let name = made(t, other)?;
                     copies.push(name.clone());
                     return Some(name);
                 }
-                (*t != super::types::Ty::Unknown).then(|| t.name())
+                ((*t != super::types::Ty::Unknown).then(|| t.name())).map(Name::from)
             };
             // (a side whose type isn't known yet: a later reading, once it is)
             let unknown = |t: &super::types::Ty| {
@@ -1762,19 +1763,19 @@ impl Parser {
             // (a number on one side, with an alternate for it, `__mul___matrix_scalar`: the number
             // as it is, see `Types::free_operator`)
             if super::operators::scalar(&l) != super::operators::scalar(&r)
-                && let Some((name, found)) = generics.alternates(python).into_iter().filter(|n| n.contains("_scalar")).find_map(|name| generics.types_for(&name, &[Some(l.name()), Some(r.name())]).map(|found| (name, found)))
+                && let Some((name, found)) = generics.alternates(python).into_iter().filter(|n| n.contains("_scalar")).find_map(|name| generics.types_for(&name, &[Some(l.name().into()), Some(r.name().into())]).map(|found| (name, found)))
             {
-                copies.push(format!("{name}<{}>", found.join(",")));
+                copies.push(format!("{name}<{}>", found.join(",")).into());
                 return;
             }
             let (ln, rn) = (side(&l, &r, &mut copies), side(&r, &l, &mut copies));
             // (or one of its alternates for other types: see `Generics::alternates`)
-            let names = std::iter::once(python.to_string()).chain(generics.alternates(python).into_iter().filter(|n| !n.contains("_scalar")));
+            let names = std::iter::once(Name::from(python)).chain(generics.alternates(python).into_iter().filter(|n| !n.contains("_scalar")));
             if let Some((name, found)) = names.into_iter().find_map(|name| generics.types_for(&name, &[ln.clone(), rn.clone()]).map(|found| (name, found))) {
-                copies.push(format!("{name}<{}>", found.join(",")));
+                copies.push(format!("{name}<{}>", found.join(",")).into());
             }
         });
-        copies
+        copies.into_iter().map(Name::from).collect()
     }
 
     /// What lambda `value`, which takes one value of a type not written (`|p| p.age`), gives when
@@ -1826,14 +1827,14 @@ impl Parser {
         nodes.iter().any(|n| matches!(n, IRNode::Function { name, params, .. } if name == function && params.iter().skip(1).any(|(_, ty)| matches!(ty, Type::Infer | Type::Auto))))
     }
 
-    fn generic_calls(&self, nodes: &[IRNode]) -> Vec<(String, usize, String, Vec<String>)> {
+    fn generic_calls(&self, nodes: &[IRNode]) -> Vec<(Name, usize, Name, Vec<Name>)> {
         let Some(generics) = self.lexer.generics.as_ref() else { return Vec::new() };
         let types = super::types::Types::infer_with(nodes, HashMap::default(), &self.defs);
         let mut found = Vec::new();
         for call in &self.calls {
             // (`sum(xs)`, `sorted(xs)`: a list's function, called Python's way: see `lists.sf`)
             let listed = format!("list_{}", call.name);
-            let of_lists = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && (generics.is_function(&listed) || self.functions.contains_key(&listed));
+            let of_lists = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && (generics.is_function(&listed) || self.functions.contains_key(listed.as_str()));
             let of_matrices = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && generics.is_function(&format!("matrix_{}", call.name));
             let of_set_name = format!("set_{}", call.name);
             let of_sets = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && generics.is_function(&of_set_name);
@@ -1846,7 +1847,7 @@ impl Parser {
             }
             // (a value that's a call of the same function has its own values checked first:
             // the last check at a place among the values is this call's)
-            let mut args: Vec<Option<String>> = vec![None; call.args];
+            let mut args: Vec<Option<Name>> = vec![None; call.args];
             let mut values: Vec<Option<Expr>> = vec![None; call.args];
             let mut seen = vec![false; call.args];
             for check in self.checks.back_from(call.checks) {
@@ -1866,8 +1867,8 @@ impl Parser {
                     // (an array given to a list's function: a list of its values, which it's
                     // made into where it's given, see `Lowering::args`: `sum([1, 2])`, `zip(a, b)`)
                     args[*index] = match ty.array() {
-                        Some((element, _)) if of_lists && element != super::types::Ty::Unknown => Some(format!("List<{}>", super::types::generic_arg(&element))),
-                        _ => (ty != super::types::Ty::Unknown).then(|| ty.name()),
+                        Some((element, _)) if of_lists && element != super::types::Ty::Unknown => Some(format!("List<{}>", super::types::generic_arg(&element)).into()),
+                        _ => ((ty != super::types::Ty::Unknown).then(|| ty.name())).map(Name::from),
                     };
                 }
             }
@@ -1895,19 +1896,19 @@ impl Parser {
                         if let Some(value) = &values[k]
                             && let Some(gives) = self.lambda_gives(nodes, &types, value, &element)
                         {
-                            args[k] = Some(super::types::Ty::Fn(super::names::kept_list(vec![element]), super::names::kept(gives)).name());
+                            args[k] = Some(super::types::Ty::Fn(super::names::kept_list(vec![element]), super::names::kept(gives)).name().into());
                         }
                     }
                 }
             }
             // (Python's `Counter("text")`, of a string's characters: see `maps.sf`)
             if call.name == "counter" && values.first().cloned().flatten().is_some_and(|v| types.of(&v) == super::types::Ty::Str) && generics.is_function("text_counter") {
-                found.push((call.from.clone(), call.span.start, "text_counter".to_string(), vec!["string".to_string()]));
+                found.push((call.from.clone(), call.span.start, "text_counter".into(), vec!["string".into()]));
                 continue;
             }
             // (Python's `list("text")`: its characters, a text each)
             if call.name == "list" && values.first().cloned().flatten().is_some_and(|v| types.of(&v) == super::types::Ty::Str) && self.functions.contains_key("list_chars") {
-                found.push((call.from.clone(), call.span.start, "list_chars".to_string(), Vec::new()));
+                found.push((call.from.clone(), call.span.start, "list_chars".into(), Vec::new()));
                 continue;
             }
             // (numpy's `np.array(x)` of a list, a list of lists, a matrix or a vector: see
@@ -1921,7 +1922,7 @@ impl Parser {
                     _ => "",
                 };
                 if let Some(types) = (!target.is_empty()).then(|| generics.types_for(target, &args)).flatten() {
-                    found.push((call.from.clone(), call.span.start, target.to_string(), types));
+                    found.push((call.from.clone(), call.span.start, target.into(), types));
                 }
                 continue;
             }
@@ -1933,7 +1934,7 @@ impl Parser {
                 && args.first().is_some_and(|a| a.as_ref().is_some_and(|ty| ty.starts_with("Matrix<")))
             {
                 if let Some(types) = generics.types_for(&of_matrix_name, &args) {
-                    found.push((call.from.clone(), call.span.start, of_matrix_name, types));
+                    found.push((call.from.clone(), call.span.start, of_matrix_name.into(), types));
                 }
                 continue;
             }
@@ -1945,21 +1946,21 @@ impl Parser {
                 && args.first().is_some_and(|a| a.as_ref().is_some_and(|ty| ty.starts_with("Vector<") || ty.starts_with("MatrixVector<")))
             {
                 if let Some(types) = generics.types_for(&of_vector_name, &args) {
-                    found.push((call.from.clone(), call.span.start, of_vector_name, types));
+                    found.push((call.from.clone(), call.span.start, of_vector_name.into(), types));
                 }
                 continue;
             }
             // (`sorted(s)`, `min(s)`, `list(s)`: a set's function, called Python's way: see `sets.sf`)
             if of_sets && args.first().is_some_and(|a| a.as_ref().is_some_and(|ty| ty.starts_with("Set<"))) {
                 if let Some(types) = generics.types_for(&of_set_name, &args) {
-                    found.push((call.from.clone(), call.span.start, of_set_name, types));
+                    found.push((call.from.clone(), call.span.start, of_set_name.into(), types));
                 }
                 continue;
             }
             // (`sorted(m)`, `list(m)`, `reversed(m)`: a map's function, of its keys, see `maps.sf`)
             if of_maps && args.first().is_some_and(|a| a.as_ref().is_some_and(|ty| ty.starts_with("Map<"))) {
                 if let Some(types) = generics.types_for(&of_map_name, &args) {
-                    found.push((call.from.clone(), call.span.start, of_map_name, types));
+                    found.push((call.from.clone(), call.span.start, of_map_name.into(), types));
                 }
                 continue;
             }
@@ -1969,26 +1970,26 @@ impl Parser {
                     continue;
                 }
                 if !generics.is_function(&listed) {
-                    found.push((call.from.clone(), call.span.start, listed, Vec::new()));
+                    found.push((call.from.clone(), call.span.start, listed.into(), Vec::new()));
                 } else if let Some(types) = generics.types_for(&listed, &args) {
-                    found.push((call.from.clone(), call.span.start, listed, types));
+                    found.push((call.from.clone(), call.span.start, listed.into(), types));
                 }
                 continue;
             }
             // (a thread started on a function that gives nothing: `threads.sf` starts it another way)
             if call.name == "thread_spawn" && args.first().is_some_and(|a| a.as_deref() == Some("fn()")) {
-                found.push((call.from.clone(), call.span.start, "thread_spawn_void".to_string(), Vec::new()));
+                found.push((call.from.clone(), call.span.start, "thread_spawn_void".into(), Vec::new()));
                 continue;
             }
             // (a channel made without saying what it carries: what's sent on it says)
             if matches!(call.name.as_str(), "channel_new" | "queue_new") {
                 if let Some(ty) = self.channel_carries(nodes, &types, call) {
-                    found.push((call.from.clone(), call.span.start, call.name.clone(), vec![ty]));
+                    found.push((call.from.clone(), call.span.start, call.name, vec![Name::from(ty)]));
                 }
                 continue;
             }
             if let Some(types) = generics.types_for(&call.name, &args) {
-                found.push((call.from.clone(), call.span.start, call.name.clone(), types));
+                found.push((call.from.clone(), call.span.start, call.name, types));
             }
         }
         // a generic function called as a method of its first value (`xs.sort()` is `sort(xs)`)
@@ -2014,10 +2015,10 @@ impl Parser {
             // `let xs = [3, 1]`)
             let of_array = array_element.is_some()
                 && generics.is_function(&format!("array_{method}"))
-                && !self.functions.contains_key(method)
+                && !self.functions.contains_key(method.as_str())
                 && types.grows(&ty, method, &args.iter().map(|(value, _)| value.clone()).collect::<Vec<_>>()).is_none();
             let library = super::types::Types::library_prefix(&ty);
-            let of_number = ty.is_integer() && !matches!(ty, super::types::Ty::I128 | super::types::Ty::U128) && !self.functions.contains_key(method) && !generics.is_function(method);
+            let of_number = ty.is_integer() && !matches!(ty, super::types::Ty::I128 | super::types::Ty::U128) && !self.functions.contains_key(method.as_str()) && !generics.is_function(method);
             let listed = match (method.as_str(), &ty) {
                 ("join", super::types::Ty::Str) => "list_join_py".to_string(),
                 // (Python's `s.split()`: its words)
@@ -2043,7 +2044,7 @@ impl Parser {
                 Some((name, _)) if of_list => format!("list_{name}"),
                 _ => listed,
             };
-            let target = if !listed.is_empty() && (generics.is_function(&listed) || self.functions.contains_key(&listed)) { listed } else { method.clone() };
+            let target = if !listed.is_empty() && (generics.is_function(&listed) || self.functions.contains_key(listed.as_str())) { listed } else { method.clone() };
             if target == *method {
                 if !generics.is_function(method) || !matches!(types.method_target(&ty, method), super::types::MethodTarget::Function(_) | super::types::MethodTarget::Missing) {
                     continue;
@@ -2051,10 +2052,10 @@ impl Parser {
             } else if (of_list || of_channel || of_set || of_map || library.is_some()) && matches!(types.method_target(&ty, method), super::types::MethodTarget::Struct { .. }) {
                 continue;
             }
-            let known = |ty: super::types::Ty| (ty != super::types::Ty::Unknown).then(|| ty.name());
+            let known = |ty: super::types::Ty| (ty != super::types::Ty::Unknown).then(|| Name::from(ty.name()));
             // (an array's function takes the address of its first value, and how many it has)
             let mut given = match &array_element {
-                Some(element) if of_array => vec![Some(format!("*{}", super::types::generic_arg(element))), Some("int".to_string())],
+                Some(element) if of_array => vec![Some(format!("*{}", super::types::generic_arg(element)).into()), Some("int".into())],
                 _ => vec![known(ty.clone())],
             };
             given.extend(args.iter().map(|(value, _)| known(types.of(value))));
@@ -2065,14 +2066,14 @@ impl Parser {
                 let first = given.len() - args.len();
                 for (k, (value, _)) in args.iter().enumerate() {
                     if let Some(gives) = self.lambda_gives(nodes, &types, value, &element) {
-                        given[first + k] = Some(super::types::Ty::Fn(super::names::kept_list(vec![element]), super::names::kept(gives)).name());
+                        given[first + k] = Some(super::types::Ty::Fn(super::names::kept_list(vec![element]), super::names::kept(gives)).name().into());
                     }
                 }
             }
             if !generics.is_function(&target) {
-                found.push((from.clone(), span.start, target, Vec::new()));
+                found.push((*from, span.start, target.into(), Vec::new()));
             } else if let Some(types) = generics.types_for(&target, &given) {
-                found.push((from.clone(), span.start, target, types));
+                found.push((*from, span.start, target.into(), types));
             }
         }
         found
@@ -2081,7 +2082,7 @@ impl Parser {
     /// What the channel made by `call` carries when it doesn't say (Rust's `mpsc::channel()`,
     /// Python's `queue.Queue()`, see `threads.sf`): the type of the first value sent on it, through
     /// the variable it's put in, the `Sender`s made for that and their clones.
-    fn channel_carries(&self, nodes: &[IRNode], types: &super::types::Types, call: &CallSite) -> Option<String> {
+    fn channel_carries(&self, nodes: &[IRNode], types: &super::types::Types, call: &CallSite) -> Option<Name> {
         use std::cell::RefCell;
         let func = if call.from.is_empty() { GLOBALS_FUNCTION } else { call.from.as_str() };
         let body = nodes.iter().find_map(|n| match n {
@@ -2091,21 +2092,21 @@ impl Parser {
         // which of the function's calls of it this is, and the variable each one's value is put in
         let nth = self.calls.iter().filter(|c| c.from == call.from && c.name == call.name).position(|c| c.span == call.span)?;
         let direct: RefCell<HashMap<*const Expr, String>> = RefCell::new(HashMap::default());
-        let made: RefCell<Vec<Option<String>>> = RefCell::new(Vec::new());
+        let made: RefCell<Vec<Option<Name>>> = RefCell::new(Vec::new());
         crate::frontend::optimize::visit(
             body,
             &mut |node| {
                 if let IRNode::Assign { name, value } = node
                     && matches!(value, Expr::Call { name: n, .. } if *n == call.name)
                 {
-                    direct.borrow_mut().insert(value as *const Expr, name.clone());
+                    direct.borrow_mut().insert(value as *const Expr, name.to_string());
                 }
             },
             &mut |e| {
                 if let Expr::Call { name: n, .. } = e
                     && *n == call.name
                 {
-                    made.borrow_mut().push(direct.borrow().get(&(e as *const Expr)).cloned());
+                    made.borrow_mut().push(direct.borrow().get(&(e as *const Expr)).cloned().map(Name::from));
                 }
             },
         );
@@ -2114,7 +2115,7 @@ impl Parser {
         let mut senders = vec![channel];
         loop {
             let found = std::cell::Cell::new(false);
-            let more: RefCell<Vec<String>> = RefCell::new(Vec::new());
+            let more: RefCell<Vec<Name>> = RefCell::new(Vec::new());
             crate::frontend::optimize::visit(
                 nodes,
                 &mut |node| {
@@ -2147,7 +2148,7 @@ impl Parser {
                 (ty != super::types::Ty::Unknown).then(|| ty.name())
             }
             _ => None,
-        })
+        }).map(Name::from)
     }
 
     /// The variables declared by `nodes` (after C11's `_Atomic`, written at `at`) noted as atomic.
@@ -2207,7 +2208,7 @@ impl Parser {
             }
         }
         let lambdas = &self.void_lambdas;
-        self.checks.retain(|c| !matches!(c, Check::Return { func, .. } if lambdas.contains(func)));
+        self.checks.retain(|c| !matches!(c, Check::Return { func, .. } if lambdas.contains(func.as_str())));
     }
 
     /// The functions that end with the call of one that gives nothing (see `check_calls`): fine if that never comes
@@ -2238,7 +2239,7 @@ impl Parser {
     /// The functions that give a value but may end without one (see `FuncInfo::runs_out`): what they'd give is whatever
     /// was in the register.
     fn check_ends(&mut self, nodes: &[IRNode]) {
-        let mut out: Vec<(Span, &String, Option<Span>)> = Vec::new();
+        let mut out: Vec<(Span, &Name, Option<Span>)> = Vec::new();
         for (name, info) in &self.function_info {
             let Some((span, always)) = info.runs_out else { continue };
             // (one that calls something there may never come back from it)
@@ -2268,7 +2269,7 @@ impl Parser {
     }
 
     fn check_calls(&mut self) {
-        let lambda_values: HashMap<usize, String> = std::mem::take(&mut self.lambda_values).into_iter().collect();
+        let lambda_values: HashMap<usize, Name> = std::mem::take(&mut self.lambda_values).into_iter().collect();
         let calls = std::mem::take(&mut self.calls);
         // (nearly all are of the program's functions with as many values as they take: nothing to say of them)
         let fine: Vec<bool> = crate::fast::parts_of(&calls[..], 4000, |part| {
@@ -2365,7 +2366,7 @@ impl Parser {
                 continue;
             }
             if call.last && call.used && *returns == Type::Void {
-                self.void_lasts.push((call.from.clone(), call.name.clone(), call.span));
+                self.void_lasts.push((call.from.clone(), call.name.to_string(), call.span));
                 continue;
             }
             if call.used && *returns == Type::Void {
@@ -2399,14 +2400,14 @@ impl Parser {
     fn parse_function(&mut self) -> PResult<IRNode> {
         self.advance(); // `fn`
         let (name, name_span) = self.identifier("a function name after `fn`")?;
-        self.function_rest(name, name_span, None)
+        self.function_rest(name.to_string(), name_span, None)
     }
 
     /// `int add(int a, int b) { ... }` (C).
     fn parse_c_function(&mut self) -> PResult<IRNode> {
         let (returns, span) = self.parse_type()?;
         let (name, name_span) = self.identifier("a function name")?;
-        self.function_rest(name, name_span, Some((returns, span)))
+        self.function_rest(name.to_string(), name_span, Some((returns, span)))
     }
 
     /// Whether C++'s `Point p(1, 2);` starts here (a struct made by its constructor), not a
@@ -2453,7 +2454,7 @@ impl Parser {
     /// C's that the runtime calls (see `clib::OWN`).
     fn own_name(&self, name: String, span: Span) -> String {
         match super::clib::own(&name) {
-            Some(own) if !self.is_runtime && self.function_names.contains(&own) && !self.in_library(span) => own,
+            Some(own) if !self.is_runtime && self.function_names.contains(&own) && !self.in_library(span) => own.to_string(),
             _ => name,
         }
     }
@@ -2487,7 +2488,7 @@ impl Parser {
                     .help("give the function another name"),
             );
         }
-        let first = self.function_spans.get(&name).copied();
+        let first = self.function_spans.get(name.as_str()).copied();
         if let Some(first) = first {
             let what = if method.is_some() { "method" } else { "function" };
             self.report(
@@ -2496,7 +2497,7 @@ impl Parser {
                     .secondary(first, "first defined here"),
             );
         }
-        self.current_func = Some(name.clone());
+        self.current_func = Some(name.as_str().into());
         self.flows.push(Flow::Function);
         self.scopes = vec![Scope::default()]; // parameters and the body's top level
         self.name_counts.clear();
@@ -2507,7 +2508,7 @@ impl Parser {
         self.misaligned = None;
 
         let open = self.expect(Token::LParen, &format!("`(` after `{}`", method.map_or(name.as_str(), |m| m.method.as_str())))?;
-        let mut params: Vec<(String, Type)> = Vec::new();
+        let mut params: Vec<(Name, Type)> = Vec::new();
         let mut param_spans: Vec<Span> = Vec::new();
         let mut param_vars = Vec::new();
         let mut receiver = false;
@@ -2517,7 +2518,7 @@ impl Parser {
         {
             // TypeScript, C++: `this` is there without a parameter for it
             let var = self.receiver(m, name_span);
-            params.push(("self".to_string(), m.self_type()));
+            params.push((("self").into(), m.self_type()));
             param_spans.push(name_span);
             param_vars.push(var);
             receiver = true;
@@ -2534,7 +2535,7 @@ impl Parser {
                 {
                     // `self`, `&self`, `&mut self`, `this`: the struct the method is called on
                     let var = self.receiver(m, span);
-                    params.push(("self".to_string(), m.self_type()));
+                    params.push((("self").into(), m.self_type()));
                     param_spans.push(span);
                     param_vars.push(var);
                     receiver = true;
@@ -2555,9 +2556,9 @@ impl Parser {
                             None => Declared::No,
                         };
                         if let Some(at) = how.pointee {
-                            self.const_pointees.insert(var.clone(), at);
+                            self.const_pointees.insert(var.as_str().into(), at);
                         }
-                        self.vars.insert(var.clone(), VarInfo { source: param.clone(), declared, readonly: how.readonly, span });
+                        self.vars.insert(var.as_str().into(), VarInfo { source: param.clone(), declared, readonly: how.readonly, span });
                         param_vars.push(var);
                     }
                     params.push((param, ty));
@@ -2572,7 +2573,7 @@ impl Parser {
         }
         self.expect_closing(Token::RParen, open, "`,` or `)`")?;
         self.method = method.cloned();
-        self.self_var = if receiver { param_vars.first().cloned() } else { None };
+        self.self_var = if receiver { param_vars.first().cloned().map(Name::from) } else { None };
         if method.is_some() {
             // C++'s `int area() const { ... }`, `void draw() override { ... }`
             while matches!(&self.cur_token, Token::Identifier(w) if matches!(w.as_str(), "const" | "override" | "final" | "noexcept")) {
@@ -2619,7 +2620,7 @@ impl Parser {
                 let value_span = Span::new(start, self.prev_end);
                 self.expect_closing(close, open, "`)`")?;
                 let base = Expr::Variable(me.clone());
-                self.checks.push(Check::Field { base: Part::new(base.clone()), field: field.clone(), span: field_span, base_span: field_span });
+                self.checks.push(Check::Field { base: Part::new(base.clone()), field: field.to_string(), span: field_span, base_span: field_span });
                 let target = Expr::Field { base: Part::new(base), field };
                 inits.push(self.assignment(target, field_span, None, value, value_span));
                 if self.cur_token != Token::Comma {
@@ -2658,7 +2659,7 @@ impl Parser {
         let unwritten = known.is_none();
         let return_type = known.unwrap_or(return_type);
         // the parameters after the struct, as a trait's signature lists them
-        let others: Vec<(String, Type)> = params.iter().skip(usize::from(receiver)).cloned().collect();
+        let others: Vec<(Name, Type)> = params.iter().skip(usize::from(receiver)).cloned().collect();
 
         if method.is_some_and(|m| m.in_trait) && (self.cur_token == Token::SemiColon || (self.cur_token != Token::Colon && self.line_ends_statement())) {
             // a trait's method without a default body (in an indented one, the line's end ends it)
@@ -2667,9 +2668,9 @@ impl Parser {
             return Ok(items::FnDef { node: None, params: others, returns: return_type, receiver });
         }
         if first.is_none() {
-            self.functions.insert(name.clone(), (params.clone(), return_type.clone()));
-            self.function_spans.insert(name.clone(), name_span);
-            self.function_info.insert(name.clone(), FuncInfo { params: param_vars, returns_span, runs_out: None });
+            self.functions.insert(name.as_str().into(), (params.clone(), return_type.clone()));
+            self.function_spans.insert(name.as_str().into(), name_span);
+            self.function_info.insert(name.as_str().into(), FuncInfo { params: param_vars.into_iter().map(Name::from).collect(), returns_span, runs_out: None });
         }
         self.return_type = return_type.clone();
         self.return_unwritten = unwritten && returns_span.is_none() && return_type == Type::Void && !arrow && name != "main";
@@ -2703,7 +2704,7 @@ impl Parser {
                 }
                 self.pop_scope(self.prev_end);
                 self.return_unwritten = false;
-                let node = IRNode::Function { name, params, return_type: return_type.clone(), body: Vec::new() };
+                let node = IRNode::Function { name: name.into(), params, return_type: return_type.clone(), body: Vec::new() };
                 return Ok(items::FnDef { node: Some(node), params: others, returns: return_type, receiver });
             }
         }
@@ -2735,7 +2736,7 @@ impl Parser {
         }
         self.pop_scope(self.prev_end);
         if braces && self.assigned_fields.len() == fields {
-            self.written.push((name.clone(), name_span.start, open.start, self.prev_end));
+            self.written.push((name.as_str().into(), name_span.start, open.start, self.prev_end));
         }
         // a `return` with a value may have made it return something
         let return_type = self.return_type.clone();
@@ -2747,7 +2748,7 @@ impl Parser {
             && !crate::incremental::is_stub(&name)
         {
             let always = !ends(&body, &mut |_| true);
-            if let Some(info) = self.function_info.get_mut(&name) {
+            if let Some(info) = self.function_info.get_mut(name.as_str()) {
                 info.runs_out = Some((Span::new(self.prev_end.saturating_sub(1), self.prev_end), always));
             }
         }
@@ -2756,7 +2757,7 @@ impl Parser {
             body.push(IRNode::Return(Some(Expr::Literal(Literal::Int(0)))));
         }
         self.return_unwritten = false;
-        let node = IRNode::Function { name, params, return_type: return_type.clone(), body };
+        let node = IRNode::Function { name: name.into(), params, return_type: return_type.clone(), body };
         Ok(items::FnDef { node: Some(node), params: others, returns: return_type, receiver })
     }
 
@@ -2764,7 +2765,7 @@ impl Parser {
     /// (C), or `*p` (a pointer to something worked out), maybe after `mut`, `const` or `imut`.
     /// Returns its name and where, its type ([`Type::Infer`] if none), where that's written, and
     /// whether it's read-only.
-    fn parameter(&mut self) -> PResult<(String, Span, Type, Option<Span>, Mutability)> {
+    fn parameter(&mut self) -> PResult<(Name, Span, Type, Option<Span>, Mutability)> {
         let mut how = Mutability::default();
         loop {
             match &self.cur_token {
@@ -2888,7 +2889,7 @@ impl Parser {
 
     /// C's `int (*name)(int, int)`: the name and where it's written, the function's type, and
     /// where the whole is written.
-    fn c_function_pointer(&mut self) -> PResult<(String, Span, Type, Span)> {
+    fn c_function_pointer(&mut self) -> PResult<(Name, Span, Type, Span)> {
         let start = self.cur_span.start;
         let (result, _) = self.base_type()?;
         self.advance(); // `(`
@@ -2913,16 +2914,16 @@ impl Parser {
         if let Some(ty) = self.enum_type(name) {
             return Some(ty);
         }
-        let name = self.struct_aliases.get(name).map_or(name, String::as_str);
+        let name = self.struct_aliases.get(name).map_or(name, |n| n.as_str());
         let shared = ["List<", "Map<", "Set<", "Thread<", "Mutex<", "Channel<", "Sender<"].iter().any(|p| name.starts_with(p)) || super::algorithms::counted_queue(name) || matches!(name, "WaitGroup" | "Lock" | "Atomic" | "__sf_Random");
         if self.struct_names.contains(name) && shared {
             // a list: the address of a counted place that holds its struct (see `lists.sf`); and
             // so a thread (see `threads.sf`)
-            Some(Type::Cell(Box::new(Type::Struct(name.to_string()))))
+            Some(Type::Cell(Box::new(Type::Struct(name.into()))))
         } else if self.struct_names.contains(name) {
-            Some(Type::Struct(name.to_string()))
+            Some(Type::Struct(name.into()))
         } else if self.trait_names.contains(name) {
-            Some(Type::Trait(name.to_string()))
+            Some(Type::Trait(name.into()))
         } else {
             // `i32x4`, `f64x2`, ...: a vector (see `vectors`)
             super::vectors::named(name)
@@ -2962,7 +2963,7 @@ impl Parser {
 
     /// Whether `name` is a struct here (not hidden by a variable of that name): `Point { ... }`,
     /// `Point(...)` and `Point::new()` use it.
-    fn struct_here(&self, name: &str) -> Option<String> {
+    fn struct_here(&self, name: &str) -> Option<Name> {
         if self.lookup(name).is_some() {
             return None;
         }
@@ -3035,7 +3036,7 @@ impl Parser {
     fn optional_type(&mut self, inner: Type) -> Type {
         match inner {
             Type::Pointer(_) => inner,
-            other => Type::Struct(self.defs.optional(&other)),
+            other => Type::Struct(self.defs.optional(&other).into()),
         }
     }
 
@@ -3080,7 +3081,7 @@ impl Parser {
         }
         let Token::Identifier(name) = at(self, n) else { return None };
         // (`std::function`: the lexer reads `function` as `fn`, JavaScript's word for it)
-        let name = if n == 2 && name == "fn" { "function".to_string() } else { name };
+        let name = if n == 2 && name == "fn" { "function".to_string() } else { name.to_string() };
         n += 1;
         let mut long = false;
         // (`Simd<i32, 4>`: a vector)
@@ -3226,7 +3227,7 @@ impl Parser {
         let std = self.at_keyword("std") && *self.peek() == Token::ColonColon && matches!(self.peek_nth(1), Token::Identifier(w) if w == "function" || w == "fn");
         let Some(name) = (match &self.cur_token {
             _ if std => Some("function".to_string()),
-            Token::Identifier(w) if FUNCTION_TYPES.contains(&w.as_str()) && w != "function" && self.lookup(w).is_none() && self.type_named(w).is_none() => Some(w.clone()),
+            Token::Identifier(w) if FUNCTION_TYPES.contains(&w.as_str()) && w != "function" && self.lookup(w).is_none() && self.type_named(w).is_none() => Some(w.clone()).map(String::from),
             _ => None,
         }) else {
             return Ok(None);
@@ -3360,12 +3361,12 @@ impl Parser {
                 .label(span, format!("{} values", types.len()))
                 .help("put them in a struct, or a list"));
         }
-        let names: Vec<String> = types.iter().map(|t| super::types::generic_arg(&super::types::Ty::from_declared(t))).collect();
+        let names: Vec<Name> = types.iter().map(|t| super::types::generic_arg(&super::types::Ty::from_declared(t))).map(Name::from).collect();
         let name = super::tuples::struct_name(&names);
-        if !self.probed_copies.contains(&name) {
-            self.probed_copies.push(name.clone());
+        if !self.probed_copies.contains(&Name::from(&name)) {
+            self.probed_copies.push(name.as_str().into());
         }
-        Ok(Type::Struct(name))
+        Ok(Type::Struct(name.into()))
     }
 
     /// A tuple written out, of `values` (at `span`): `#tuple(a, b)`, its struct written out when
@@ -3376,7 +3377,7 @@ impl Parser {
                 .label(span, format!("{} values", values.len()))
                 .help("put them in a struct, or a list"));
         }
-        Ok(Expr::Call { name: super::tuples::LITERAL.to_string(), args: values })
+        Ok(Expr::Call { name: super::tuples::LITERAL.into(), args: values })
     }
 
     fn array_type(&mut self) -> PResult<(Type, Span)> {
@@ -3505,13 +3506,13 @@ impl Parser {
             return Err(Diagnostic::error(format!("the type `{name}` isn't supported yet")).label(span, "not supported yet").help(help));
         }
         let error = Diagnostic::error(format!("unknown type `{name}`")).label(span, "not a type");
-        let known: Vec<String> = [
+        let known: Vec<Name> = [
             "int", "float", "f32", "string", "char", "u8", "i8", "byte", "rune", "void", "auto", "i32", "f64", "double", "str", "Integer", "Double",
             "String", "Single", "bool", "i16", "u16", "u32", "i64", "u64", "short", "long", "unsigned", "usize", "size_t",
         ]
         .iter()
         .map(|t| t.to_string())
-        .collect();
+        .map(Name::from).collect();
         Err(match closest(&name, &known) {
             Some(similar) => error.help(format!("a type with a similar name exists: `{similar}`")),
             None => error.help(TYPES_HELP),
@@ -3563,7 +3564,7 @@ impl Parser {
             Expr::Method { .. } => None,
             _ => {
                 let func = self.current_func.clone().unwrap_or_default();
-                self.checks.push(Check::Return { func, value: value.clone(), span });
+                self.checks.push(Check::Return { func: func.to_string(), value: value.clone(), span });
                 self.moving(&value, span, Into::Other);
                 self.flows.push(Flow::Exit { next_round: false });
                 self.last_values.push(span);
@@ -3588,7 +3589,7 @@ impl Parser {
                     (self.calls[site].used, self.calls[site].last) = (true, true);
                 }
                 let func = self.current_func.clone().unwrap_or_default();
-                self.checks.push(Check::Return { func, value: value.clone(), span });
+                self.checks.push(Check::Return { func: func.to_string(), value: value.clone(), span });
                 block.push(IRNode::Return(Some(value)));
             }
             return;
@@ -3782,7 +3783,7 @@ impl Parser {
     /// Where the statement starting at `start` is written, as a statement of its own before it:
     /// `lower` reads it (and leaves it out), to say where a null pointer was used.
     fn place_marker(&self, start: Span) -> IRNode {
-        IRNode::Eval(Expr::At { expr: Part::new(int(0)), at: self.location(start.start) })
+        IRNode::Eval(Expr::At { expr: Part::new(int(0)), at: self.location(start.start).into() })
     }
 
     fn statement(&mut self) -> PResult<Vec<IRNode>> {
@@ -3795,7 +3796,7 @@ impl Parser {
         // C's `int (*f)(int, int) = add;`: a variable that holds a function
         if self.current_func.is_some() && self.at_c_function_pointer() {
             let (name, span, ty, at) = self.c_function_pointer()?;
-            let (local, init) = self.declarator(name, span, Some((ty, at)), Mutability::default())?;
+            let (local, init) = self.declarator(name.to_string(), span, Some((ty, at)), Mutability::default())?;
             self.optional_semicolon();
             let mut nodes = vec![IRNode::VarDecl(vec![local])];
             nodes.extend(init);
@@ -3852,7 +3853,7 @@ impl Parser {
         }
         let word = match &self.cur_token {
             Token::Identifier(id) => id.clone(),
-            _ => String::new(),
+            _ => String::new().into(),
         };
         if self.at_match() {
             self.last = last;
@@ -3888,7 +3889,7 @@ impl Parser {
                     Expr::Unary { op: Token::Star, expr } if matches!(&**expr, Expr::Binary { op: Token::Plus, right, .. } if matches!(&**right, Expr::Bounds { .. })) => {
                         let Expr::Binary { left, right, .. } = &**expr else { unreachable!() };
                         let Expr::Bounds { index, .. } = &**right else { unreachable!() };
-                        let call = Expr::Method { receiver: left.clone(), method: "__delitem__".to_string(), args: vec![(**index).clone()] };
+                        let call = Expr::Method { receiver: left.clone(), method: ("__delitem__").into(), args: vec![(**index).clone()] };
                         Ok(vec![IRNode::Eval(call)])
                     }
                     _ => Err(Diagnostic::error("`del` takes out a map's key or a list's value").label(Span::new(at.start, self.prev_end), "not `m[key]` or `xs[i]`").help("write `del m[key]`")),
@@ -3945,7 +3946,7 @@ impl Parser {
         let thread = self.cpp_thread_value()?;
         self.optional_semicolon();
         let var = self.declare(&name, span);
-        self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
+        self.vars.insert(var.as_str().into(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
         Ok(vec![IRNode::VarDecl(vec![local(&var, None)]), assign(&var, thread)])
     }
 
@@ -3974,7 +3975,7 @@ impl Parser {
         let callee = values.remove(0);
         let call = self.call_of(callee, values);
         let work = self.thread_work(call);
-        Ok(Expr::Call { name: "thread_spawn_void".to_string(), args: vec![work] })
+        Ok(Expr::Call { name: ("thread_spawn_void").into(), args: vec![work] })
     }
 
     /// Whether Python's `threading.Thread(` starts here (or `Thread(target=`, after `from
@@ -4032,7 +4033,7 @@ impl Parser {
         };
         let call = self.call_of(target, given);
         let work = self.thread_work(call);
-        Ok(Expr::Call { name: "__sf_thread_made".to_string(), args: vec![work] })
+        Ok(Expr::Call { name: ("__sf_thread_made").into(), args: vec![work] })
     }
 
     /// Python's values in `(a, b)`, `(a,)` or `[a, b]`.
@@ -4063,7 +4064,7 @@ impl Parser {
                 let Some(Expr::Literal(Literal::String(function))) = named.into_iter().next() else { unreachable!("checked above") };
                 Expr::Call { name: function, args }
             }
-            other => Expr::Method { receiver: Part::new(other), method: structs::CALL_VALUE.to_string(), args },
+            other => Expr::Method { receiver: Part::new(other), method: structs::CALL_VALUE.into(), args },
         }
     }
 
@@ -4085,13 +4086,13 @@ impl Parser {
         let open = self.block_start("`with`")?;
         let held = self.hidden("with");
         let mut nodes = vec![IRNode::VarDecl(vec![local(&held, None)]), assign(&held, value)];
-        let method = |name: &str| Expr::Method { receiver: Part::new(Expr::Variable(held.clone())), method: name.to_string(), args: Vec::new() };
+        let method = |name: &str| Expr::Method { receiver: Part::new(Expr::Variable(held.as_str().into())), method: name.into(), args: Vec::new() };
         self.push_scope();
         let mut inner = Vec::new();
         match named {
             Some((name, span)) => {
                 let var = self.declare(&name, span);
-                self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
+                self.vars.insert(var.as_str().into(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
                 inner.push(IRNode::VarDecl(vec![local(&var, None)]));
                 inner.push(assign(&var, method("__enter__")));
             }
@@ -4125,7 +4126,7 @@ impl Parser {
         }
         self.optional_semicolon();
         let work = self.thread_work(call);
-        Ok(vec![IRNode::Call { name: "__sf_go".to_string(), args: vec![work] }])
+        Ok(vec![IRNode::Call { name: ("__sf_go").into(), args: vec![work] }])
     }
 
     /// `defer`: what runs where the block it's written in ends, however it ends (its last
@@ -4151,7 +4152,7 @@ impl Parser {
             let v = parser.hidden("deferred");
             nodes.push(IRNode::VarDecl(vec![local(&v, None)]));
             nodes.push(assign(&v, arg));
-            Expr::Variable(v)
+            Expr::Variable(v.into())
         };
         // `defer print(x)`
         if self.at_keyword("print") {
@@ -4365,22 +4366,22 @@ impl Parser {
         }
         if operator.is_none() {
             let into = match &target {
-                Expr::Variable(name) => Into::Var(name.clone()),
+                Expr::Variable(name) => Into::Var(name.to_string()),
                 _ => Into::Other,
             };
             self.moving(&value, value_span, into);
         }
         if let Expr::Variable(name) = &target {
             if operator.is_some() {
-                self.flows.push(Flow::Use { var: name.clone(), span: target_span });
+                self.flows.push(Flow::Use { var: name.to_string(), span: target_span });
             }
-            self.flows.push(Flow::Assign(name.clone()));
+            self.flows.push(Flow::Assign(name.to_string()));
             // (a lambda changing a variable of the function around it: see `races`)
             if let Some(func) = self.current_func.clone().filter(|f| f.starts_with("__sf_lambda"))
                 && !name.starts_with(&format!("{func}_"))
                 && !name.starts_with(GLOBAL_PREFIX)
             {
-                self.lambda_writes.push((func, name.clone(), target_span));
+                self.lambda_writes.push((func, name.to_string(), target_span));
             }
         }
         // `self.x = ...` in a constructor makes field `x` if the struct doesn't declare it (Python)
@@ -4389,7 +4390,7 @@ impl Parser {
             && !m.in_trait
             && matches!(&**base, Expr::Variable(v) if v == me)
         {
-            self.assigned_fields.push((m.owner.clone(), field.clone(), target_span));
+            self.assigned_fields.push((m.owner.clone(), field.to_string(), target_span));
         }
         // `*f() += 1`: the place worked out once, before the statement (Rust's `*m.lock().unwrap() += 1`
         // takes the lock once)
@@ -4405,14 +4406,14 @@ impl Parser {
                 let kept = self.hidden("key");
                 self.hoisted.push(IRNode::VarDecl(vec![local(&kept, None)]));
                 self.hoisted.push(assign(&kept, index.take()));
-                let right = Part::new(Expr::Bounds { index: Part::new(Expr::Variable(kept)), at });
+                let right = Part::new(Expr::Bounds { index: Part::new(Expr::Variable(kept.into())), at });
                 Expr::Unary { op: Token::Star, expr: Part::new(Expr::Binary { left, op: Token::Plus, right }) }
             }
             (Some(_), Expr::Unary { op: Token::Star, expr }) if makes_calls(&expr) => {
                 let kept = self.hidden("place");
                 self.hoisted.push(IRNode::VarDecl(vec![local(&kept, None)]));
                 self.hoisted.push(assign(&kept, expr.take()));
-                Expr::Unary { op: Token::Star, expr: Part::new(Expr::Variable(kept)) }
+                Expr::Unary { op: Token::Star, expr: Part::new(Expr::Variable(kept.into())) }
             }
             (_, target) => target,
         };
@@ -4425,7 +4426,7 @@ impl Parser {
         };
         match target {
             Expr::Variable(name) => {
-                self.checks.push(Check::IntoVar { var: name.clone(), value: value.clone(), span: value_span });
+                self.checks.push(Check::IntoVar { var: name.to_string(), value: value.clone(), span: value_span });
                 IRNode::Assign { name, value }
             }
             _ => {
@@ -4497,7 +4498,7 @@ impl Parser {
         let mut how = Mutability::default();
         let mut visual_basic = false;
         let mut is_static = None;
-        let mut seen: Vec<(String, Span)> = Vec::new();
+        let mut seen: Vec<(Name, Span)> = Vec::new();
         while let Token::Identifier(word) = &self.cur_token {
             if !DECLARATION_KEYWORDS.contains(&word.as_str()) {
                 break;
@@ -4524,7 +4525,7 @@ impl Parser {
             }
             // Rust's `static` is read-only, `static mut` isn't
             if how.mutable.is_none() && how.readonly.is_none() {
-                how.readonly = Some((at, "static".to_string()));
+                how.readonly = Some((at, ("static").into()));
             }
         }
         if let Some(error) = how.conflict() {
@@ -4635,7 +4636,7 @@ impl Parser {
                 }
                 let ty = self.parse_type()?;
                 for (source, span) in names {
-                    let (local, init) = self.declarator(source, span, Some(ty.clone()), how.clone())?;
+                    let (local, init) = self.declarator(source.to_string(), span, Some(ty.clone()), how.clone())?;
                     locals.push(local);
                     init_stmts.extend(init);
                 }
@@ -4673,7 +4674,7 @@ impl Parser {
                         how.readonly = readonly;
                     }
                 }
-                let (local, init) = self.declarator(source, span, written, how)?;
+                let (local, init) = self.declarator(source.to_string(), span, written, how)?;
                 if let Some(at) = pointee {
                     self.const_pointees.insert(local.name.clone(), at);
                 }
@@ -4709,10 +4710,10 @@ impl Parser {
 
     /// A variable's type after `:` or `as`: a type, `const` (read-only, its type worked out), or
     /// both (`const int`). Returns the type and where it's written, and where `const` is.
-    fn parse_annotation(&mut self) -> PResult<(Option<(Type, Span)>, Option<(Span, String)>)> {
+    fn parse_annotation(&mut self) -> PResult<(Option<(Type, Span)>, Option<(Span, Name)>)> {
         let mut readonly = None;
         if self.at_keyword("const") {
-            readonly = Some((self.cur_span, "const".to_string()));
+            readonly = Some((self.cur_span, Name::from("const")));
             self.advance();
             if !self.maybe_type() {
                 return Ok((None, readonly));
@@ -4725,7 +4726,7 @@ impl Parser {
     /// `= value` (maybe followed by `as const`), or nothing. Returns the variable, and the
     /// statement setting it if its value is computed at run time.
     fn declarator(&mut self, source: String, span: Span, written: Option<(Type, Span)>, mut how: Mutability) -> PResult<(Local, Option<IRNode>)> {
-        let first = if self.at_top_level { self.globals.get(&source) } else { self.scopes.last().and_then(|scope| scope.vars.get(&source)) };
+        let first = if self.at_top_level { self.globals.get(source.as_str()) } else { self.scopes.last().and_then(|scope| scope.vars.get(source.as_str())) };
         if let Some(first) = first {
             let place = if self.at_top_level {
                 "the program".to_string()
@@ -4770,9 +4771,9 @@ impl Parser {
             let start = self.cur_span.start;
             let by_default = default_made.is_some();
             let parsed = match (constructed, default_made) {
-                (Some(s), _) if self.cur_token == Token::LParen => self.call_literal(s, start),
+                (Some(s), _) if self.cur_token == Token::LParen => self.call_literal(s.to_string(), start),
                 (Some(s), _) => self.brace_literal(Some(s), start),
-                (None, Some(s)) => Ok(self.made_by_default(s, span)),
+                (None, Some(s)) => Ok(self.made_by_default(s.to_string(), span)),
                 (None, None) => {
                     // (and `{}` given to a variable of no type written: a map, of what's put in it
                     // first, `d[k] = v`, see `Types::new_map`)
@@ -4810,7 +4811,7 @@ impl Parser {
                 let start = self.cur_span.start;
                 self.advance(); // `as`
                 self.advance(); // `const`
-                how.readonly = Some((Span::new(start, self.prev_end), "as const".to_string()));
+                how.readonly = Some((Span::new(start, self.prev_end), ("as const").into()));
             }
 
             // a constant initialiser is computed now; anything else at run time (a bool too: its
@@ -4882,12 +4883,12 @@ impl Parser {
         if how.readonly.is_some()
             && let Some(Literal::Int(n)) = &value
         {
-            self.constants.insert(name.clone(), *n);
+            self.constants.insert(name.as_str().into(), *n);
             if matches!(&written, None | Some((Type::Int, _))) && i32::try_from(*n).is_ok() {
-                self.defs.numbers.insert(name.clone(), *n);
+                self.defs.numbers.insert(name.as_str().into(), *n);
             }
             if matches!(&written, Some((Type::I64, _))) || matches!(&written, Some((Type::U64, _))) && *n >= 0 {
-                self.defs.wide_numbers.insert(name.clone(), *n);
+                self.defs.wide_numbers.insert(name.as_str().into(), *n);
             }
         }
         if let Some((value, at)) = &checked {
@@ -4901,9 +4902,9 @@ impl Parser {
         if let (Declared::Type(..) | Declared::No, Some((value, at))) = (&declared, checked) {
             self.checks.push(Check::IntoVar { var: name.clone(), value, span: at });
         }
-        self.vars.insert(name.clone(), VarInfo { source, declared, readonly: how.readonly, span });
-        let init = runtime.map(|expr| IRNode::Assign { name: name.clone(), value: expr });
-        Ok((Local { name, ty, init: value, data: None }, init))
+        self.vars.insert(name.as_str().into(), VarInfo { source: source.into(), declared, readonly: how.readonly, span });
+        let init = runtime.map(|expr| IRNode::Assign { name: name.as_str().into(), value: expr });
+        Ok((Local { name: name.into(), ty, init: value, data: None }, init))
     }
 
     /// `delete p` (C++): runs the destructor of the struct `p` points to, if it has one, then frees it.
@@ -4918,7 +4919,7 @@ impl Parser {
         let span = Span::new(start, self.prev_end);
         self.checks.push(Check::Delete { value: value.clone(), span });
         self.optional_semicolon();
-        Ok(IRNode::Call { name: crate::frontend::lower::DELETE.to_string(), args: vec![value] })
+        Ok(IRNode::Call { name: crate::frontend::lower::DELETE.into(), args: vec![value] })
     }
 
     fn parse_return(&mut self) -> PResult<IRNode> {
@@ -4967,7 +4968,7 @@ impl Parser {
             }
             (Some(value), _) => {
                 let at = Span::new(value_start, self.prev_end);
-                self.checks.push(Check::Return { func, value: value.clone(), span: at });
+                self.checks.push(Check::Return { func: func.to_string(), value: value.clone(), span: at });
                 self.moving(value, at, Into::Other);
             }
             _ => {}
@@ -5043,7 +5044,7 @@ impl Parser {
 
     /// The variables declared as optionals (`x: int?`) that condition `cond` says hold something
     /// when it's true (or, with `!holds`, when it's false): `x != null`, both sides of `&&`.
-    fn narrows(&self, cond: &Expr, holds: bool) -> Vec<String> {
+    fn narrows(&self, cond: &Expr, holds: bool) -> Vec<Name> {
         let optional = |e: &Expr| {
             let v = match e {
                 Expr::Variable(v) => v,
@@ -5145,7 +5146,7 @@ impl Parser {
             }
             Token::Identifier(id) if alone && !KEYWORDS.contains(&id.as_str()) && !self.names_field(&id) => {
                 let name = self.variable(&id, self.cur_span);
-                args.push(PrintArg::Variable(name));
+                args.push(PrintArg::Variable(name.into()));
                 self.advance();
                 arg_spans.push(first);
             }
@@ -5202,7 +5203,7 @@ impl Parser {
         let span = self.cur_span;
         let (name, written) = match &self.cur_token {
             Token::Label(name) => (name.clone(), format!("'{name}")),
-            Token::Identifier(name) => (name.clone(), name.clone()),
+            Token::Identifier(name) => (*name, name.to_string()),
             _ => unreachable!("parse_labelled is called at a label"),
         };
         self.advance(); // the label
@@ -5210,7 +5211,7 @@ impl Parser {
         if written == name && (self.at_type_start() || self.at_keyword("const")) {
             // `x: int = 5` (Python), `x: const = 5`: a declaration, not a label
             let (ty, readonly) = self.parse_annotation()?;
-            let (local, init) = self.declarator(name, span, ty, Mutability { readonly, mutable: None, pointee: None })?;
+            let (local, init) = self.declarator(name.to_string(), span, ty, Mutability { readonly, mutable: None, pointee: None })?;
             self.optional_semicolon();
             let mut nodes = vec![IRNode::VarDecl(vec![local])];
             nodes.extend(init);
@@ -5221,10 +5222,10 @@ impl Parser {
                 .label(span, "label")
                 .help(format!("a label names a loop for `break` and `continue`: `{written}: for i in 0..n {{ ... break {written}; ... }}`")));
         }
-        self.parse_loop(Some(name))
+        self.parse_loop(Some(name.into()))
     }
 
-    fn parse_loop(&mut self, label: Option<String>) -> PResult<Vec<IRNode>> {
+    fn parse_loop(&mut self, label: Option<Name>) -> PResult<Vec<IRNode>> {
         if self.at_keyword("while") && self.let_follows() {
             self.parse_while_let(label)
         } else if self.at_keyword("while") {
@@ -5258,7 +5259,7 @@ impl Parser {
     }
 
     /// A loop's `{ body }`, in which `break` and `continue` refer to this loop (or, by `label`, to it).
-    fn loop_body(&mut self, after: &str, label: Option<String>) -> PResult<Vec<IRNode>> {
+    fn loop_body(&mut self, after: &str, label: Option<Name>) -> PResult<Vec<IRNode>> {
         let open = if std::mem::take(&mut self.single_body) { None } else { Some(self.block_start(after)?) };
         self.loops.push(label);
         self.flows.push(Flow::Loop);
@@ -5272,7 +5273,7 @@ impl Parser {
     }
 
     /// `do { ... } while (cond);` (C): the body runs once before the condition is checked.
-    fn parse_do_while(&mut self, label: Option<String>) -> PResult<Vec<IRNode>> {
+    fn parse_do_while(&mut self, label: Option<Name>) -> PResult<Vec<IRNode>> {
         self.advance(); // `do`
         let body = self.loop_body("`do`", label)?;
         if !self.at_keyword("while") {
@@ -5295,7 +5296,7 @@ impl Parser {
     /// - `for (init; cond; step) { ... }` (C) and `for init; cond; step { ... }` (Go); each part
     ///   can be empty
     /// - `for x in ... { ... }` and `for (x in ...) { ... }`: see `parse_for_in`
-    fn parse_for(&mut self, label: Option<String>) -> PResult<Vec<IRNode>> {
+    fn parse_for(&mut self, label: Option<Name>) -> PResult<Vec<IRNode>> {
         if self.cur_token == Token::LBrace {
             let body = self.loop_body("`for`", label)?;
             return Ok(vec![IRNode::Loop { cond: None, body, step: Vec::new() }]);
@@ -5485,7 +5486,7 @@ impl Parser {
     ///
     /// It becomes a counted loop: the start, step and number of rounds are worked out once, before
     /// the loop, and `x` is set from them each round, so `x` can't be assigned in the body.
-    fn parse_for_in(&mut self, label: Option<String>, paren: Option<Span>, pattern: bool) -> PResult<Vec<IRNode>> {
+    fn parse_for_in(&mut self, label: Option<Name>, paren: Option<Span>, pattern: bool) -> PResult<Vec<IRNode>> {
         if self.at_keyword("let") || self.at_keyword("const") || self.at_keyword("var") {
             self.advance(); // JavaScript's `for (const x of a)`
         }
@@ -5499,7 +5500,7 @@ impl Parser {
                 let at = self.cur_span;
                 given.push((names.len(), self.unpack_names()?));
                 self.part_count += 1;
-                names.push((format!("#part{}", self.part_count), at));
+                names.push((format!("#part{}", self.part_count).into(), at));
             } else {
                 names.push(self.identifier("a loop variable")?);
             }
@@ -5516,7 +5517,7 @@ impl Parser {
             let at = names[0].1;
             given = vec![(0, names)];
             self.part_count += 1;
-            names = vec![(format!("#part{}", self.part_count), at)];
+            names = vec![(format!("#part{}", self.part_count).into(), at)];
         }
         self.loop_pattern = given;
         let mut names = names.into_iter();
@@ -5538,7 +5539,7 @@ impl Parser {
             self.expect_closing(Token::RParen, open, "`)` after the loop header")?;
         }
         if let Iterable::Each { items, span, enumerate } = iterable {
-            return self.for_each(label, (name, name_span), second, items, span, enumerate);
+            return self.for_each(label, (name.into(), name_span), second, items, span, enumerate);
         }
         if of {
             return Err(Diagnostic::error("`of` goes through an array's values")
@@ -5563,9 +5564,9 @@ impl Parser {
                     // least `a` (or from `a - 1`, no rounds, if `b` isn't above `a`)
                     Stop::Down(a) => {
                         nodes.push(assign(&e, start));
-                        let last = bin(Expr::Variable(e.clone()), Token::Minus, int(1));
+                        let last = bin(Expr::Variable(e.as_str().into()), Token::Minus, int(1));
                         nodes.push(assign(&s, int(a - 1)));
-                        nodes.push(if_then(bin(Expr::Variable(e), Token::Greater, int(a)), vec![assign(&s, last)]));
+                        nodes.push(if_then(bin(Expr::Variable(e.into()), Token::Greater, int(a)), vec![assign(&s, last)]));
                         (Token::GreaterEqual, Token::Minus, int(a))
                     }
                     Stop::At(stop) => {
@@ -5574,7 +5575,7 @@ impl Parser {
                             stop
                         } else {
                             nodes.push(assign(&e, stop));
-                            Expr::Variable(e)
+                            Expr::Variable(e.into())
                         };
                         if up { (Token::Less, Token::Plus, stop) } else { (Token::Greater, Token::Minus, stop) }
                     }
@@ -5582,15 +5583,15 @@ impl Parser {
                 self.in_for_header = true;
                 let var = self.declare(&name, name_span);
                 self.in_for_header = false;
-                self.loop_vars.insert(var.clone(), (name.clone(), name_span));
-                self.vars.insert(var.clone(), VarInfo { source: name.clone(), declared: Declared::No, readonly: None, span: name_span });
+                self.loop_vars.insert(var.as_str().into(), (name.as_str().into(), name_span));
+                self.vars.insert(var.as_str().into(), VarInfo { source: name.as_str().into(), declared: Declared::No, readonly: None, span: name_span });
                 nodes.push(IRNode::VarDecl(vec![local(&var, None)]));
-                nodes.push(assign(&var, Expr::Variable(s)));
+                nodes.push(assign(&var, Expr::Variable(s.into())));
                 let body = self.loop_body("the `for` header", label)?;
                 nodes.push(IRNode::Loop {
-                    cond: Some(bin(Expr::Variable(var.clone()), test, stop)),
+                    cond: Some(bin(Expr::Variable(var.as_str().into()), test, stop)),
                     body,
-                    step: vec![assign(&var, bin(Expr::Variable(var.clone()), move_by, int(1)))],
+                    step: vec![assign(&var, bin(Expr::Variable(var.as_str().into()), move_by, int(1)))],
                 });
                 return Ok(nodes);
             }
@@ -5602,8 +5603,8 @@ impl Parser {
         self.in_for_header = true;
         let var = self.declare(&name, name_span);
         self.in_for_header = false;
-        self.loop_vars.insert(var.clone(), (name.clone(), name_span));
-        self.vars.insert(var.clone(), VarInfo { source: name.clone(), declared: Declared::No, readonly: None, span: name_span });
+        self.loop_vars.insert(var.as_str().into(), (name.as_str().into(), name_span));
+        self.vars.insert(var.as_str().into(), VarInfo { source: name.as_str().into(), declared: Declared::No, readonly: None, span: name_span });
         nodes.push(IRNode::VarDecl(vec![local(&var, None)]));
         nodes.push(assign(&var, Expr::Variable(start)));
 
@@ -5613,7 +5614,7 @@ impl Parser {
             body,
             step: vec![
                 assign(&rounds, bin(Expr::Variable(rounds.clone()), Token::Minus, int(1))),
-                assign(&var, bin(Expr::Variable(var.clone()), Token::Plus, Expr::Variable(step))),
+                assign(&var, bin(Expr::Variable(var.as_str().into()), Token::Plus, Expr::Variable(step.into()))),
             ],
         });
         Ok(nodes)
@@ -5643,11 +5644,11 @@ impl Parser {
     /// `[k, v]`, each key and value of map `xs`. Whatever type is written, the values are what
     /// they are. A variable declared `&` (and not `const`) is where the value is: what's put in
     /// it is put there too, after each statement that changes it (see `cpp_write_back`).
-    fn cpp_range(&mut self, label: Option<String>, open: Span, csharp: bool) -> PResult<Vec<IRNode>> {
+    fn cpp_range(&mut self, label: Option<Name>, open: Span, csharp: bool) -> PResult<Vec<IRNode>> {
         // (C#'s `foreach` variables are read-only)
         let read_only = csharp || self.at_keyword("const") || self.at_keyword("constexpr");
         let mut by_reference = false;
-        let mut names: Vec<(String, Span)> = Vec::new();
+        let mut names: Vec<(Name, Span)> = Vec::new();
         // (the type, `&` or `&&`, then the name, the last word before the `:` (C#'s `in`), or
         // `[names]` (C#'s `(names)`))
         while !(if csharp { self.at_keyword("in") } else { self.cur_token == Token::Colon }) {
@@ -5702,7 +5703,7 @@ impl Parser {
 
     /// A loop through each value of an array (`items`, written at `span`): `value` is each one,
     /// and with `enumerate` (Python), the first name is its index.
-    fn for_each(&mut self, label: Option<String>, first: (String, Span), second: Option<(String, Span)>, items: Expr, span: Span, enumerate: bool) -> PResult<Vec<IRNode>> {
+    fn for_each(&mut self, label: Option<Name>, first: (Name, Span), second: Option<(Name, Span)>, items: Expr, span: Span, enumerate: bool) -> PResult<Vec<IRNode>> {
         // (Go's `for v := range x`, not the loops inside it)
         let go_range = std::mem::take(&mut self.go_range_each);
         // (C++'s `for (auto& x : xs)`, see `cpp_range`)
@@ -5791,11 +5792,11 @@ impl Parser {
             self.in_for_header = true;
             let var = self.declare(name, *name_span);
             self.in_for_header = false;
-            self.defs.lent.insert(var.clone());
+            self.defs.lent.insert(var.as_str().into());
             if !cpp.is_some_and(|c| !c.read_only) {
-                self.loop_vars.insert(var.clone(), (name.clone(), *name_span));
+                self.loop_vars.insert(var.as_str().into(), (name.clone(), *name_span));
             }
-            self.vars.insert(var.clone(), VarInfo { source: name.clone(), declared: Declared::No, readonly: None, span: *name_span });
+            self.vars.insert(var.as_str().into(), VarInfo { source: name.clone(), declared: Declared::No, readonly: None, span: *name_span });
             vars.push(var);
         }
         nodes.push(IRNode::VarDecl(vars.iter().map(|v| local(v, None)).collect()));
@@ -5804,25 +5805,25 @@ impl Parser {
         for (i, names) in std::mem::take(&mut self.loop_pattern) {
             if let Some(var) = vars.get(i) {
                 let var = var.clone();
-                given_out.extend(self.give_out(names, Expr::Variable(var), span, true, None));
+                given_out.extend(self.give_out(names, Expr::Variable(var.into()), span, true, None));
             }
         }
         let body = self.loop_body("the `for` header", label)?;
-        let method = |name: &str| Expr::Method { receiver: Part::new(Expr::Variable(all.clone())), method: name.to_string(), args: Vec::new() };
+        let method = |name: &str| Expr::Method { receiver: Part::new(Expr::Variable(all.as_str().into())), method: name.into(), args: Vec::new() };
         // (a string's bytes: where they are and how many worked out once, before the loop: it holds
         // the string, whose text then stays as it is)
-        let count = if bytes { method("byte_len") } else { Expr::Call { name: "len".to_string(), args: vec![Expr::Variable(all.clone())] } };
+        let count = if bytes { method("byte_len") } else { Expr::Call { name: ("len").into(), args: vec![Expr::Variable(all.as_str().into())] } };
         let (first, many) = (self.hidden("first"), self.hidden("many"));
         let count = if bytes {
             nodes.push(IRNode::VarDecl(vec![local(&first, None), local(&many, None)]));
             nodes.push(assign(&first, method("bytes")));
             nodes.push(assign(&many, count));
-            Expr::Variable(many)
+            Expr::Variable(many.into())
         } else {
             count
         };
-        let from = if bytes { Expr::Variable(first) } else { itself.unwrap_or_else(|| Expr::Variable(all.clone())) };
-        let go_marker = |name: &str| Expr::Call { name: name.to_string(), args: vec![from.clone(), Expr::Variable(at.clone())] };
+        let from = if bytes { Expr::Variable(first.into()) } else { itself.unwrap_or_else(|| Expr::Variable(all.as_str().into())) };
+        let go_marker = |name: &str| Expr::Call { name: name.into(), args: vec![from.clone(), Expr::Variable(at.as_str().into())] };
         let element = if go_range && index.is_some() {
             // (Go's `for k, v := range x`: a map's value, or an array's, see `channels::GO_VALUE`)
             go_marker(channels::GO_VALUE)
@@ -5834,26 +5835,26 @@ impl Parser {
             // (C++'s `for (auto x : xs)`: an array's value, or a map's key and value, see `CPP_EACH`)
             go_marker(CPP_EACH)
         } else {
-            Expr::Unary { op: Token::Star, expr: Part::new(bin(from.clone(), Token::Plus, Expr::Variable(at.clone()))) }
+            Expr::Unary { op: Token::Star, expr: Part::new(bin(from.clone(), Token::Plus, Expr::Variable(at.as_str().into()))) }
         };
         let mut each = vec![assign(vars.last().unwrap(), element)];
         if by_type {
             // (a map's key and value, or a tuple's two values: see `tuples::EACH_PART`)
-            let part = |k: i64| Expr::Call { name: super::tuples::EACH_PART.to_string(), args: vec![Expr::Variable(all.clone()), Expr::Variable(at.clone()), int(k)] };
+            let part = |k: i64| Expr::Call { name: super::tuples::EACH_PART.into(), args: vec![Expr::Variable(all.as_str().into()), Expr::Variable(at.as_str().into()), int(k)] };
             each = vec![assign(&vars[0], part(0)), assign(&vars[1], part(1))];
         } else if pairs {
             // (the key, and its value: see `maps.sf`)
-            let all = Expr::Variable(all.clone());
-            let at = Expr::Variable(at.clone());
+            let all = Expr::Variable(all.as_str().into());
+            let at = Expr::Variable(at.as_str().into());
             each = vec![
-                assign(&vars[0], Expr::Method { receiver: Part::new(all.clone()), method: "key_at".to_string(), args: vec![at.clone()] }),
-                assign(&vars[1], Expr::Method { receiver: Part::new(all), method: "value_at".to_string(), args: vec![at] }),
+                assign(&vars[0], Expr::Method { receiver: Part::new(all.clone()), method: ("key_at").into(), args: vec![at.clone()] }),
+                assign(&vars[1], Expr::Method { receiver: Part::new(all), method: ("value_at").into(), args: vec![at] }),
             ];
         } else if index.is_some() && go_range {
             // (a map's key, or the index)
             each.push(assign(&vars[0], go_marker(channels::GO_RANGE)));
         } else if index.is_some() {
-            each.push(assign(&vars[0], Expr::Variable(at.clone())));
+            each.push(assign(&vars[0], Expr::Variable(at.as_str().into())));
         }
         each.extend(given_out);
         // (C++'s `auto&`: what's put in the variable put back where it came from)
@@ -5862,14 +5863,14 @@ impl Parser {
                 // (with where the loop goes through them, for the index's check)
                 let mut place = go_marker(CPP_PLACE);
                 if let Expr::Call { args, .. } = &mut place {
-                    args.push(Expr::Literal(Literal::String(self.location(span.start))));
+                    args.push(Expr::Literal(Literal::String(self.location(span.start).into())));
                 }
                 cpp_write_back(body, vars.last().unwrap(), &|value| IRNode::Store { dst: place.clone(), value })
             }
             (true, true) => {
                 let place = Expr::Unary {
                     op: Token::Star,
-                    expr: Part::new(Expr::Method { receiver: Part::new(Expr::Variable(all.clone())), method: "__value_at__".to_string(), args: vec![Expr::Variable(at.clone())] }),
+                    expr: Part::new(Expr::Method { receiver: Part::new(Expr::Variable(all.as_str().into())), method: ("__value_at__").into(), args: vec![Expr::Variable(at.as_str().into())] }),
                 };
                 cpp_write_back(body, &vars[1], &|value| IRNode::Store { dst: place.clone(), value })
             }
@@ -5877,9 +5878,9 @@ impl Parser {
         };
         each.extend(body);
         nodes.push(IRNode::Loop {
-            cond: Some(bin(Expr::Variable(at.clone()), Token::Less, count)),
+            cond: Some(bin(Expr::Variable(at.as_str().into()), Token::Less, count)),
             body: each,
-            step: vec![assign(&at, bin(Expr::Variable(at.clone()), Token::Plus, int(1)))],
+            step: vec![assign(&at, bin(Expr::Variable(at.as_str().into()), Token::Plus, int(1)))],
         });
         Ok(nodes)
     }
@@ -6045,8 +6046,8 @@ impl Parser {
 
     /// Statements (appended to `out`) that work out where a `for ... in` loop starts, its step and
     /// how many rounds it makes; returns the hidden variables holding them: (start, step, rounds).
-    fn lower_iterable(&mut self, iterable: Iterable, out: &mut Vec<IRNode>) -> PResult<(String, String, String)> {
-        let v = |name: &str| Expr::Variable(name.to_string());
+    fn lower_iterable(&mut self, iterable: Iterable, out: &mut Vec<IRNode>) -> PResult<(Name, String, Name)> {
+        let v = |name: &str| Expr::Variable(name.into());
         match iterable {
             // (`.rev()` or `.step_by()` after an array)
             Iterable::Each { span, .. } => Err(Diagnostic::error("`.rev()` and `.step_by()` work on ranges")
@@ -6070,7 +6071,7 @@ impl Parser {
                     (bin(v(&e), Token::Greater, from.clone()), bin(v(&e), Token::Minus, from))
                 };
                 out.push(if_then(nonempty, vec![assign(&n, rounds)]));
-                Ok((s, step, n))
+                Ok((s.into(), step, n.into()))
             }
             Iterable::PyRange { start, stop, step } => {
                 let (s, e, st, n) = (self.hidden("start"), self.hidden("stop"), self.hidden("step"), self.hidden("rounds"));
@@ -6104,7 +6105,7 @@ impl Parser {
                         }
                     },
                 }
-                Ok((s, st, n))
+                Ok((s.into(), st, n.into()))
             }
             Iterable::Rev(inner) => {
                 let (s, step, n) = self.lower_iterable(*inner, out)?;
@@ -6148,7 +6149,7 @@ impl Parser {
             Token::Label(name) => Some((name.clone(), format!("'{name}"), self.cur_span)),
             // `break outer`: only if a loop around has that label (otherwise it's the next statement)
             Token::Identifier(name) if self.loops.iter().any(|l| l.as_deref() == Some(name.as_str())) => {
-                Some((name.clone(), name.clone(), self.cur_span))
+                Some((*name, name.to_string(), self.cur_span))
             }
             _ => None,
         };
@@ -6477,7 +6478,7 @@ impl Parser {
                 return Ok(Operand { expr, span, comparison: None });
             }
             self.checks.push(Check::Method { receiver: Part::new(whole.clone()), method: "contains".to_string(), args: vec![(first.clone(), first_span)], span, call: span, receiver_span: whole_span });
-            let found = Expr::Method { receiver: Part::new(whole), method: "contains".to_string(), args: vec![first] };
+            let found = Expr::Method { receiver: Part::new(whole), method: ("contains").into(), args: vec![first] };
             let expr = if not_in { Expr::Unary { op: Token::Bang, expr: Part::new(found) } } else { found };
             return Ok(Operand { expr, span, comparison: None });
         }
@@ -6555,7 +6556,7 @@ impl Parser {
                 let Token::Identifier(id) = self.cur_token.clone() else { unreachable!() };
                 let name = self.variable(&id, self.cur_span);
                 self.advance();
-                Expr::Variable(name)
+                Expr::Variable(name.into())
             } else {
                 self.stage_lambda = true;
                 let lambda = self.parse_factor();
@@ -6566,7 +6567,7 @@ impl Parser {
             let whole = Span::new(span.start, self.prev_end);
             self.checks.push(Check::Called { callee: Part::new(callee.clone()), callee_span, args: 1, span: whole, piped: Some(span) });
             self.checks.push(Check::ValueArg { callee: Part::new(callee.clone()), index: 0, value: value.clone(), span });
-            return Ok(Expr::Method { receiver: Part::new(callee), method: structs::CALL_VALUE.to_string(), args: vec![value] });
+            return Ok(Expr::Method { receiver: Part::new(callee), method: structs::CALL_VALUE.into(), args: vec![value] });
         }
         match self.cur_token.clone() {
             Token::Dot if matches!(self.peek(), Token::Identifier(_)) => {
@@ -6604,7 +6605,7 @@ impl Parser {
                 }
                 let print = self.print_with(Some((value, span)))?;
                 self.piped_print = Some(print);
-                return Ok(Expr::Call { name: PIPED_PRINT.to_string(), args: Vec::new() });
+                return Ok(Expr::Call { name: PIPED_PRINT.into(), args: Vec::new() });
             }
             Token::Identifier(id) if id != "_" => {
                 let conversion = self.conversion_type_here(&id).or_else(|| builtin_conversion(&id).map(|(ty, _)| ty)).filter(|_| self.lookup(&id).is_none());
@@ -6647,7 +6648,7 @@ impl Parser {
         let kept = !repeatable(&value);
         let stands_in = if kept {
             self.pipe_temps += 1;
-            Expr::Variable(format!("{}_.pipe{}{VAR_NAME_EXTENSION}", self.current_func.clone().unwrap_or_default(), self.pipe_temps))
+            Expr::Variable(format!("{}_.pipe{}{VAR_NAME_EXTENSION}", self.current_func.clone().unwrap_or_default(), self.pipe_temps).into())
         } else {
             value.clone()
         };
@@ -6765,11 +6766,11 @@ impl Parser {
         }
         for (index, (value, span)) in args.iter().enumerate() {
             self.checks.push(Check::Arg { func: name.clone(), index, value: value.clone(), span: *span });
-            self.moving(value, *span, Into::Arg(name.clone(), index));
+            self.moving(value, *span, Into::Arg(name.as_str().into(), index));
         }
         let from = self.current_func.clone().unwrap_or_default();
-        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: name_span, used: true, from, checks: self.checks.len(), last: false });
-        Expr::Call { name, args: args.into_iter().map(|(value, _)| value).collect() }
+        self.calls.push(CallSite { name: name.as_str().into(), args: args.len(), span: name_span, used: true, from, checks: self.checks.len(), last: false });
+        Expr::Call { name: name.into(), args: args.into_iter().map(|(value, _)| value).collect() }
     }
 
     fn parse_shift(&mut self) -> PResult<Expr> {
@@ -6837,7 +6838,7 @@ impl Parser {
             Expr::Binary { op, .. } => !matches!(op, Token::Plus | Token::Star),
             _ => false,
         };
-        let expr = if number && !plain { Expr::At { expr: Part::new(expr), at: self.location(span.start) } } else { expr };
+        let expr = if number && !plain { Expr::At { expr: Part::new(expr), at: self.location(span.start).into() } } else { expr };
         Expr::Cast { expr: Part::new(expr), ty }
     }
 
@@ -6848,15 +6849,15 @@ impl Parser {
             return body(value);
         }
         let name = self.hidden("kept");
-        Expr::Bind { name: name.clone(), value: Part::new(value), body: Part::new(body(Expr::Variable(name))) }
+        Expr::Bind { name: name.as_str().into(), value: Part::new(value), body: Part::new(body(Expr::Variable(name.into()))) }
     }
 
     /// What optional `value` holds; if it's nothing the program stops, saying where (`at`) and
     /// `why` (text, if given): `opt!`, `opt!!`, `opt.unwrap()`, `opt.expect("why")`.
     pub(crate) fn forced(&mut self, value: Expr, at: usize, why: Option<Expr>) -> Expr {
-        let said = vec![why.unwrap_or(nothing()), Expr::Literal(Literal::String(self.location(at)))];
+        let said = vec![why.unwrap_or(nothing()), Expr::Literal(Literal::String(self.location(at).into()))];
         // (what stops the program has no type of its own: the whole is what the optional holds)
-        let stop = Expr::Cast { expr: Part::new(Expr::Call { name: "__sf_none_used".to_string(), args: said }), ty: Type::Infer };
+        let stop = Expr::Cast { expr: Part::new(Expr::Call { name: ("__sf_none_used").into(), args: said }), ty: Type::Infer };
         self.kept(value, |a| Expr::Ternary { cond: Part::new(is_some(a.clone())), then: Part::new(held(a)), otherwise: Part::new(stop) })
     }
 
@@ -6883,7 +6884,7 @@ impl Parser {
             values.push((value, Span::new(at, self.prev_end)));
         }
         self.expect_closing(Token::RParen, open, "`,` or `)`")?;
-        self.format_of(template, template_span, values, Span::new(start, self.prev_end))
+        self.format_of(template.to_string(), template_span, values, Span::new(start, self.prev_end))
     }
 
     /// The string `template` makes of `values` (each with where it's written).
@@ -6898,9 +6899,9 @@ impl Parser {
         for (value, at) in &values {
             self.checks.push(Check::InString { value: value.clone(), span: *at });
         }
-        let mut args = vec![Expr::Literal(Literal::String(template))];
+        let mut args = vec![Expr::Literal(Literal::String(template.into()))];
         args.extend(values.into_iter().map(|(value, _)| value));
-        Ok(Expr::Call { name: super::strings::FORMAT.to_string(), args })
+        Ok(Expr::Call { name: super::strings::FORMAT.into(), args })
     }
 
     /// Operands read by `operand`, joined left to right by any of `ops`; each pair's types are
@@ -6925,7 +6926,7 @@ impl Parser {
             let rhs = rhs?;
             // (two texts written out are one, `"a long one " + "in two parts"`)
             if let (Expr::Literal(Literal::String(text)), Token::Plus, Expr::Literal(Literal::String(more))) = (&mut expr, &op, &rhs) {
-                text.push_str(more);
+                *text = (text.to_string() + more).into();
                 continue;
             }
             let right_span = Span::new(right_start, self.prev_end);
@@ -7175,7 +7176,7 @@ impl Parser {
                     && self.lookup(&id).is_none()
                     && matches!(self.type_named(&id), Some(Type::Vector(..))) =>
             {
-                self.vector_expr(id)?
+                self.vector_expr(id.to_string())?
             }
             // `char(65)`, `int(c)` (Go, Python), `chr(65)`, `ord(c)` (Python)
             Token::Identifier(id)
@@ -7198,14 +7199,14 @@ impl Parser {
             }
             // `Color::Red`, `Color.Red`, `Shape::Circle(2.5)`: an enum's value (or a function of the enum)
             Token::Identifier(id) if matches!(self.peek(), Token::ColonColon | Token::Dot) && self.lookup(&id).is_none() && self.enum_type(&id).is_some() => {
-                self.enum_path(id)?
+                self.enum_path(id.to_string())?
             }
             // `Red`: the value of the one enum that has a `Red`
             Token::Identifier(id) if self.bare_variant(&id).is_some() => {
                 let span = self.cur_span;
                 self.advance();
                 match self.bare_variant(&id).unwrap() {
-                    Ok(owner) => self.variant_value(owner, id, span.start)?,
+                    Ok(owner) => self.variant_value(owner, id.to_string(), span.start)?,
                     Err(owners) => {
                         return Err(Diagnostic::error(format!("`{id}` is a value of {}", enums::list_names(&owners)))
                             .label(span, "which one?")
@@ -7259,7 +7260,7 @@ impl Parser {
                 if matches!(self.peek(), Token::LBrace | Token::LParen | Token::ColonColon | Token::Dot) && self.struct_here(&id).is_some() =>
             {
                 let strukt = self.struct_here(&id).unwrap();
-                self.struct_expr(strukt)?
+                self.struct_expr(strukt.to_string())?
             }
             // C++'s `std::thread(f, x)`: a thread running `f(x)` (see `cpp_thread_value`)
             Token::Identifier(_) if self.at_cpp_thread() && matches!(self.peek_nth(2), Token::LParen | Token::LBrace) => {
@@ -7283,7 +7284,7 @@ impl Parser {
                     Type::Cell(inner) => *inner,
                     other => other,
                 };
-                Expr::Call { name: structs::CELL.to_string(), args: vec![Expr::Sizeof(held)] }
+                Expr::Call { name: structs::CELL.into(), args: vec![Expr::Sizeof(held)] }
             }
             // lambdas, each language's way (see `lambdas.rs`)
             Token::Pipe | Token::OrOr => self.rust_lambda(factor_start)?,
@@ -7298,7 +7299,7 @@ impl Parser {
                         self.flows.push(Flow::Move(Box::new(Moved { value: captured.clone(), span, into: Into::Lambda })));
                     }
                 }
-                self.defs.moving.insert(name);
+                self.defs.moving.insert(name.into());
                 lambda
             }
             Token::Identifier(id) if id == "lambda" && self.lookup("lambda").is_none() => self.python_lambda(factor_start)?,
@@ -7338,7 +7339,7 @@ impl Parser {
                 self.advance(); // the name
                 match conversion {
                     Some(ty) => self.cast(value, ty, span),
-                    None => self.call_with(id, name_span, vec![(value, span)]),
+                    None => self.call_with(id.to_string(), name_span, vec![(value, span)]),
                 }
             }
             // `_`: the value piped into this expression (`x |> _ * 2`)
@@ -7354,8 +7355,8 @@ impl Parser {
                 self.advance();
                 let holes = self.holes.as_mut().expect("checked above");
                 let hole = format!("#hole{}", holes.len());
-                holes.push((hole.clone(), span));
-                Expr::Variable(hole)
+                holes.push((hole.as_str().into(), span));
+                Expr::Variable(hole.into())
             }
             Token::Identifier(id) if id == "_" && self.lookup("_").is_none() => {
                 return Err(Diagnostic::error("`_` stands for a piped value, and nothing is piped here")
@@ -7372,12 +7373,12 @@ impl Parser {
                     // `f(1, 2)`, where `f` is a variable: the function it holds is called
                     let name = self.variable(&id, span);
                     self.advance();
-                    self.call_value(Expr::Variable(name), span)?
+                    self.call_value(Expr::Variable(name.into()), span)?
                 } else if *self.peek() == Token::LParen {
                     // `area()` in a method of a struct with a method `area` is `self.area()`
                     match self.bare_method_call(&id, span)? {
                         Some(call) => call,
-                        None => self.parse_call(id, span)?,
+                        None => self.parse_call(id.to_string(), span)?,
                     }
                 } else if let Some(field) = self.bare_field(&id, span) {
                     self.advance();
@@ -7385,12 +7386,12 @@ impl Parser {
                 } else if self.lookup(&id).is_none() && !self.global_names.contains(&id) && self.function_names.contains(&id) {
                     // a function's name alone: the function, as a value
                     self.advance();
-                    Expr::Call { name: structs::FUNCTION.to_string(), args: vec![Expr::Literal(Literal::String(self.own_name(id, span)))] }
+                    Expr::Call { name: structs::FUNCTION.into(), args: vec![Expr::Literal(Literal::String(self.own_name(id.to_string(), span).into()))] }
                 } else {
                     let name = self.variable(&id, span);
                     self.advance();
                     // (where a condition says an optional isn't nothing, it's what it holds)
-                    if self.narrowed.contains(&name) { held(Expr::Variable(name)) } else { Expr::Variable(name) }
+                    if self.narrowed.contains(&Name::from(&name)) { held(Expr::Variable(name.into())) } else { Expr::Variable(name.into()) }
                 }
             }
             // `(char)x` (C): a type name (not a variable) in parentheses
@@ -7474,10 +7475,10 @@ impl Parser {
                 self.advance(); // `?`
                 let base_span = Span::new(factor_start, self.prev_end);
                 let name = self.hidden("kept");
-                let kept = Expr::Variable(name.clone());
+                let kept = Expr::Variable(name.as_str().into());
                 let reached = self.member_access(held(kept.clone()), base_span)?;
                 let chained = Expr::Ternary { cond: Part::new(is_some(kept)), then: Part::new(something(reached)), otherwise: Part::new(nothing()) };
-                expr = Expr::Bind { name, value: Part::new(expr), body: Part::new(chained) };
+                expr = Expr::Bind { name: name.into(), value: Part::new(expr), body: Part::new(chained) };
                 continue;
             }
             // Rust's `opt?`: what it holds; if it's nothing, the function returns nothing here
@@ -7485,13 +7486,13 @@ impl Parser {
                 let at = self.cur_span;
                 self.advance();
                 let kept = self.hidden("tried");
-                let nothing_here = Expr::Field { base: Part::new(Expr::Variable(kept.clone())), field: structs::variant_test(structs::NONE) };
+                let nothing_here = Expr::Field { base: Part::new(Expr::Variable(kept.as_str().into())), field: structs::variant_test(structs::NONE).into() };
                 let func = self.current_func.clone().unwrap_or_default();
-                self.checks.push(Check::Tried { func, span: at });
+                self.checks.push(Check::Tried { func: func.to_string(), span: at });
                 self.hoisted.push(IRNode::VarDecl(vec![local(&kept, None)]));
                 self.hoisted.push(assign(&kept, expr));
                 self.hoisted.push(IRNode::If { cond: nothing_here, then_branch: vec![IRNode::Return(Some(nothing()))], else_branch: None });
-                expr = held(Expr::Variable(kept));
+                expr = held(Expr::Variable(kept.into()));
                 continue;
             }
             if matches!(self.cur_token, Token::Dot | Token::Arrow) && matches!(self.peek(), Token::Identifier(_)) && !(self.case_value && self.cur_token == Token::Arrow) {
@@ -7511,7 +7512,7 @@ impl Parser {
                 for part in n.split('.') {
                     let base = Part::new(expr);
                     self.checks.push(Check::Field { base: base.clone(), field: part.to_string(), span, base_span });
-                    expr = Expr::Field { base, field: part.to_string() };
+                    expr = Expr::Field { base, field: part.into() };
                 }
                 continue;
             }
@@ -7548,7 +7549,7 @@ impl Parser {
                 self.expect_closing(Token::RBracket, open, "`]`")?;
                 let call = Span::new(open.start, self.prev_end);
                 self.checks.push(Check::Method { receiver: Part::new(expr.clone()), method: "slice".to_string(), args: args.clone(), span: call, call, receiver_span: base_span });
-                expr = Expr::Method { receiver: Part::new(expr), method: "slice".to_string(), args: args.into_iter().map(|(a, _)| a).collect() };
+                expr = Expr::Method { receiver: Part::new(expr), method: ("slice").into(), args: args.into_iter().map(|(a, _)| a).collect() };
                 continue;
             }
             let base = Part::new(expr);
@@ -7556,7 +7557,7 @@ impl Parser {
             let index = first.expect("an index");
             self.checks.push(Check::Index { index: index.clone(), span: Span::new(index_start, self.prev_end), base: base.clone() });
             self.expect_closing(Token::RBracket, open, "`]`")?;
-            let index = Expr::Bounds { index: Part::new(index), at: self.location(open.start) };
+            let index = Expr::Bounds { index: Part::new(index), at: self.location(open.start).into() };
             expr = Expr::Unary { op: Token::Star, expr: Part::new(bin(base, Token::Plus, index)) };
         }
         // `base ** power` (Python, JavaScript): two `*` in a row. It binds tighter than a `-`
@@ -7577,7 +7578,7 @@ impl Parser {
             let power_span = Span::new(power_start, self.prev_end);
             self.checks.push(Check::Operator { op: Token::Power, left: (Part::new(expr.clone()), base_span), right: (Part::new(power.clone()), power_span) });
             // (where it's written: a whole number to a negative power stops the program)
-            expr = Expr::At { expr: Part::new(bin(expr, Token::Power, power)), at: self.location(at) };
+            expr = Expr::At { expr: Part::new(bin(expr, Token::Power, power)), at: self.location(at).into() };
         }
         Ok(expr)
     }
@@ -7651,7 +7652,7 @@ impl Parser {
             parts.push(match (slice, start) {
                 (false, Some(index)) => index,
                 (_, start) => Expr::Call {
-                    name: super::matrices::SLICE.to_string(),
+                    name: super::matrices::SLICE.into(),
                     args: vec![start.unwrap_or_else(missing), stop.take().unwrap_or_else(missing), step.take().unwrap_or_else(|| int(1))],
                 },
             });
@@ -7661,7 +7662,7 @@ impl Parser {
             self.advance();
         }
         self.expect_closing(Token::RBracket, open, "`]`")?;
-        Ok(Expr::Method { receiver: Part::new(base), method: super::matrices::INDEX.to_string(), args: parts })
+        Ok(Expr::Method { receiver: Part::new(base), method: super::matrices::INDEX.into(), args: parts })
     }
 
     /// The operand of a `*` or `&` written before it: a `**` after it isn't part of it.
@@ -7701,7 +7702,7 @@ impl Parser {
         for (index, (value, at)) in args.iter().zip(spans).enumerate() {
             self.checks.push(Check::ValueArg { callee: Part::new(callee.clone()), index, value: value.clone(), span: at });
         }
-        Ok(Expr::Method { receiver: Part::new(callee), method: structs::CALL_VALUE.to_string(), args })
+        Ok(Expr::Method { receiver: Part::new(callee), method: structs::CALL_VALUE.into(), args })
     }
 
     fn parse_call(&mut self, name: String, name_span: Span) -> PResult<Expr> {
@@ -7713,8 +7714,8 @@ impl Parser {
         let args = args?;
         if !holes.is_empty() {
             let from = self.current_func.clone().unwrap_or_default();
-            self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
-            return Ok(self.partial(Expr::Call { name, args }, holes));
+            self.calls.push(CallSite { name: name.as_str().into(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
+            return Ok(self.partial(Expr::Call { name: name.into(), args }, holes));
         }
         // Python's `round(x, digits)`: the method of `x` for it, a decimal's or a fraction's
         // (`__round_places__`; a float has none)
@@ -7733,16 +7734,16 @@ impl Parser {
             let places = args.next().unwrap();
             let method = "__round_places__".to_string();
             self.checks.push(Check::Method { receiver: Part::new(value.clone()), method: method.clone(), args: vec![(places.clone(), places_span)], span: name_span, call, receiver_span });
-            return Ok(Expr::Method { receiver: Part::new(value), method, args: vec![places] });
+            return Ok(Expr::Method { receiver: Part::new(value), method: method.into(), args: vec![places] });
         }
         let from = self.current_func.clone().unwrap_or_default();
-        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
+        self.calls.push(CallSite { name: name.as_str().into(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
         if (name == "min" || name == "max") && args.len() > 2 {
             let mut args = args.into_iter();
             let first = args.next().unwrap();
-            return Ok(args.fold(first, |all, next| Expr::Call { name: name.clone(), args: vec![all, next] }));
+            return Ok(args.fold(first, |all, next| Expr::Call { name: name.as_str().into(), args: vec![all, next] }));
         }
-        Ok(Expr::Call { name, args })
+        Ok(Expr::Call { name: name.into(), args })
     }
 
     /// Whether the next token names a generic struct (but for the library's lists, maps and sets, made their own ways).
@@ -7757,11 +7758,11 @@ impl Parser {
         if let Some(says) = self.lexer.generics.as_ref().and_then(|g| g.says(name))
             && !self.defs.says.contains_key(name)
         {
-            self.defs.says.insert(name.to_string(), says);
+            self.defs.says.insert(name.into(), says);
         }
         let function = format!("{}{name}:{function}", super::structs::NEW);
         let args = self.arguments(&function)?;
-        Ok(Expr::Call { name: function, args })
+        Ok(Expr::Call { name: function.into(), args })
     }
 
     /// `(a, b, ...)`, the arguments of a call to `func`; the current token is `(`.
@@ -7772,7 +7773,7 @@ impl Parser {
         // `x |> f(a)`: the piped value comes first
         if let Some((value, span, _)) = self.pipe_first.take_if(|(_, _, at)| *at == open.start) {
             self.checks.push(Check::Arg { func: func.to_string(), index: 0, value: value.clone(), span });
-            self.moving(&value, span, Into::Arg(func.to_string(), 0));
+            self.moving(&value, span, Into::Arg(func.into(), 0));
             args.push(value);
         }
         if self.cur_token != Token::RParen {
@@ -7788,7 +7789,7 @@ impl Parser {
                 let arg = arg?;
                 let span = Span::new(start, self.prev_end);
                 self.checks.push(Check::Arg { func: func.to_string(), index: args.len(), value: arg.clone(), span });
-                self.moving(&arg, span, Into::Arg(func.to_string(), args.len()));
+                self.moving(&arg, span, Into::Arg(func.into(), args.len()));
                 args.push(arg);
                 if self.cur_token == Token::Comma {
                     self.advance();
@@ -7843,9 +7844,9 @@ impl Parser {
                 .label(Span::new(args_start, self.prev_end), format!("{} given", args.len()))
                 .help(format!("for example `{example}`")));
         }
-        let call = Expr::Call { name: function.clone(), args };
+        let call = Expr::Call { name: function.as_str().into(), args };
         // (what reads an array keeps where it's written: for the error when the lanes go past its end)
-        Ok(if function.ends_with("::load") { Expr::At { expr: Part::new(call), at: self.location(start) } } else { call })
+        Ok(if function.ends_with("::load") { Expr::At { expr: Part::new(call), at: self.location(start).into() } } else { call })
     }
 
     /// Python's `math` module: `math.sqrt(x)`, `math.floor(x)` (an int, as in Python),
@@ -7881,7 +7882,7 @@ impl Parser {
         self.advance(); // the name
         let mut args = self.arguments(&member)?;
         let call_span = Span::new(start, self.prev_end);
-        let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.to_string(), args };
+        let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.into(), args };
         let one = |args: &mut Vec<Expr>| args.remove(0);
         let wanted = match member.as_str() {
             "log" => (1, 2),
@@ -7960,19 +7961,19 @@ impl Parser {
         }
         // a big integer: `123n`, or a number too big for 128 bits (see `bignum.sf`)
         if let Some(digits) = super::lexer::big_digits(text) {
-            return Ok(Expr::Call { name: "big_parse".to_string(), args: vec![Expr::Literal(Literal::String(digits.replace('_', "")))] });
+            return Ok(Expr::Call { name: ("big_parse").into(), args: vec![Expr::Literal(Literal::String(digits.replace('_', "").into()))] });
         }
         let other_base = super::lexer::other_base(text);
         if !other_base && text.contains(['.', 'e', 'E']) {
             let value: f64 = text.parse().unwrap_or(0.0);
             // (its written text, for a decimal made of it)
             let written = text.replace('_', "");
-            self.defs.float_texts.entry(value.to_bits()).and_modify(|t| if t.as_deref() != Some(written.as_str()) { *t = None }).or_insert(Some(written));
+            self.defs.float_texts.entry(value.to_bits()).and_modify(|t| if t.as_deref() != Some(written.as_str()) { *t = None }).or_insert(Some(written.into()));
             return Ok(Expr::Literal(Literal::Float(value)));
         }
         let (digits, suffix) = super::lexer::split_suffix(text);
         // 128 bits: the number's text, turned into its type (see `types::big_literal`)
-        let big = |n: u128, ty: Type| Expr::Cast { expr: Part::new(Expr::Literal(Literal::String(n.to_string()))), ty };
+        let big = |n: u128, ty: Type| Expr::Cast { expr: Part::new(Expr::Literal(Literal::String(n.to_string().into()))), ty };
         let wanted = suffix.map(suffix_type);
         if let Some(ty @ (Type::I128 | Type::U128)) = &wanted {
             return match super::lexer::big_number(digits) {
@@ -8054,7 +8055,7 @@ fn bin(left: impl std::convert::Into<Part<Expr>>, op: Token, right: impl std::co
 /// `e` with optional variable `var` read as what it holds, wherever it's read as itself.
 fn narrow(e: &mut Expr, var: &str) {
     match e {
-        Expr::Variable(v) if v == var => *e = held(Expr::Variable(var.to_string())),
+        Expr::Variable(v) if v == var => *e = held(Expr::Variable(var.into())),
         // (already what it holds)
         Expr::Field { base, field } if field == structs::VALUE && matches!(&**base, Expr::Variable(v) if v == var) => {}
         _ => {
@@ -8067,21 +8068,21 @@ fn narrow(e: &mut Expr, var: &str) {
 
 /// Nothing: `null`, `None`, `nullptr`, `nil`.
 fn nothing() -> Expr {
-    Expr::Variant { enum_name: structs::OPTION.to_string(), variant: structs::NONE.to_string(), args: Vec::new() }
+    Expr::Variant { enum_name: structs::OPTION.into(), variant: structs::NONE.into(), args: Vec::new() }
 }
 
 /// `Some(value)`: an optional that holds `value`.
 fn something(value: Expr) -> Expr {
-    Expr::Variant { enum_name: structs::OPTION.to_string(), variant: structs::SOME.to_string(), args: vec![(None, value)] }
+    Expr::Variant { enum_name: structs::OPTION.into(), variant: structs::SOME.into(), args: vec![(None, value)] }
 }
 
 /// Whether optional `e` holds something, and what it holds (see `structs::VALUE`).
 fn is_some(e: Expr) -> Expr {
-    Expr::Field { base: Part::new(e), field: structs::variant_test(structs::SOME) }
+    Expr::Field { base: Part::new(e), field: structs::variant_test(structs::SOME).into() }
 }
 
 fn held(e: Expr) -> Expr {
-    Expr::Field { base: Part::new(e), field: structs::VALUE.to_string() }
+    Expr::Field { base: Part::new(e), field: structs::VALUE.into() }
 }
 
 /// Whether working `e` out again gives the same value and does nothing else: no call in it, and
@@ -8102,9 +8103,9 @@ fn repeatable(e: &Expr) -> bool {
 
 /// A variable without a written type, set to the constant `init` (or 0).
 /// `stmts` with each use of a variable in `atomic` one atomic step (see `Parser::rewrite_atomics`).
-fn atomic_stmts(stmts: &mut [IRNode], atomic: &HashSet<String>) {
-    let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(v.to_string())) };
-    let called = |name: &str, args: Vec<Expr>| IRNode::Call { name: name.to_string(), args };
+fn atomic_stmts(stmts: &mut [IRNode], atomic: &HashSet<Name>) {
+    let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(v.into())) };
+    let called = |name: &str, args: Vec<Expr>| IRNode::Call { name: name.into(), args };
     for stmt in stmts.iter_mut() {
         if let IRNode::Assign { name, value } = stmt
             && atomic.contains(name)
@@ -8150,7 +8151,7 @@ fn atomic_stmts(stmts: &mut [IRNode], atomic: &HashSet<String>) {
             IRNode::Print { args, .. } => {
                 for a in args.iter_mut() {
                     match a {
-                        PrintArg::Variable(v) if atomic.contains(v) => *a = PrintArg::Expr(Expr::Call { name: "__sf_atomic_load".to_string(), args: vec![address(v)] }),
+                        PrintArg::Variable(v) if atomic.contains(v) => *a = PrintArg::Expr(Expr::Call { name: ("__sf_atomic_load").into(), args: vec![address(v)] }),
                         PrintArg::Expr(e) => atomic_expr(e, atomic),
                         _ => {}
                     }
@@ -8169,11 +8170,11 @@ fn atomic_stmts(stmts: &mut [IRNode], atomic: &HashSet<String>) {
 
 /// `e` with each use of a variable in `atomic` one atomic step: its value read atomically (not
 /// where its address is taken, nor where a lambda captures it), C++'s methods C11's functions.
-fn atomic_expr(e: &mut Expr, atomic: &HashSet<String>) {
-    let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(v.to_string())) };
+fn atomic_expr(e: &mut Expr, atomic: &HashSet<Name>) {
+    let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(v.into())) };
     match e {
         Expr::Variable(v) if atomic.contains(v) => {
-            *e = Expr::Call { name: "__sf_atomic_load".to_string(), args: vec![address(v)] };
+            *e = Expr::Call { name: ("__sf_atomic_load").into(), args: vec![address(v)] };
             return;
         }
         Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(v) if atomic.contains(v)) => return,
@@ -8186,7 +8187,7 @@ fn atomic_expr(e: &mut Expr, atomic: &HashSet<String>) {
                 atomic_expr(a, atomic);
             }
             let first = args.first().cloned().unwrap_or(Expr::Literal(Literal::Int(0)));
-            let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.to_string(), args };
+            let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.into(), args };
             let made = match method.as_str() {
                 "load" => Some(call("__sf_atomic_load", vec![at])),
                 "store" => Some(call("atomic_store", vec![at, first])),
@@ -8227,15 +8228,15 @@ fn makes_calls(e: &Expr) -> bool {
 
 /// What `defer` puts off: `if #defer() { body }`, which `lower` runs where the block it's in ends.
 fn deferred(body: Vec<IRNode>) -> IRNode {
-    IRNode::If { cond: Expr::Call { name: structs::DEFER.to_string(), args: Vec::new() }, then_branch: body, else_branch: None }
+    IRNode::If { cond: Expr::Call { name: structs::DEFER.into(), args: Vec::new() }, then_branch: body, else_branch: None }
 }
 
 fn local(name: &str, init: Option<i64>) -> Local {
-    Local { name: name.to_string(), ty: Type::Infer, init: init.map(Literal::Int), data: None }
+    Local { name: name.into(), ty: Type::Infer, init: init.map(Literal::Int), data: None }
 }
 
 fn assign(name: &str, value: Expr) -> IRNode {
-    IRNode::Assign { name: name.to_string(), value }
+    IRNode::Assign { name: name.into(), value }
 }
 
 fn if_then(cond: Expr, then_branch: Vec<IRNode>) -> IRNode {
@@ -8278,14 +8279,14 @@ fn count(n: usize, what: &str) -> String {
 /// The candidate closest to `name` (a likely typo), if any is close enough.
 impl Parser {
     /// Those of the functions `names` that the program's own code calls.
-    pub fn called_here(&self, names: Vec<String>) -> Vec<String> {
+    pub fn called_here(&self, names: Vec<Name>) -> Vec<Name> {
         names.into_iter().filter(|n| self.foreign_calls.contains_key(n)).collect()
     }
 
     /// The errors for the functions `names` the lowered program calls that are neither its own,
     /// Surf's, nor the C library's (see `clib::unknown`), each where it's first called.
-    pub fn unknown_calls(&self, names: &[String]) -> Vec<Diagnostic> {
-        let mut candidates: Vec<String> = self.functions.keys().filter(|f| !f.starts_with("__") && !f.contains("::") && !f.contains('<')).cloned().collect();
+    pub fn unknown_calls(&self, names: &[Name]) -> Vec<Diagnostic> {
+        let mut candidates: Vec<Name> = self.functions.keys().filter(|f| !f.starts_with("__") && !f.contains("::") && !f.contains('<')).cloned().collect();
         candidates.sort();
         names
             .iter()
@@ -8320,15 +8321,16 @@ impl Parser {
     }
 }
 
-pub(crate) fn closest<'a>(name: &str, candidates: &'a [String]) -> Option<&'a str> {
+pub(crate) fn closest<'a, S: AsRef<str>>(name: &str, candidates: &'a [S]) -> Option<&'a str> {
     let limit = (name.chars().count() / 3).max(1);
     candidates
         .iter()
-        .filter(|c| c.as_str() != name)
+        .map(AsRef::as_ref)
+        .filter(|c| *c != name)
         .map(|c| (edit_distance(&name.to_lowercase(), &c.to_lowercase()), c))
         .filter(|(distance, _)| *distance <= limit)
         .min_by_key(|(distance, _)| *distance)
-        .map(|(_, c)| c.as_str())
+        .map(|(_, c)| c)
 }
 
 /// Levenshtein distance: single-character insertions, deletions and substitutions.
@@ -8561,7 +8563,7 @@ fn cpp_write_back(body: Vec<IRNode>, var: &str, put: &dyn Fn(Expr) -> IRNode) ->
         };
         out.push(node);
         if changes {
-            out.push(put(Expr::Variable(var.to_string())));
+            out.push(put(Expr::Variable(var.into())));
         }
     }
     out

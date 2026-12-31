@@ -2,6 +2,7 @@
 //! a program needs (see `Function::placed`). Its names come first, each once; then the function, each part after a number
 //! that says what it is.
 
+use crate::frontend::names::Name;
 use crate::fast::HashMap;
 use crate::frontend::{Expr, IRNode, Literal, Local, Token, Type};
 
@@ -85,8 +86,8 @@ pub fn read(bytes: &'static [u8]) -> IRNode {
 #[derive(Default)]
 struct Writer {
     out: Vec<u8>,
-    names: Vec<String>,
-    places: HashMap<String, usize>,
+    names: Vec<Name>,
+    places: HashMap<Name, usize>,
 }
 
 type Done = Result<(), String>;
@@ -103,9 +104,9 @@ impl Writer {
 
     fn name(&mut self, name: &str) {
         let next = self.places.len();
-        let place = *self.places.entry(name.to_string()).or_insert(next);
+        let place = *self.places.entry(name.into()).or_insert(next);
         if place == next {
-            self.names.push(name.to_string());
+            self.names.push(name.into());
         }
         self.number(place as u64);
     }
@@ -362,7 +363,7 @@ impl Reader {
                 self.left = left;
                 Literal::Float(f64::from_bits(u64::from_le_bytes(*bits)))
             }
-            2 => Literal::String(self.name()),
+            2 => Literal::String(self.name().into()),
             _ => Literal::Char(self.number() as u32),
         }
     }
@@ -370,7 +371,7 @@ impl Reader {
     fn expr(&mut self) -> Expr {
         match self.byte() {
             which @ 0..=3 => Expr::Literal(self.literal(which)),
-            4 => Expr::Variable(self.name()),
+            4 => Expr::Variable(self.name().into()),
             5 => {
                 let op = self.operator();
                 let left = self.expr().into();
@@ -382,12 +383,12 @@ impl Reader {
             }
             7 => {
                 let name = self.name();
-                Expr::Call { name, args: self.all(Self::expr) }
+                Expr::Call { name: name.into(), args: self.all(Self::expr) }
             }
             8 => Expr::Sizeof(self.ty()),
             9 => {
                 let at = self.name();
-                Expr::At { expr: self.expr().into(), at }
+                Expr::At { expr: self.expr().into(), at: at.into() }
             }
             10 => {
                 let ty = self.ty();
@@ -395,7 +396,7 @@ impl Reader {
             }
             11 => {
                 let at = self.name();
-                Expr::Bounds { index: self.expr().into(), at }
+                Expr::Bounds { index: self.expr().into(), at: at.into() }
             }
             12 => {
                 let cond = self.expr().into();
@@ -414,9 +415,9 @@ impl Reader {
         match self.byte() {
             0 => {
                 let name = self.name();
-                let params = self.all(|from| (from.name(), from.ty()));
+                let params = self.all(|from| (from.name().into(), from.ty()));
                 let return_type = self.ty();
-                IRNode::Function { name, params, return_type, body: self.nodes() }
+                IRNode::Function { name: name.into(), params, return_type, body: self.nodes() }
             }
             1 => IRNode::VarDecl(self.all(|from| {
                 let (name, ty) = (from.name(), from.ty());
@@ -424,11 +425,11 @@ impl Reader {
                     let which = from.byte();
                     from.literal(which)
                 });
-                Local { name, ty, init, data: None }
+                Local { name: name.into(), ty, init, data: None }
             })),
             2 => {
                 let name = self.name();
-                IRNode::Assign { name, value: self.expr() }
+                IRNode::Assign { name: name.into(), value: self.expr() }
             }
             3 => {
                 let cond = self.maybe(Self::expr);
@@ -444,7 +445,7 @@ impl Reader {
             }
             7 => {
                 let name = self.name();
-                IRNode::Call { name, args: self.all(Self::expr) }
+                IRNode::Call { name: name.into(), args: self.all(Self::expr) }
             }
             8 => IRNode::Return(self.maybe(Self::expr)),
             9 => IRNode::Eval(self.expr()),

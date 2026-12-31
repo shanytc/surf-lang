@@ -19,6 +19,7 @@
 //! array as it would be), and so has the loop with checks that `list_loops` leaves for a limit out of range. And nothing
 //! else in the outer loop reads or writes memory, calls a function, or leaves the function.
 
+use crate::frontend::names::Name;
 use super::cells::exprs_mut;
 use super::list_loops::{assigned, bin, declared, int, mentions, param, plain_size, same, steady, var, INDEX_OF};
 use super::lower::NONNULL;
@@ -43,7 +44,7 @@ pub const STRIKES: &str = "__sf_strikes_slow";
 /// What the inner loop is: `while counter <= limit { items[counter] = value; counter += by; }` (`<` if not `inclusive`).
 struct Inner {
     items: Expr,
-    counter: String,
+    counter: Name,
     limit: Expr,
     inclusive: bool,
     by: Expr,
@@ -108,10 +109,10 @@ pub fn strikes(nodes: &mut Vec<IRNode>, least: i64) {
                     taken.insert(v.clone());
                 }
             });
-            let mut own: HashSet<String> = params.iter().map(|(p, _)| param(name, p)).collect();
+            let mut own: HashSet<Name> = params.iter().map(|(p, _)| param(name, p)).map(Name::from).collect();
             declared(body, &mut own);
             own.retain(|v| !taken.contains(v));
-            let mut bytes: HashSet<String> = params.iter().filter(|(_, ty)| to_bytes(ty)).map(|(p, _)| param(name, p)).collect();
+            let mut bytes: HashSet<Name> = params.iter().filter(|(_, ty)| to_bytes(ty)).map(|(p, _)| param(name, p)).map(Name::from).collect();
             pointers(body, &mut bytes);
             let whole = body.clone();
             let mut pass = Pass { own, bytes, whole, function: name.clone(), made: 0, declared: Vec::new(), least };
@@ -133,7 +134,7 @@ fn to_bytes(ty: &Type) -> bool {
 }
 
 /// The variables `nodes` declare as such pointers.
-fn pointers(nodes: &[IRNode], names: &mut HashSet<String>) {
+fn pointers(nodes: &[IRNode], names: &mut HashSet<Name>) {
     for node in nodes {
         match node {
             IRNode::VarDecl(locals) => names.extend(locals.iter().filter(|l| to_bytes(&l.ty)).map(|l| l.name.clone())),
@@ -149,12 +150,12 @@ fn pointers(nodes: &[IRNode], names: &mut HashSet<String>) {
 
 struct Pass {
     /// the function's variables that nothing has the address of
-    own: HashSet<String>,
+    own: HashSet<Name>,
     /// those declared as pointers to bytes
-    bytes: HashSet<String>,
+    bytes: HashSet<Name>,
     /// the function as it was
     whole: Vec<IRNode>,
-    function: String,
+    function: Name,
     made: usize,
     declared: Vec<Local>,
     /// the bytes an array has to be known to have (0: any may be)
@@ -164,15 +165,15 @@ struct Pass {
 /// The variables an outer loop so made has.
 struct Names {
     /// where the inner loop would go on and what it moves by, for each of those noted
-    noted: String,
+    noted: Name,
     /// how many are
-    count: String,
+    count: Name,
     /// how many may be: `MOST`, or none once the outer loop is past the first piece
-    most: String,
+    most: Name,
     /// how far the inner loop goes in the round at hand: its limit, or the first piece's end
-    upto: String,
+    upto: Name,
     /// the greatest of the limits noted
-    far: String,
+    far: Name,
 }
 
 impl Pass {
@@ -202,7 +203,7 @@ impl Pass {
     fn fresh(&mut self, what: &str, ty: Type) -> String {
         self.made += 1;
         let name = format!("{}_.{what}{}_strikes", self.function, self.made);
-        self.declared.push(Local { name: name.clone(), ty, init: None, data: None });
+        self.declared.push(Local { name: name.as_str().into(), ty, init: None, data: None });
         name
     }
 
@@ -227,11 +228,11 @@ impl Pass {
         }
         let had = self.declared.len();
         let names = Names {
-            noted: self.fresh("noted", Type::Array(Box::new(Type::Int), 3 * MOST as usize)),
-            count: self.fresh("count", Type::Int),
-            most: self.fresh("most", Type::Int),
-            upto: self.fresh("upto", Type::Int),
-            far: self.fresh("far", Type::Int),
+            noted: self.fresh("noted", Type::Array(Box::new(Type::Int), 3 * MOST as usize)).into(),
+            count: self.fresh("count", Type::Int).into(),
+            most: self.fresh("most", Type::Int).into(),
+            upto: self.fresh("upto", Type::Int).into(),
+            far: self.fresh("far", Type::Int).into(),
         };
         let Some(body) = self.statements(body, inner, &names, 0, &[]) else {
             self.declared.truncate(had);
@@ -247,7 +248,7 @@ impl Pass {
     }
 
     /// The inner loops among `nodes` and in their branches, of an outer one that changes `changed`.
-    fn inner(&self, nodes: &[IRNode], changed: &[String], found: &mut Vec<Inner>) {
+    fn inner(&self, nodes: &[IRNode], changed: &[Name], found: &mut Vec<Inner>) {
         for node in nodes {
             match node {
                 IRNode::If { then_branch, else_branch, .. } => {
@@ -264,13 +265,13 @@ impl Pass {
                         && matches!(bare(items), Expr::Variable(v) if self.own.contains(v) && !changed.contains(v))
                         && self.own.contains(counter)
                         && self.plain(limit)
-                        && steady(limit, &[counter.to_string()])
+                        && steady(limit, &[counter.into()])
                         && self.plain(by)
-                        && steady(by, &[counter.to_string()])
+                        && steady(by, &[counter.into()])
                     {
                         found.push(Inner {
                             items: (**items).clone(),
-                            counter: counter.to_string(),
+                            counter: counter.into(),
                             limit: (**limit).clone(),
                             inclusive: *op == Token::LessEqual,
                             by: by.clone(),
@@ -394,7 +395,7 @@ impl Pass {
     /// What does what's noted, if anything is; with the rest of the outer loop to be done as written, if it `goes_on`.
     fn done(&self, inner: &Inner, names: &Names, goes_on: bool) -> IRNode {
         let bytes = |e: Expr| Expr::Cast { expr: Part::new(e), ty: Type::Pointer(Box::new(Type::U8)) };
-        let mut then_branch = vec![IRNode::Call { name: STRIKES.to_string(), args: vec![bytes(bare(&inner.items).clone()), self.noted(names), var(&names.count), var(&names.far), int(inner.value)] }];
+        let mut then_branch = vec![IRNode::Call { name: STRIKES.into(), args: vec![bytes(bare(&inner.items).clone()), self.noted(names), var(&names.count), var(&names.far), int(inner.value)] }];
         if goes_on {
             then_branch.push(IRNode::Assign { name: names.count.clone(), value: int(0) });
             then_branch.push(IRNode::Assign { name: names.most.clone(), value: int(0) });

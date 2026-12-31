@@ -13,6 +13,7 @@
 //!     to[i] = y;
 //! }
 //! ```
+use crate::frontend::names::Name;
 use super::*;
 use crate::frontend::Local;
 
@@ -173,22 +174,22 @@ impl Lower<'_, '_> {
                     let Expr::Call { name, args } = e else { return Some(()) };
                     let name = callee(self.cg, name).to_string();
                     let Some((IRNode::Function { params, return_type, body, .. }, _)) = self.goes_here(&name).or_else(|| self.cg.put_in_place(&name)) else { return Some(()) };
-                    if !int(return_type) || args.len() != params.len() || !params.iter().all(|(_, ty)| int(ty)) || self.inlining.contains(&name) {
+                    if !int(return_type) || args.len() != params.len() || !params.iter().all(|(_, ty)| int(ty)) || self.inlining.contains(&Name::from(&name)) {
                         return Some(());
                     }
                     let Some((IRNode::Return(Some(given)), steps)) = body.split_last() else { return Some(()) };
                     if !steps.iter().all(|n| marker(n) || matches!(n, IRNode::VarDecl(_) | IRNode::Assign { .. } | IRNode::If { .. })) {
                         return Some(());
                     }
-                    self.cg.looked.borrow_mut().insert(name.clone());
+                    self.cg.looked.borrow_mut().insert(name.as_str().into());
                     calls += 1;
-                    let result = format!("{name}.given{calls}{VAR_NAME_EXTENSION}");
-                    let local = |name: &str| Local { name: name.to_string(), ty: Type::Infer, init: None, data: None };
-                    let vars: Vec<String> = params.iter().map(|(param, _)| format!("{name}_{param}{VAR_NAME_EXTENSION}")).collect();
-                    out.push(IRNode::VarDecl(vars.iter().chain([&result]).map(|v| local(v)).collect()));
+                    let result = Name::from(format!("{name}.given{calls}{VAR_NAME_EXTENSION}"));
+                    let local = |name: &Name| Local { name: *name, ty: Type::Infer, init: None, data: None };
+                    let vars: Vec<Name> = params.iter().map(|(param, _)| format!("{name}_{param}{VAR_NAME_EXTENSION}")).map(Name::from).collect();
+                    out.push(IRNode::VarDecl(vars.iter().chain([&result]).map(local).collect()));
                     out.extend(vars.into_iter().zip(std::mem::take(args)).map(|(name, value)| IRNode::Assign { name, value }));
                     out.extend(steps.iter().cloned());
-                    out.push(IRNode::Assign { name: result.clone(), value: given.clone() });
+                    out.push(IRNode::Assign { name: result, value: given.clone() });
                     *e = Expr::Variable(result);
                     Some(())
                 })?;
@@ -199,7 +200,7 @@ impl Lower<'_, '_> {
     }
 
     /// `x >> by & mask` of an unsigned number, in every lane: its value's place in the plan (see `Lower::lanes`).
-    pub(super) fn bare_lanes<'e>(&self, left: &'e Expr, mask: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<Option<usize>> {
+    pub(super) fn bare_lanes<'e>(&self, left: &'e Expr, mask: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<Option<usize>> {
         let m = CodeGen::constant(mask)?;
         let (x, by) = moved_bare(left, m)?;
         if plan.size == 1 || self.cg.types.of(x).resolved() != Ty::Int {
@@ -283,7 +284,7 @@ impl Lower<'_, '_> {
     }
 
     /// The sums in `body`, a loop's: of variables given nothing else there, and of what's known as soon as they may be read.
-    pub(super) fn sums_ahead<'e>(&self, body: &'e [IRNode], counter: &str, changed: &HashSet<String>) -> Vec<Ahead<'e>> {
+    pub(super) fn sums_ahead<'e>(&self, body: &'e [IRNode], counter: &str, changed: &HashSet<Name>) -> Vec<Ahead<'e>> {
         fn given(nodes: &[IRNode], name: &str) -> usize {
             let times = |n: &IRNode| match n {
                 IRNode::Assign { name: to, .. } => usize::from(to == name),
@@ -321,7 +322,7 @@ impl Lower<'_, '_> {
     }
 
     /// Variable `v` in every lane of a round that adds to it, if it's one: what it is where the plan has got to, before or after that.
-    pub(super) fn sum_so_far<'e>(&self, v: &str, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<Option<usize>> {
+    pub(super) fn sum_so_far<'e>(&self, v: &str, plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<Option<usize>> {
         let ahead = plan.ahead.iter().position(|a| a.name == v && !a.passed);
         let fold = match (plan.folds.iter().position(|(name, ..)| *name == v), ahead) {
             (Some(n), _) => n,
@@ -389,7 +390,7 @@ impl Lower<'_, '_> {
     }
 
     /// `cond ? then : otherwise` in every lane.
-    pub(super) fn choice_lanes<'e>(&self, (cond, then, otherwise): (&'e Expr, &'e Expr, &'e Expr), plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+    pub(super) fn choice_lanes<'e>(&self, (cond, then, otherwise): (&'e Expr, &'e Expr, &'e Expr), plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<usize> {
         if [then, otherwise].iter().any(|e| self.cg.types.of(e).resolved() != Ty::Int) {
             return None;
         }
@@ -401,7 +402,7 @@ impl Lower<'_, '_> {
     }
 
     /// `if cond { y = ..; }` of variables of the loop's own (`own`), each given a value before: the value each has then.
-    pub(super) fn branch_lanes<'e>(&self, cond: &'e Expr, (then, otherwise): (&'e [IRNode], &'e [IRNode]), own: &HashSet<&'e str>, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<()> {
+    pub(super) fn branch_lanes<'e>(&self, cond: &'e Expr, (then, otherwise): (&'e [IRNode], &'e [IRNode]), own: &HashSet<&'e str>, plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<()> {
         let mask = self.mask(cond, plan, changed)?;
         let (from, nulls, before) = (plan.values.len(), plan.nulls.len(), plan.temps.clone());
         let mut ways = Vec::new();

@@ -1,3 +1,4 @@
+use crate::frontend::names::Name;
 use super::token::Token;
 use crate::diagnostics::{Diagnostic, Span};
 
@@ -113,7 +114,7 @@ impl<'a> Lexer<'a> {
 
     /// At `#` starting a line (after spaces) and a preprocessor directive's name (`#define`,
     /// `# include`, ...): the name. Any other `#` starts a comment, as in Python.
-    fn directive_here(&self) -> Option<String> {
+    fn directive_here(&self) -> Option<Name> {
         let line_start = self.input[..self.pos].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1);
         if self.input[line_start..self.pos].iter().any(|c| !matches!(c, ' ' | '\t')) {
             return None;
@@ -123,7 +124,7 @@ impl<'a> Lexer<'a> {
             at += 1;
         }
         let word: String = self.input[at..].iter().take_while(|c| c.is_alphanumeric() || **c == '_').collect();
-        DIRECTIVES.contains(&word.as_str()).then_some(word)
+        DIRECTIVES.contains(&word.as_str()).then_some(word.into())
     }
 
     /// The next token and where it is. At the end, `Token::EOF` (repeatedly).
@@ -261,8 +262,8 @@ impl<'a> Lexer<'a> {
                 match word.as_str() {
                     "sizeof" => Token::Sizeof,
                     // Python's `def` and JavaScript's `function` are `fn`
-                    "def" | "function" => Token::Identifier("fn".to_string()),
-                    _ => Token::Identifier(word),
+                    "def" | "function" => Token::Identifier(("fn").into()),
+                    _ => Token::Identifier(word.into()),
                 }
             }
             other => {
@@ -310,7 +311,7 @@ impl<'a> Lexer<'a> {
             };
             return self.invalid(error);
         }
-        Token::Label(name)
+        Token::Label(name.into())
     }
 
     /// A character literal whose opening `'` (at `start`, or after the `b` of a byte literal) was
@@ -433,7 +434,7 @@ impl<'a> Lexer<'a> {
                 );
             }
             match self.next_char() {
-                '"' => return Token::StringLiteral(s),
+                '"' => return Token::StringLiteral(s.into()),
                 '\\' if !self.at_end() => {
                     s.push('\\');
                     s.push(self.next_char());
@@ -515,7 +516,7 @@ impl<'a> Lexer<'a> {
         }
         let end = Span::at(self.pos);
         self.pending.push_back((Token::LParen, Span::new(start, start + 1)));
-        self.pending.push_back((Token::StringLiteral(template), Span::new(start, self.pos)));
+        self.pending.push_back((Token::StringLiteral(template.into()), Span::new(start, self.pos)));
         self.pending.extend(read);
         self.pending.push_back((Token::RParen, end));
         Token::Format
@@ -524,7 +525,7 @@ impl<'a> Lexer<'a> {
     /// A value in a string (see `pieces`), after its `{`: the placeholder that stands for it
     /// (`{}`, or `{:5}` with the format written after a `:`) and the value's tokens. It ends at
     /// the `}` that isn't inside brackets or a string of its own.
-    fn placeholder(&mut self, string_start: usize, dollar: bool) -> Result<(String, Vec<(Token, Span)>), Diagnostic> {
+    fn placeholder(&mut self, string_start: usize, dollar: bool) -> Result<(Name, Vec<(Token, Span)>), Diagnostic> {
         let from = self.pos;
         let (mut depth, mut questions, mut colon) = (0, 0, None);
         let mut i = from;
@@ -592,7 +593,7 @@ impl<'a> Lexer<'a> {
                 .secondary(Span::new(string_start, string_start + 1), "a string with values in it")
                 .help("write what to show, such as `{name}`; for a brace itself, write it twice: `{{`"));
         }
-        Ok((format, tokens))
+        Ok((format.into(), tokens))
     }
 
     /// Digits in base `radix`, and what parts them.
@@ -648,7 +649,7 @@ impl<'a> Lexer<'a> {
         }
         let text: String = self.input[start..number_end].iter().filter(|c| !matches!(c, '_' | '\'')).collect();
         if self.pos == number_end {
-            return Token::NumberLiteral(text);
+            return Token::NumberLiteral(text.into());
         }
         // (`0xff_u8`, Rust: parted from its type too)
         let after: String = self.input[number_end..self.pos].iter().collect();
@@ -657,18 +658,18 @@ impl<'a> Lexer<'a> {
         let fraction = !other_base(&text) && text.contains(['.', 'e', 'E']);
         // `4j`, `2.5j` (Python): an imaginary number (see `complex.sf`)
         if !other_base(&text) && matches!(&all[text.len()..], "j" | "J") {
-            return Token::NumberLiteral(all);
+            return Token::NumberLiteral(all.into());
         }
         // `1.5m` (C#): a decimal (see `decimal.sf`)
         if !other_base(&text) && matches!(&all[text.len()..], "m" | "M") {
-            return Token::NumberLiteral(all);
+            return Token::NumberLiteral(all.into());
         }
         // `123n` (JavaScript): a big integer (see `bignum.sf`)
         if !other_base(&text) && !text.contains(['.', 'e', 'E']) && &all[text.len()..] == "n" {
-            return Token::NumberLiteral(all);
+            return Token::NumberLiteral(all.into());
         }
         if !fraction && NUMBER_SUFFIXES.contains(&all[text.len()..].to_ascii_lowercase().as_str()) {
-            return Token::NumberLiteral(all);
+            return Token::NumberLiteral(all.into());
         }
         let written: String = self.input[start..self.pos].iter().collect();
         let error = Diagnostic::error(format!("invalid number `{written}`")).label(Span::new(start, self.pos), "not a number");

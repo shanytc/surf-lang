@@ -8,6 +8,7 @@
 //! a * b  =  lo(a) lo(b)  +  (hi(a) lo(b) + hi(b) lo(a)) << 32         pmuludq three times
 //! Σ a b  =  Σ lo(a) lo(b)  +  Σ (hi(a) lo(b) + hi(b) lo(a)) << 32     moved up once, after the rounds
 //! ```
+use crate::frontend::names::Name;
 use super::*;
 
 /// The greatest or the least of 64-bit numbers.
@@ -67,10 +68,10 @@ fn given_to<'e>(nodes: &'e [IRNode], to: &mut HashSet<&'e str>) {
                 given_to(then_branch, to);
                 given_to(else_branch.as_deref().unwrap_or_default(), to);
             }
-            IRNode::Call { args, .. } | IRNode::Eval(Expr::Call { args, .. }) => to.extend(args.iter().filter_map(wide_variable).map(String::as_str).filter(|_| given(node).is_none())),
+            IRNode::Call { args, .. } | IRNode::Eval(Expr::Call { args, .. }) => to.extend(args.iter().filter_map(wide_variable).map(|name| &**name).filter(|_| given(node).is_none())),
             _ => {}
         }
-        to.extend(given(node).and_then(|(out, _)| wide_variable(out)).map(String::as_str));
+        to.extend(given(node).and_then(|(out, _)| wide_variable(out)).map(|name| &**name));
     }
 }
 
@@ -115,7 +116,7 @@ pub(super) fn times<'e>(plan: &mut Plan<'e>, a: usize, c: i64, cpu: Cpu) -> Opti
 struct Longs<'p, 'l, 'c, 'a, 'e> {
     lower: &'l Lower<'c, 'a>,
     plan: &'p mut Plan<'e>,
-    changed: &'l HashSet<String>,
+    changed: &'l HashSet<Name>,
     written: &'l HashSet<&'e str>,
 }
 

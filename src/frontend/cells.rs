@@ -16,6 +16,7 @@
 //! A loop's counter that only the loop itself changes is copied too, by the lambdas made in the
 //! loop's body: each sees the value of its own time around, as in JavaScript (`let`) and Go.
 
+use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
 
 use super::optimize::{children, children_mut, visit};
@@ -31,9 +32,9 @@ pub fn share(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
         return nodes;
     }
     // each captured variable: how many lambdas capture it
-    let mut captured: HashMap<String, usize> = HashMap::default();
+    let mut captured: HashMap<Name, usize> = HashMap::default();
     let found = crate::fast::parts(&nodes, |part| {
-        let mut found: Vec<String> = Vec::new();
+        let mut found: Vec<Name> = Vec::new();
         visit(part, &mut |_| {}, &mut |e| found.extend(captures(e).cloned()));
         found
     });
@@ -53,18 +54,18 @@ pub fn share(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     if shared.is_empty() {
         return nodes;
     }
-    let held: HashMap<String, Type> = shared.iter().map(|v| (v.clone(), types.var(v).resolved().declared())).collect();
+    let held: HashMap<Name, Type> = shared.iter().map(|v| (v.clone(), types.var(v).resolved().declared())).collect();
     for node in &mut nodes {
         if let IRNode::Function { name, params, body, .. } = node {
             rewrite(body, &held);
             // a parameter that's shared: its value goes into a cell as the function starts
             for (param, _) in params.iter().rev() {
                 let var = format!("{name}_{param}{}", crate::shared::VAR_NAME_EXTENSION);
-                if let Some(ty) = held.get(&var) {
+                if let Some(ty) = held.get(var.as_str()) {
                     let start = vec![
-                        IRNode::VarDecl(vec![Local { name: cell(&var), ty: Type::Cell(Box::new(ty.clone())), init: None, data: None }]),
-                        IRNode::Assign { name: cell(&var), value: new_cell(ty) },
-                        IRNode::Store { dst: place(&var, ty), value: Expr::Variable(var) },
+                        IRNode::VarDecl(vec![Local { name: cell(&var).into(), ty: Type::Cell(Box::new(ty.clone())), init: None, data: None }]),
+                        IRNode::Assign { name: cell(&var).into(), value: new_cell(ty) },
+                        IRNode::Store { dst: place(&var, ty), value: Expr::Variable(var.into()) },
                     ];
                     body.splice(0..0, start);
                 }
@@ -78,7 +79,7 @@ pub fn share(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
 /// field would be) made a lambda that calls it: `|a| counter.add(a)`, which captures `counter`
 /// (and so shares it, as any lambda that calls a method of a captured struct does).
 fn bind(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
-    let methods: HashSet<&String> = defs.methods.keys().map(|(_, method)| method).collect();
+    let methods: HashSet<&Name> = defs.methods.keys().map(|(_, method)| method).collect();
     if methods.is_empty() {
         return nodes;
     }
@@ -108,18 +109,18 @@ fn bind(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
         let Some(method) = defs.method(&strukt, field).filter(|m| m.receiver) else { return };
         let name = format!("__sf_lambda_m{}", made.len() + 1);
         let takes = types.param_types(&method.function).unwrap_or_default();
-        let mut params = vec![(structs::ENV.to_string(), Type::Pointer(Box::new(Type::U8)))];
+        let mut params = vec![(Name::from(structs::ENV), Type::Pointer(Box::new(Type::U8)))];
         let mut args = Vec::new();
         for (i, ty) in takes.iter().skip(1).enumerate() {
-            params.push((format!("a{i}"), ty.declared()));
-            args.push(Expr::Variable(format!("{name}_a{i}{}", crate::shared::VAR_NAME_EXTENSION)));
+            params.push((format!("a{i}").into(), ty.declared()));
+            args.push(Expr::Variable(format!("{name}_a{i}{}", crate::shared::VAR_NAME_EXTENSION).into()));
         }
         let gives = types.returns(&method.function).resolved();
         let called = Expr::Method { receiver: base.clone(), method: field.clone(), args };
         let body = if gives == Ty::Void { vec![IRNode::Eval(called)] } else { vec![IRNode::Return(Some(called))] };
         // the variables the struct is reached through
         let mut captured = Vec::new();
-        fn variables(e: &Expr, found: &mut Vec<String>) {
+        fn variables(e: &Expr, found: &mut Vec<Name>) {
             if let Expr::Variable(v) = e
                 && !v.starts_with("__sf_g_")
                 && !found.contains(v)
@@ -131,10 +132,10 @@ fn bind(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
             }
         }
         variables(base, &mut captured);
-        made.push(IRNode::Function { name: name.clone(), params, return_type: gives.declared(), body });
-        let mut closure = vec![Expr::Literal(super::Literal::String(name))];
+        made.push(IRNode::Function { name: name.as_str().into(), params, return_type: gives.declared(), body });
+        let mut closure = vec![Expr::Literal(super::Literal::String(name.into()))];
         closure.extend(captured.into_iter().map(Expr::Variable));
-        *e = Expr::Call { name: structs::CLOSURE.to_string(), args: closure };
+        *e = Expr::Call { name: structs::CLOSURE.into(), args: closure };
     }
     for node in &mut nodes {
         if let IRNode::Function { body, .. } = node {
@@ -180,7 +181,7 @@ pub(crate) fn exprs_mut(stmts: &mut [IRNode], f: &mut dyn FnMut(&mut Expr)) {
 }
 
 /// The variables a lambda written as `e` captures (see `structs::CLOSURE`).
-fn captures(e: &Expr) -> impl Iterator<Item = &String> {
+fn captures(e: &Expr) -> impl Iterator<Item = &Name> {
     let args = match e {
         Expr::Call { name, args } if name == structs::CLOSURE => &args[1..],
         _ => &[],
@@ -200,17 +201,17 @@ pub fn is_cell(var: &str) -> bool {
 
 /// A new cell for a value of type `ty`.
 fn new_cell(ty: &Type) -> Expr {
-    Expr::Call { name: structs::CELL.to_string(), args: vec![Expr::Sizeof(ty.clone())] }
+    Expr::Call { name: structs::CELL.into(), args: vec![Expr::Sizeof(ty.clone())] }
 }
 
 /// Shared variable `var` (of type `ty`) where it's read or written: what its cell holds.
 fn place(var: &str, ty: &Type) -> Expr {
-    let address = Expr::Cast { expr: Part::new(Expr::Variable(cell(var))), ty: Type::Pointer(Box::new(ty.clone())) };
+    let address = Expr::Cast { expr: Part::new(Expr::Variable(cell(var).into())), ty: Type::Pointer(Box::new(ty.clone())) };
     Expr::Unary { op: Token::Star, expr: Part::new(address) }
 }
 
 /// The variable a place is part of: `p` for `p`, `p.x`, `p.x[2]`, `*p`.
-fn root(e: &Expr) -> Option<&String> {
+fn root(e: &Expr) -> Option<&Name> {
     match e {
         Expr::Variable(v) => Some(v),
         Expr::Field { base: inner, .. } | Expr::Unary { op: Token::Star, expr: inner } | Expr::At { expr: inner, .. } | Expr::Cast { expr: inner, .. } => root(inner),
@@ -220,10 +221,10 @@ fn root(e: &Expr) -> Option<&String> {
 }
 
 /// The captured variables that `stmts` change after they're declared, added to `shared`.
-fn changed(stmts: &[IRNode], captured: &HashMap<String, usize>, types: &Types, shared: &mut HashSet<String>) {
+fn changed(stmts: &[IRNode], captured: &HashMap<Name, usize>, types: &Types, shared: &mut HashSet<Name>) {
     // what a value says: a variable whose address is taken, or that a method is called on (if
     // it's kept in memory, the method may change it)
-    fn in_expr(e: &Expr, captured: &HashMap<String, usize>, types: &Types, shared: &mut HashSet<String>) {
+    fn in_expr(e: &Expr, captured: &HashMap<Name, usize>, types: &Types, shared: &mut HashSet<Name>) {
         match e {
             Expr::Unary { op: Token::Ampersand, expr } => {
                 if let Some(v) = root(expr)
@@ -293,7 +294,7 @@ fn changed(stmts: &[IRNode], captured: &HashMap<String, usize>, types: &Types, s
                 changed(body, captured, types, shared);
                 // a counter the loop's step changes: each lambda made in the body has its own
                 // time around's value, if every lambda that captures it is made there
-                let mut in_body: HashMap<String, usize> = HashMap::default();
+                let mut in_body: HashMap<Name, usize> = HashMap::default();
                 visit(body, &mut |_| {}, &mut |e| {
                     for v in captures(e) {
                         *in_body.entry(v.clone()).or_default() += 1;
@@ -316,8 +317,8 @@ fn changed(stmts: &[IRNode], captured: &HashMap<String, usize>, types: &Types, s
 }
 
 /// `stmts` with each shared variable (in `held`, with its type) a cell.
-fn rewrite(stmts: &mut Vec<IRNode>, held: &HashMap<String, Type>) {
-    fn in_expr(e: &mut Expr, held: &HashMap<String, Type>) {
+fn rewrite(stmts: &mut Vec<IRNode>, held: &HashMap<Name, Type>) {
+    fn in_expr(e: &mut Expr, held: &HashMap<Name, Type>) {
         match e {
             Expr::Variable(v) => {
                 if let Some(ty) = held.get(v) {
@@ -330,7 +331,7 @@ fn rewrite(stmts: &mut Vec<IRNode>, held: &HashMap<String, Type>) {
                     if let Expr::Variable(v) = a
                         && held.contains_key(v)
                     {
-                        *v = cell(v);
+                        *v = cell(v).into();
                     }
                 }
             }
@@ -350,9 +351,9 @@ fn rewrite(stmts: &mut Vec<IRNode>, held: &HashMap<String, Type>) {
                 for local in locals.iter_mut() {
                     let Some(ty) = held.get(&local.name) else { continue };
                     let named = cell(&local.name);
-                    let var = std::mem::replace(&mut local.name, named);
+                    let var = std::mem::replace(&mut local.name, named.into());
                     local.ty = Type::Cell(Box::new(ty.clone()));
-                    after.push(IRNode::Assign { name: cell(&var), value: new_cell(ty) });
+                    after.push(IRNode::Assign { name: cell(&var).into(), value: new_cell(ty) });
                     if let Some(first) = local.init.take() {
                         after.push(IRNode::Store { dst: place(&var, ty), value: Expr::Literal(first) });
                     }

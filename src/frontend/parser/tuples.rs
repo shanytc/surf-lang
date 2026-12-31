@@ -3,12 +3,13 @@
 //! Go's `a, b := f()`. A tuple written out is given out value by value, each worked out first
 //! (so `a, b = b, a` swaps them); any other is kept, and each name given its value of it.
 
+use crate::frontend::names::Name;
 use super::*;
 
 impl Parser {
     /// The names in brackets after a declaration's word (`let (a, b)`, `auto [a, b]`), the
     /// current token being the bracket: each name and where it's written (`_`: a value not kept).
-    pub(super) fn unpack_names(&mut self) -> PResult<Vec<(String, Span)>> {
+    pub(super) fn unpack_names(&mut self) -> PResult<Vec<(Name, Span)>> {
         let open = self.cur_span;
         let close = if self.cur_token == Token::LBracket { Token::RBracket } else { Token::RParen };
         self.advance();
@@ -31,7 +32,7 @@ impl Parser {
     /// `= value` after `names` (see the module's description): new variables if `declare`
     /// (read-only as `readonly` says), else the variables already there. Python's and Go's
     /// `a, b = b, a`: the values after the `=` are a tuple's.
-    pub(super) fn unpacked(&mut self, names: Vec<(String, Span)>, declare: bool, readonly: Option<(Span, String)>) -> PResult<Vec<IRNode>> {
+    pub(super) fn unpacked(&mut self, names: Vec<(Name, Span)>, declare: bool, readonly: Option<(Span, Name)>) -> PResult<Vec<IRNode>> {
         if !matches!(self.cur_token, Token::Assign | Token::ColonAssign) {
             return Err(self.unexpected("`=` and the tuple whose values they're given"));
         }
@@ -53,7 +54,7 @@ impl Parser {
     }
 
     /// Tuple `value` (written at `value_span`) given out to `names`.
-    pub(super) fn give_out(&mut self, names: Vec<(String, Span)>, value: Expr, value_span: Span, declare: bool, readonly: Option<(Span, String)>) -> Vec<IRNode> {
+    pub(super) fn give_out(&mut self, names: Vec<(Name, Span)>, value: Expr, value_span: Span, declare: bool, readonly: Option<(Span, Name)>) -> Vec<IRNode> {
         let mut nodes = Vec::new();
         let parts: Vec<Expr> = match value {
             Expr::Call { name, args } if name == super::super::tuples::LITERAL && args.len() == names.len() => args
@@ -62,15 +63,15 @@ impl Parser {
                     let kept = self.hidden("part");
                     nodes.push(IRNode::VarDecl(vec![local(&kept, None)]));
                     nodes.push(assign(&kept, part));
-                    Expr::Variable(kept)
+                    Expr::Variable(kept.into())
                 })
                 .collect(),
             value => {
                 let kept = self.hidden("tuple");
                 nodes.push(IRNode::VarDecl(vec![local(&kept, None)]));
                 nodes.push(assign(&kept, value));
-                self.checks.push(Check::Unpacked { value: Expr::Variable(kept.clone()), names: names.len(), span: value_span });
-                (0..names.len()).map(|i| Expr::Field { base: Part::new(Expr::Variable(kept.clone())), field: format!("_{i}") }).collect()
+                self.checks.push(Check::Unpacked { value: Expr::Variable(kept.as_str().into()), names: names.len(), span: value_span });
+                (0..names.len()).map(|i| Expr::Field { base: Part::new(Expr::Variable(kept.as_str().into())), field: format!("_{i}").into() }).collect()
             }
         };
         for ((name, span), part) in names.into_iter().zip(parts) {
@@ -79,13 +80,13 @@ impl Parser {
             }
             if declare {
                 let var = self.declare(&name, span);
-                self.defs.lent.insert(var.clone());
-                self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: readonly.clone(), span });
+                self.defs.lent.insert(var.as_str().into());
+                self.vars.insert(var.as_str().into(), VarInfo { source: name, declared: Declared::No, readonly: readonly.clone(), span });
                 nodes.push(IRNode::VarDecl(vec![local(&var, None)]));
                 nodes.push(assign(&var, part));
             } else {
                 let var = self.variable(&name, span);
-                nodes.push(self.assignment(Expr::Variable(var), span, None, part, value_span));
+                nodes.push(self.assignment(Expr::Variable(var.into()), span, None, part, value_span));
             }
         }
         nodes
@@ -222,14 +223,14 @@ impl Parser {
             let var = parser.hidden("part");
             nodes.push(IRNode::VarDecl(vec![local(&var, None)]));
             nodes.push(assign(&var, value));
-            Expr::Variable(var)
+            Expr::Variable(var.into())
         };
         let parts: Vec<Expr> = match values.len() {
             // (one that's a tuple: `a[0], a[1] = f()`)
             1 => {
                 let whole = kept(self, values.remove(0));
                 self.checks.push(Check::Unpacked { value: whole.clone(), names: places.len(), span });
-                (0..places.len()).map(|i| Expr::Field { base: Part::new(whole.clone()), field: format!("_{i}") }).collect()
+                (0..places.len()).map(|i| Expr::Field { base: Part::new(whole.clone()), field: format!("_{i}").into() }).collect()
             }
             n if n == places.len() => values.into_iter().map(|value| kept(self, value)).collect(),
             n => {

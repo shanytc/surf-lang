@@ -15,13 +15,14 @@
 //! variable is called that). The enum may be declared further down the file: `prescan_enums`
 //! finds every enum's name and its values' names before anything is read.
 
+use crate::frontend::names::Name;
 use super::*;
 use crate::frontend::structs::{self, EnumDef, Field, Variant};
 
 /// What's known of an enum before it's read: its values' names, and which carry data.
 #[derive(Debug, Clone, Default)]
 pub(super) struct EnumInfo {
-    pub variants: Vec<(String, bool)>,
+    pub variants: Vec<(Name, bool)>,
 }
 
 /// The classes Python's enums are made from.
@@ -54,7 +55,7 @@ impl Parser {
                         let mut info = EnumInfo::default();
                         let mut j = i + 6;
                         while let (Some(variant), Some(Token::Assign)) = (word(j), tokens.get(j + 1)) {
-                            info.variants.push((variant.to_string(), false));
+                            info.variants.push((variant.into(), false));
                             j += 2;
                             // its value: a number, a string, `auto()`
                             if tokens.get(j) == Some(&Token::Minus) {
@@ -68,11 +69,11 @@ impl Parser {
                 // Go: `const ( Red Color = iota; Green; Blue )` after `type Color int`
                 Token::Identifier(w) if w == "const" && depth == 0 && tokens.get(i + 1) == Some(&Token::LParen) => {
                     if let (Some(first), Some(owner), Some(Token::Assign), Some("iota")) = (word(i + 2), word(i + 3), tokens.get(i + 4), word(i + 5)) {
-                        let mut info = EnumInfo { variants: vec![(first.to_string(), false)] };
+                        let mut info = EnumInfo { variants: vec![(first.into(), false)] };
                         let mut j = i + 6;
                         while j < tokens.len() && tokens[j] != Token::RParen {
                             if let Some(variant) = word(j) {
-                                info.variants.push((variant.to_string(), false));
+                                info.variants.push((variant.into(), false));
                             }
                             j += 1;
                         }
@@ -90,7 +91,7 @@ impl Parser {
                             info.variants.push((text.clone(), false));
                             j += if tokens.get(j + 1) == Some(&Token::Pipe) { 2 } else { 1 };
                         }
-                        self.enum_infos.entry(name).or_insert(info);
+                        self.enum_infos.entry(name.into()).or_insert(info);
                     }
                 }
                 Token::Identifier(w) if w == "enum" && depth == 0 => {
@@ -116,7 +117,7 @@ impl Parser {
                             let tag = name.take();
                             name = word(end + 1).map(str::to_string);
                             if let (Some(tag), Some(name)) = (tag, &name) {
-                                self.struct_aliases.insert(tag, name.clone());
+                                self.struct_aliases.insert(tag.into(), name.as_str().into());
                             }
                         }
                         if let Some(name) = name {
@@ -135,9 +136,9 @@ impl Parser {
     /// Enum `name` is declared somewhere in the file, with these values.
     fn declare_enum(&mut self, name: String, info: EnumInfo) {
         for (variant, _) in &info.variants {
-            self.variant_owners.entry(variant.clone()).or_default().push(name.clone());
+            self.variant_owners.entry(variant.clone()).or_default().push(name.as_str().into());
         }
-        self.enum_infos.entry(name).or_insert(info);
+        self.enum_infos.entry(name.into()).or_insert(info);
     }
 
     /// The values of the enum whose `{` is `tokens[open]`, and where its `}` is.
@@ -212,9 +213,9 @@ impl Parser {
 
     /// The type enum `name` is, if it's an enum here: a struct if its values carry data.
     pub(super) fn enum_type(&self, name: &str) -> Option<Type> {
-        let name = self.struct_aliases.get(name).map_or(name, String::as_str);
+        let name = self.struct_aliases.get(name).map_or(name, |n| n.as_str());
         let info = self.enum_infos.get(name)?;
-        Some(if info.has_data() { Type::Struct(name.to_string()) } else { Type::Enum(name.to_string()) })
+        Some(if info.has_data() { Type::Struct(name.into()) } else { Type::Enum(name.into()) })
     }
 
     /// An enum's declaration; the current token is `enum` (or the `typedef` before it), or the
@@ -290,7 +291,7 @@ impl Parser {
                     self.advance();
                     while self.cur_token != Token::RParen {
                         let (ty, ty_span) = self.parse_type()?;
-                        fields.push(Field { name: fields.len().to_string(), ty, span: ty_span, access: structs::Access::Public });
+                        fields.push(Field { name: fields.len().to_string().into(), ty, span: ty_span, access: structs::Access::Public });
                         if self.cur_token != Token::Comma {
                             break;
                         }
@@ -446,7 +447,7 @@ impl Parser {
         self.advance(); // `const`
         let open = self.cur_span;
         self.advance(); // `(`
-        let mut owner: Option<(String, Span)> = None;
+        let mut owner: Option<(Name, Span)> = None;
         let mut variants: Vec<Variant> = Vec::new();
         let mut next = 0i64;
         // (`1 << iota`: the lines after it are the same with their own place)
@@ -550,7 +551,7 @@ impl Parser {
 
     /// The name after the body of the `typedef enum` being read (found by the prescan: the enum
     /// that has the value named next).
-    fn typedef_enum_name(&mut self) -> Option<String> {
+    fn typedef_enum_name(&mut self) -> Option<Name> {
         let Token::Identifier(first) = self.cur_token.clone() else { return None };
         self.variant_owners.get(&first).and_then(|owners| owners.first().cloned())
     }
@@ -579,14 +580,14 @@ impl Parser {
 
     /// The enum whose value `name` names by itself here, if exactly one enum has it (and nothing
     /// else is called that); `Err` with every enum that has it, if several do.
-    pub(super) fn bare_variant(&self, name: &str) -> Option<Result<String, Vec<String>>> {
+    pub(super) fn bare_variant(&self, name: &str) -> Option<Result<String, Vec<Name>>> {
         if self.lookup(name).is_some() || self.method_names.contains(name) {
             return None;
         }
         let owners = self.variant_owners.get(name)?;
-        let mut owners: Vec<String> = owners.clone();
+        let mut owners: Vec<Name> = owners.clone();
         owners.dedup();
-        Some(if owners.len() == 1 { Ok(owners.remove(0)) } else { Err(owners) })
+        Some(if owners.len() == 1 { Ok(owners.remove(0).to_string()) } else { Err(owners) })
     }
 
     /// Whether variant `variant` of enum `name` carries data.
@@ -598,23 +599,23 @@ impl Parser {
     /// the enum's name, followed by `::` or `.`.
     pub(super) fn enum_path(&mut self, name: String) -> PResult<Expr> {
         let start = self.cur_span.start;
-        let name = self.struct_aliases.get(&name).cloned().unwrap_or(name);
+        let name = self.struct_aliases.get(name.as_str()).cloned().unwrap_or(name.into());
         self.advance(); // the name
         let path = self.cur_token.symbol();
         self.advance(); // `::` or `.`
         let (member, span) = self.identifier(&format!("one of `{name}`'s values after `{name}{path}`"))?;
         if self.variant_has_data(&name, &member).is_some() {
-            return self.variant_value(name, member, start);
+            return self.variant_value(name.to_string(), member.to_string(), start);
         }
         // a function of the enum: `Color::parse(text)`
         if self.cur_token == Token::LParen {
             let function = structs::method_function(&name, &member);
             let args = self.arguments(&function)?;
             let from = self.current_func.clone().unwrap_or_default();
-            self.calls.push(CallSite { name: function.clone(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
-            return Ok(Expr::Call { name: function, args });
+            self.calls.push(CallSite { name: function.as_str().into(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
+            return Ok(Expr::Call { name: function.into(), args });
         }
-        let names: Vec<String> = self.enum_infos.get(&name).map(|i| i.variants.iter().map(|(v, _)| v.clone()).collect()).unwrap_or_default();
+        let names: Vec<Name> = self.enum_infos.get(&name).map(|i| i.variants.iter().map(|(v, _)| v.clone()).collect()).unwrap_or_default();
         let error = Diagnostic::error(format!("`{name}` has no value `{member}`")).label(span, "not one of its values");
         Err(match closest(&member, &names) {
             Some(similar) => error.help(format!("a value with a similar name exists: `{name}{path}{similar}`")),
@@ -625,7 +626,7 @@ impl Parser {
     /// The value `variant` of enum `name`, whose name was just read (the expression starts at
     /// `start`): with its data, if it carries any (`(2.5)`, `{ w: 3, h: 4 }`).
     pub(super) fn variant_value(&mut self, name: String, variant: String, start: usize) -> PResult<Expr> {
-        let mut args: Vec<(Option<(String, Span)>, Expr, Span)> = Vec::new();
+        let mut args: Vec<(Option<(Name, Span)>, Expr, Span)> = Vec::new();
         let data = self.variant_has_data(&name, &variant).unwrap_or(false);
         if data && self.cur_token == Token::LParen {
             let open = self.cur_span;
@@ -652,7 +653,7 @@ impl Parser {
                     let value = self.nested(Self::parse_logic)?;
                     (value, Span::new(at, self.prev_end))
                 } else {
-                    (Expr::Variable(self.variable(&field, field_span)), field_span)
+                    (Expr::Variable(self.variable(&field, field_span).into()), field_span)
                 };
                 args.push((Some((field, field_span)), value, value_span));
                 if self.cur_token != Token::Comma {
@@ -664,7 +665,7 @@ impl Parser {
         }
         let span = Span::new(start, self.prev_end);
         self.checks.push(Check::Variant { enum_name: name.clone(), variant: variant.clone(), args: args.clone(), span });
-        Ok(Expr::Variant { enum_name: name, variant, args: args.into_iter().map(|(field, value, _)| (field.map(|(f, _)| f), value)).collect() })
+        Ok(Expr::Variant { enum_name: name.into(), variant: variant.into(), args: args.into_iter().map(|(field, value, _)| (field.map(|(f, _)| f), value)).collect() })
     }
 }
 
@@ -698,11 +699,11 @@ fn enum_constant(e: &Expr, owner: Option<&str>, so_far: &[Variant]) -> Option<i6
 }
 
 /// Names as a list: "`x`", "`x` and `y`", "`x`, `y` and `z`".
-pub(super) fn list_names(names: &[String]) -> String {
-    let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+pub(super) fn list_names(names: &[Name]) -> String {
+    let quoted: Vec<Name> = names.iter().map(|n| format!("`{n}`")).map(Name::from).collect();
     match quoted.split_last() {
         None => "none".to_string(),
-        Some((last, [])) => last.clone(),
+        Some((last, [])) => last.to_string(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }

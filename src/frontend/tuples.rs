@@ -7,6 +7,7 @@
 //!   `std::tuple<...>` (C++), is the struct's copy for those types
 //! - its values are its fields, by any language's name for them (see `field`)
 
+use crate::frontend::names::Name;
 use super::token::Token;
 use super::types::Ty;
 use crate::Span;
@@ -26,7 +27,7 @@ pub const MOST: usize = 8;
 
 /// The name of the copy of `TupleN` for types `types` (as the generics name their copies:
 /// `Tuple2<int,string>`).
-pub fn struct_name(types: &[String]) -> String {
+pub fn struct_name(types: &[Name]) -> String {
     format!("Tuple{}<{}>", types.len(), types.join(","))
 }
 
@@ -85,7 +86,7 @@ pub fn shown(name: &str) -> String {
 
 /// The struct of a tuple of values of types `types`.
 pub fn of(types: &[Ty]) -> String {
-    let names: Vec<String> = types.iter().map(super::types::generic_arg).collect();
+    let names: Vec<Name> = types.iter().map(super::types::generic_arg).map(Name::from).collect();
     struct_name(&names)
 }
 
@@ -112,7 +113,7 @@ pub fn numbered(name: &str) -> Option<usize> {
 
 /// The field of a tuple of `n` values that `field` names, by any language's name for it: Rust's
 /// `t.0` (`"0"`), C#'s `t.Item1`, C++'s `p.first` and `p.second`, and its own `_0`.
-pub fn field(field: &str, n: usize) -> Option<String> {
+pub fn field(field: &str, n: usize) -> Option<Name> {
     let index = match field {
         "first" => 0,
         "second" => 1,
@@ -121,7 +122,7 @@ pub fn field(field: &str, n: usize) -> Option<String> {
             None => field.strip_prefix('_').unwrap_or(field).parse::<usize>().ok()?,
         },
     };
-    (index < n).then(|| format!("_{index}"))
+    ((index < n).then(|| format!("_{index}"))).map(Name::from)
 }
 
 /// Whether a program's tokens may write a tuple, which it then needs a copy of `TupleN` for

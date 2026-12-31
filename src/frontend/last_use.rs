@@ -74,7 +74,7 @@ fn library(name: &str) -> bool {
 
 /// The variables of block `stmts` to let go of early, each with the place of the last statement that uses it. `freed`
 /// says which variables may be: those that only free memory.
-pub fn ends(stmts: &[IRNode], look: &Look, freed: &dyn Fn(&str, &Ty) -> bool) -> Vec<(usize, String)> {
+pub fn ends(stmts: &[IRNode], look: &Look, freed: &dyn Fn(&str, &Ty) -> bool) -> Vec<(usize, Name)> {
     let mut made: Vec<(usize, &str)> = Vec::new();
     for (i, s) in stmts.iter().enumerate() {
         if let IRNode::VarDecl(locals) = s {
@@ -90,7 +90,7 @@ pub fn ends(stmts: &[IRNode], look: &Look, freed: &dyn Fn(&str, &Ty) -> bool) ->
                 return None;
             }
             let last = look.last(&stmts[from..], v)? + from;
-            (last > from && last < needs).then(|| (last, v.to_string()))
+            (last > from && last < needs).then(|| (last, v.into()))
         })
         .collect()
 }
@@ -98,7 +98,7 @@ pub fn ends(stmts: &[IRNode], look: &Look, freed: &dyn Fn(&str, &Ty) -> bool) ->
 /// A walk through the statements after one variable: what may point into it so far.
 struct Seen<'a, 'b> {
     look: &'b Look<'a>,
-    names: HashSet<String>,
+    names: HashSet<Name>,
     /// the variables declared in the statements looked at
     here: HashSet<&'b str>,
 }
@@ -227,7 +227,7 @@ impl Look<'_> {
             }
         }
         declared(stmts, &mut here);
-        let mut seen = Seen { look: self, names: HashSet::from_iter([v.to_string()]), here };
+        let mut seen = Seen { look: self, names: HashSet::from_iter([Name::from(v)]), here };
         // (again for as long as more variables turn out to see into it)
         loop {
             let before = seen.names.len();

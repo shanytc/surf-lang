@@ -1,8 +1,10 @@
-#[derive(Debug, Clone, PartialEq)]
+use super::names::Name;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Token {
-    Identifier(String),
-    StringLiteral(String),
-    NumberLiteral(String),
+    Identifier(Name),
+    StringLiteral(Name),
+    NumberLiteral(Name),
     /// `'a'`, `'\n'`, `'\u{1F600}'`
     CharLiteral(char),
     /// `b'a'` (Rust): a byte
@@ -66,9 +68,9 @@ pub enum Token {
     /// together, in a program that uses Go's channels, see `preprocess`)
     ChanArrow,
     /// `'outer`: a Rust-style loop label
-    Label(String),
+    Label(Name),
     /// `#define`, `#include`, ... at the start of a line: the word (see `preprocess`)
-    Directive(String),
+    Directive(Name),
     /// `$` (in Rust's `macro_rules!`)
     Dollar,
     /// something the lexer couldn't read (already reported as an error)

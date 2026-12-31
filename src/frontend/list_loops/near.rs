@@ -6,6 +6,7 @@
 //! for it: its indexes are checked once, before it, and it can be worked out in vector registers. Else the loop as
 //! written runs.
 
+use crate::frontend::names::Name;
 use super::*;
 use crate::frontend::lower::{COPY, ZERO};
 
@@ -37,7 +38,7 @@ fn uncast(e: &Expr) -> &Expr {
 }
 
 /// The variable whose place `e` is; `handed` are the parameters that are the places of numbers handed over.
-fn place<'e>(e: &'e Expr, handed: &HashSet<String>) -> Option<&'e str> {
+fn place<'e>(e: &'e Expr, handed: &HashSet<Name>) -> Option<&'e str> {
     match uncast(e) {
         Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
             Expr::Variable(v) => Some(v),
@@ -99,10 +100,10 @@ fn each_call(nodes: &[IRNode], f: &mut dyn FnMut(&str, &[Expr])) {
 
 /// The variables of a function's `body` whose place goes elsewhere than to the calls known here: what they hold can be
 /// changed by what doesn't name them.
-pub(super) fn shown(body: &[IRNode], handed: &HashSet<String>) -> HashSet<String> {
+pub(super) fn shown(body: &[IRNode], handed: &HashSet<Name>) -> HashSet<Name> {
     // (each time one's place is taken, less each time that's for such a call, or to read it)
-    let mut taken: HashMap<String, i64> = HashMap::default();
-    let mut found = |v: &str, n: i64| *taken.entry(v.to_string()).or_default() += n;
+    let mut taken: HashMap<Name, i64> = HashMap::default();
+    let mut found = |v: &str, n: i64| *taken.entry(v.into()).or_default() += n;
     each_expr(body, &mut |e| match e {
         Expr::Unary { op: Token::Ampersand, .. } | Expr::Variable(_) => {
             if let Some(v) = place(e, handed) {
@@ -160,7 +161,7 @@ fn low(e: &Expr) -> Expr {
 impl Loops<'_> {
     /// Whether the 64-bit number `e` is worked out from numbers and the function's own variables that the loop doesn't
     /// change (`changed`: its ints; `written`: its 64-bit ones).
-    fn steady_wide(&self, e: &Expr, changed: &[String], written: &[String]) -> bool {
+    fn steady_wide(&self, e: &Expr, changed: &[Name], written: &[Name]) -> bool {
         if let Some(v) = place(e, &self.handed) {
             return self.own.contains(v) && !self.shown.contains(v) && !written.iter().any(|w| w == v);
         }
@@ -174,7 +175,7 @@ impl Loops<'_> {
     }
 
     /// The 64-bit number at `e`, the same all through the loop, as an int found before it (see `Near`).
-    fn as_int(&mut self, e: &Expr, changed: &[String], written: &[String], known: &mut Known, near: &mut Near) -> Option<Expr> {
+    fn as_int(&mut self, e: &Expr, changed: &[Name], written: &[Name], known: &mut Known, near: &mut Near) -> Option<Expr> {
         if let Some(n) = constant(e) {
             return Some(int(n));
         }
@@ -197,10 +198,10 @@ impl Loops<'_> {
     /// The low half of the 64-bit number at `e` in an int variable, given before the loop, and the test that it's all of it.
     fn whole(&mut self, e: &Expr, near: &mut Near) -> Expr {
         let n = self.fresh("near", Type::Int);
-        self.own.insert(n.clone());
-        near.before.push(IRNode::Assign { name: n.clone(), value: low(e) });
+        self.own.insert(n.as_str().into());
+        near.before.push(IRNode::Assign { name: n.as_str().into(), value: low(e) });
         let extended = self.extended(&n);
-        near.fits.push(bin(Expr::Call { name: "__sf_wide_cmp".to_string(), args: vec![extended, e.clone(), int(1)] }, Token::EqualEqual, int(0)));
+        near.fits.push(bin(Expr::Call { name: ("__sf_wide_cmp").into(), args: vec![extended, e.clone(), int(1)] }, Token::EqualEqual, int(0)));
         var(&n)
     }
 
@@ -208,7 +209,7 @@ impl Loops<'_> {
     fn extended(&mut self, n: &str) -> Expr {
         let temp = self.fresh("tn", Type::Array(Box::new(Type::U8), 8));
         let place = Expr::Unary { op: Token::Ampersand, expr: Part::new(var(&temp)) };
-        Expr::Call { name: "__sf_wide_from_int".to_string(), args: vec![place, var(n)] }
+        Expr::Call { name: ("__sf_wide_from_int").into(), args: vec![place, var(n)] }
     }
 
     /// `node` as a loop that counts with ints, if it counts up, one test tells whether ints hold what it counts with, and
@@ -234,7 +235,7 @@ impl Loops<'_> {
         let mut written = Vec::new();
         let mut plain = true;
         each_call(one, &mut |name, args| match writes(name, args) {
-            Some(Some(to)) => written.extend(place(to, &self.handed).map(str::to_string)),
+            Some(Some(to)) => written.extend(place(to, &self.handed).map(Name::from)),
             Some(None) => {}
             None => plain &= !name.starts_with("__sf_wide_"),
         });
@@ -257,8 +258,8 @@ impl Loops<'_> {
             }
             let many = self.whole(a, &mut near);
             let last = self.fresh("last", Type::Int);
-            self.own.insert(last.clone());
-            near.before.push(IRNode::Assign { name: last.clone(), value: bin(var(counter), Token::Plus, bin(many.clone(), Token::Minus, int(1))) });
+            self.own.insert(last.as_str().into());
+            near.before.push(IRNode::Assign { name: last.as_str().into(), value: bin(var(counter), Token::Plus, bin(many.clone(), Token::Minus, int(1))) });
             // (the last one an int too)
             near.fits.push(bin(many, Token::Greater, int(0)));
             near.fits.push(bin(var(&last), Token::GreaterEqual, var(counter)));
@@ -310,18 +311,18 @@ impl Loops<'_> {
             Vec::new()
         };
         near.node = IRNode::Loop { cond: Some(bin(var(&n), op.clone(), limit)), body, step };
-        near.after.push(IRNode::Call { name: "__sf_wide_from_int".to_string(), args: vec![a.clone(), var(&n)] });
+        near.after.push(IRNode::Call { name: ("__sf_wide_from_int").into(), args: vec![a.clone(), var(&n)] });
         Some(near)
     }
 
     /// `nodes`, of a loop that counts `with` what int `n` holds, with that read, and each index made of it an int's.
-    fn with_ints(&mut self, nodes: &[IRNode], with: &With, n: &str, both: (&[String], &[String]), known: &mut Known, near: &mut Near) -> Vec<IRNode> {
+    fn with_ints(&mut self, nodes: &[IRNode], with: &With, n: &str, both: (&[Name], &[Name]), known: &mut Known, near: &mut Near) -> Vec<IRNode> {
         let mut nodes = nodes.to_vec();
         exprs_mut(&mut nodes, &mut |e| self.with_int(e, with, n, both, known, near));
         nodes
     }
 
-    fn with_int(&mut self, e: &mut Expr, with: &With, n: &str, both: (&[String], &[String]), known: &mut Known, near: &mut Near) {
+    fn with_int(&mut self, e: &mut Expr, with: &With, n: &str, both: (&[Name], &[Name]), known: &mut Known, near: &mut Near) {
         if let Expr::Call { name, args } = e
             && matches!(&name[..], "__sf_near" | "__sf_near_unsigned")
             && let Expr::Unary { op: Token::Star, expr } = &args[0]
@@ -350,7 +351,7 @@ impl Loops<'_> {
 
     /// The 64-bit index at `e` as an int, if it's what the loop counts with and what's beside that is the same all
     /// through the loop: `i`, `i + 1`, `row * width + i`.
-    fn index(&mut self, e: &Expr, with: &With, n: &str, (changed, written): (&[String], &[String]), known: &mut Known, near: &mut Near) -> Option<Expr> {
+    fn index(&mut self, e: &Expr, with: &With, n: &str, (changed, written): (&[Name], &[Name]), known: &mut Known, near: &mut Near) -> Option<Expr> {
         let (mut added, mut taken) = (Vec::new(), Vec::new());
         self.beside_wide(e, with, changed, written, &mut added, &mut taken).then_some(())?;
         // (the numbers written in the code all in one; another of either kind, not both)
@@ -378,7 +379,7 @@ impl Loops<'_> {
     }
 
     /// Whether the 64-bit number at `e` is what the loop counts with and what's `added` to it and `taken` from it.
-    fn beside_wide<'e>(&self, e: &'e Expr, with: &With, changed: &[String], written: &[String], added: &mut Vec<&'e Expr>, taken: &mut Vec<&'e Expr>) -> bool {
+    fn beside_wide<'e>(&self, e: &'e Expr, with: &With, changed: &[Name], written: &[Name], added: &mut Vec<&'e Expr>, taken: &mut Vec<&'e Expr>) -> bool {
         let it = match with {
             With::Wide(counter) => place(e, &self.handed) == Some(counter),
             With::Int(i) => matches!(wide(e, "from_int"), Some([_, Expr::Variable(v)]) if v == i),

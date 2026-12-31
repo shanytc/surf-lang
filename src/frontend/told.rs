@@ -1,13 +1,14 @@
 //! What every caller of a function tells it the same: a parameter that's given one constant everywhere (`step`, of ranges
 //! that all go up by 1) is that constant in the function, whose code for anything else goes, and is given by no one.
 
+use crate::frontend::names::Name;
 use super::by_value::{is_place, is_wide, written};
 use super::ir::Local;
 use super::lower::{COPY, FN_ADDRESS};
 use super::{Expr, IRNode, Literal, Part, PrintArg, Token, Type};
 use crate::fast::{HashMap, HashSet};
 
-type Functions = HashMap<String, (Vec<(String, Type)>, Type)>;
+type Functions = HashMap<Name, (Vec<(Name, Type)>, Type)>;
 
 /// The functions of Surf's libraries that the steps after this one call themselves, or know what they're given (a test
 /// sees to it that these are all).
@@ -24,7 +25,7 @@ fn may(name: &str) -> bool {
 pub fn build_in(nodes: &mut [IRNode], functions: &Functions) -> Option<Functions> {
     let mut now: Option<Functions> = None;
     // (the variables that hold a 64-bit number told, and that number)
-    let mut kept: HashMap<String, i64> = HashMap::default();
+    let mut kept: HashMap<Name, i64> = HashMap::default();
     // (one told a constant may tell the next)
     for _ in 0..6 {
         let told = told(nodes, now.as_ref().unwrap_or(functions), &kept);
@@ -32,22 +33,22 @@ pub fn build_in(nodes: &mut [IRNode], functions: &Functions) -> Option<Functions
             break;
         }
         if crate::ready::making() {
-            crate::ready::told(told.keys().cloned());
+            crate::ready::told(told.keys().copied());
         }
         let functions = now.get_or_insert_with(|| functions.clone());
         for (name, constants) in &told {
-            for name in [name.clone(), written(name)] {
+            for name in [name.clone(), written(name).into()] {
                 if let Some((params, _)) = functions.get_mut(&name) {
                     without(params, constants);
                 }
             }
         }
         let wide = crate::fast::parts_mut(nodes, |part| {
-            let mut wide: Vec<(String, i64)> = Vec::new();
+            let mut wide: Vec<(Name, i64)> = Vec::new();
             for node in part {
                 let IRNode::Function { name, params, body, .. } = node else { continue };
                 if let Some(constants) = told.get(name.as_str()) {
-                    let mut values: HashMap<String, Expr> = HashMap::default();
+                    let mut values: HashMap<Name, Expr> = HashMap::default();
                     let mut start = Vec::new();
                     for (i, constant) in constants {
                         let (param, ty) = &params[*i];
@@ -57,20 +58,20 @@ pub fn build_in(nodes: &mut [IRNode], functions: &Functions) -> Option<Functions
                             // (a 64-bit number is in memory here: a place of the function's own)
                             Constant::Wide(n, changes) => {
                                 let own = format!("{var}.told");
-                                let at = Expr::Cast { expr: Part::new(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(own.clone())) }), ty: ty.clone() };
-                                start.push(IRNode::VarDecl(vec![Local { name: own.clone(), ty: Type::Array(Box::new(Type::U8), 8), init: None, data: None }]));
+                                let at = Expr::Cast { expr: Part::new(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(own.as_str().into())) }), ty: ty.clone() };
+                                start.push(IRNode::VarDecl(vec![Local { name: own.as_str().into(), ty: Type::Array(Box::new(Type::U8), 8), init: None, data: None }]));
                                 let number = |n: i32| Expr::Literal(Literal::Int(n.into()));
                                 start.push(IRNode::Eval(match i32::try_from(*n) {
-                                    Ok(n) => Expr::Call { name: "__sf_wide_from_int".to_string(), args: vec![at.clone(), number(n)] },
-                                    Err(_) => Expr::Call { name: "__sf_wide_set".to_string(), args: vec![at.clone(), number(*n as i32), number((*n >> 32) as i32)] },
+                                    Ok(n) => Expr::Call { name: ("__sf_wide_from_int").into(), args: vec![at.clone(), number(n)] },
+                                    Err(_) => Expr::Call { name: ("__sf_wide_set").into(), args: vec![at.clone(), number(*n as i32), number((*n >> 32) as i32)] },
                                 }));
                                 if !changes {
-                                    wide.push((own, *n));
+                                    wide.push((own.into(), *n));
                                 }
                                 at
                             }
                         };
-                        values.insert(var, value);
+                        values.insert(var.into(), value);
                     }
                     super::cells::exprs_mut(body, &mut |e| put(e, &values));
                     body.splice(0..0, start);
@@ -113,7 +114,7 @@ fn without<T>(all: &mut Vec<T>, constants: &[(usize, Constant)]) {
 }
 
 /// `e` with each variable of `values` its value.
-fn put(e: &mut Expr, values: &HashMap<String, Expr>) {
+fn put(e: &mut Expr, values: &HashMap<Name, Expr>) {
     if let Expr::Variable(v) = e
         && let Some(value) = values.get(v.as_str())
     {
@@ -145,7 +146,7 @@ fn plain(e: &Expr) -> &Expr {
 }
 
 /// The 64-bit number whose place is `e`, if that's known: made of a constant there, a copy of one, or one of `kept`.
-fn wide_constant(e: &Expr, kept: &HashMap<String, i64>) -> Option<i64> {
+fn wide_constant(e: &Expr, kept: &HashMap<Name, i64>) -> Option<i64> {
     let int = |e: &Expr| match e {
         Expr::Literal(Literal::Int(n)) => i32::try_from(*n).ok(),
         Expr::Unary { op: Token::Minus, expr } => match &**expr {
@@ -182,8 +183,8 @@ fn reads_at(name: &str) -> &'static [usize] {
 
 /// The 64-bit variables of `body`, a function's, given one number written in the code before anything reads them, and nothing after
 /// that: and that number.
-pub fn always(body: &[IRNode]) -> HashMap<String, i64> {
-    fn place(e: &Expr) -> Option<&String> {
+pub fn always(body: &[IRNode]) -> HashMap<Name, i64> {
+    fn place(e: &Expr) -> Option<&Name> {
         match plain(e) {
             Expr::Unary { op: Token::Ampersand, expr } => if let Expr::Variable(v) = &**expr { Some(v) } else { None },
             _ => None,
@@ -197,11 +198,11 @@ pub fn always(body: &[IRNode]) -> HashMap<String, i64> {
         }
         _ => None,
     };
-    let mut found: HashMap<String, i64> = HashMap::default();
+    let mut found: HashMap<Name, i64> = HashMap::default();
     if !body.iter().any(|n| given(n).is_some()) {
         return found;
     }
-    let mut before: HashSet<String> = HashSet::default();
+    let mut before: HashSet<Name> = HashSet::default();
     for node in body {
         if let Some((name, number)) = given(node)
             && !before.contains(&name)
@@ -211,7 +212,7 @@ pub fn always(body: &[IRNode]) -> HashMap<String, i64> {
         each_call(std::slice::from_ref(node), &mut |_, args| before.extend(args.iter().filter_map(place).cloned()));
     }
     // (written once: where it's given that)
-    let mut written: HashMap<String, usize> = HashMap::default();
+    let mut written: HashMap<Name, usize> = HashMap::default();
     let mut write = |name: &str, args: &[Expr]| {
         for (_, arg) in args.iter().enumerate().filter(|(i, _)| !reads_at(name).contains(i)) {
             if let Some(count) = place(arg).filter(|v| found.contains_key(*v)) {
@@ -226,8 +227,8 @@ pub fn always(body: &[IRNode]) -> HashMap<String, i64> {
 
 /// The variables of `body`'s that may be written to through what they hold, an address of a 64-bit number: all but
 /// those only given to what reads it.
-fn written_through(body: &[IRNode]) -> HashSet<String> {
-    fn look(e: &Expr, all: &mut HashSet<String>) {
+fn written_through(body: &[IRNode]) -> HashSet<Name> {
+    fn look(e: &Expr, all: &mut HashSet<Name>) {
         if let Expr::Variable(v) = plain(e) {
             all.insert(v.clone());
             return;
@@ -260,16 +261,16 @@ fn written_through(body: &[IRNode]) -> HashSet<String> {
 
 /// What each function is told the same by every call of it: which of its parameters, and what. (`kept`: variables that
 /// always hold a 64-bit number.)
-fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<String, i64>) -> HashMap<String, Vec<(usize, Constant)>> {
+fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<Name, i64>) -> HashMap<Name, Vec<(usize, Constant)>> {
     // (what's known of each parameter: nothing said yet, one constant, or more than one thing)
     enum Said {
         Nothing,
-        One(Constant, String),
+        One(Constant, Name),
         More,
     }
-    let mut said: HashMap<&str, (&[(String, Type)], Vec<Said>)> = HashMap::default();
+    let mut said: HashMap<&str, (&[(Name, Type)], Vec<Said>)> = HashMap::default();
     // (which are 64-bit numbers, handed over by their place)
-    let wide = |name: &str, i: usize, (param, ty): &(String, Type)| is_place(ty) && functions.get(&written(name)).and_then(|(all, _)| all.get(i)).is_some_and(|(p, t)| p == param && is_wide(t));
+    let wide = |name: &str, i: usize, (param, ty): &(Name, Type)| is_place(ty) && functions.get(written(name).as_str()).and_then(|(all, _)| all.get(i)).is_some_and(|(p, t)| p == param && is_wide(t));
     let changes = crate::fast::parts(nodes, |part| {
         let changes = part.iter().map(|n| match n {
             IRNode::Function { name, params, body, .. } if !params.is_empty() && !body.is_empty() && !crate::ready::stands_in(body) && may(name) => Some(changed(body)),
@@ -279,7 +280,7 @@ fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<String, i64>) ->
     });
     for (n, changed) in nodes.iter().zip(changes.into_iter().flatten()) {
         if let (IRNode::Function { name, params, .. }, Some(changed)) = (n, changed) {
-            said.insert(name, (params, params.iter().map(|(p, _)| if changed.contains(&variable(name, p)) { Said::More } else { Said::Nothing }).collect()));
+            said.insert(name, (params, params.iter().map(|(p, _)| if changed.contains(variable(name, p).as_str()) { Said::More } else { Said::Nothing }).collect()));
         }
     }
     for n in nodes {
@@ -309,18 +310,18 @@ fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<String, i64>) ->
                 };
                 let one = one.map(|e| (format!("{e:?}"), e));
                 *said = match (std::mem::replace(said, Said::More), one) {
-                    (Said::Nothing, Some((text, e))) => Said::One(e, text),
+                    (Said::Nothing, Some((text, e))) => Said::One(e, text.into()),
                     (Said::One(e, before), Some((text, _))) if text == before => Said::One(e, before),
                     _ => Said::More,
                 };
             }
         });
     }
-    let mut all: HashMap<String, Vec<(usize, Constant)>> = said
+    let mut all: HashMap<Name, Vec<(usize, Constant)>> = said
         .into_iter()
         .filter_map(|(name, (_, said))| {
             let constants: Vec<(usize, Constant)> = said.into_iter().enumerate().filter_map(|(i, s)| if let Said::One(e, _) = s { Some((i, e)) } else { None }).collect();
-            (!constants.is_empty()).then(|| (name.to_string(), constants))
+            (!constants.is_empty()).then(|| (Name::from(name), constants))
         })
         .collect();
     // (whether each function told a 64-bit number changes it)
@@ -332,7 +333,7 @@ fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<String, i64>) ->
             let through = written_through(body);
             for (i, constant) in constants {
                 if let Constant::Wide(_, changes) = constant {
-                    *changes = through.contains(&variable(name, &params[*i].0));
+                    *changes = through.contains(variable(name, &params[*i].0).as_str());
                 }
             }
         }
@@ -341,7 +342,7 @@ fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<String, i64>) ->
 }
 
 /// The variables `body` sets, takes the address of, or prints as they are.
-fn changed(body: &[IRNode]) -> HashSet<String> {
+fn changed(body: &[IRNode]) -> HashSet<Name> {
     let mut all = HashSet::default();
     statements(body, &mut |n| match n {
         IRNode::Assign { name, .. } => {
@@ -440,7 +441,7 @@ mod tests {
                 if path.is_dir() { folders.push(path) } else { texts.push(path) }
             }
         }
-        let mut defined: HashSet<String> = HashSet::default();
+        let mut defined: HashSet<Name> = HashSet::default();
         let mut folders = vec![src.join("frontend")];
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(&folder).unwrap() {
@@ -453,7 +454,7 @@ mod tests {
                 }
             }
         }
-        let mut missing: Vec<String> = Vec::new();
+        let mut missing: Vec<Name> = Vec::new();
         for path in texts {
             let text = std::fs::read_to_string(&path).unwrap();
             for name in text.split('"').filter(|n| defined.contains(*n)) {

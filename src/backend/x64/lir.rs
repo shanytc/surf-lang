@@ -56,6 +56,7 @@ mod totals;
 mod turns;
 mod twos;
 
+use crate::frontend::names::Name;
 use super::{is_comparison, CodeGen, SYSV_ARGS, WIN_ARGS};
 use crate::backend::common::{self, Shown, VarKind};
 use crate::backend::dialect::Syntax;
@@ -2122,8 +2123,8 @@ struct Pass<'e> {
     limit: &'e Expr,
     pointer: &'e Expr,
     cc: Cc,
-    adds: Vec<(String, i64)>,
-    sets: Vec<(String, i64)>,
+    adds: Vec<(Name, i64)>,
+    sets: Vec<(Name, i64)>,
     /// where the pointer is checked not to be null, if it is (each round, before the comparison)
     null: Option<&'e str>,
 }
@@ -2144,10 +2145,10 @@ struct Swap<'a> {
     pointer: &'a str,
     /// (the pointer checked not to be null before the comparison: its checks after are no more)
     checked: bool,
-    locals: HashMap<String, Option<Held>>,
+    locals: HashMap<Name, Option<Held>>,
     cells: [Held; 2],
-    adds: Vec<(String, i64)>,
-    sets: Vec<(String, i64)>,
+    adds: Vec<(Name, i64)>,
+    sets: Vec<(Name, i64)>,
 }
 
 /// An array a loop reads or writes, as `vector_plan` finds it: `pointer[counter + by + plus]`
@@ -2162,7 +2163,7 @@ struct ArrayRef<'e> {
     len: Option<i64>,
     /// what it starts from (a variable in memory, or a pointer variable) and how many bytes on from
     /// there element 0 is: two arrays from the same start overlap only as those say
-    root: String,
+    root: Name,
     bytes: i64,
     /// whether it starts from a pointer, which can point anywhere
     pointed: bool,
@@ -2229,9 +2230,9 @@ impl<'e> Plan<'e> {
 /// The variables whose address `nodes` take other than to read a part of them right there
 /// (`*(&v + 8)`): to write to them, pass the address on or keep it. A loop that doesn't touch a
 /// variable in the frame whose address nothing else knows leaves what's in it as it is.
-fn frames_touched(nodes: &[IRNode], out: &mut HashSet<String>) {
+fn frames_touched(nodes: &[IRNode], out: &mut HashSet<Name>) {
     // (every variable whose address is in `e`)
-    fn all(e: &Expr, out: &mut HashSet<String>) {
+    fn all(e: &Expr, out: &mut HashSet<Name>) {
         if let Expr::Unary { op: Token::Ampersand, expr } = e
             && let Expr::Variable(v) = &**expr
         {
@@ -2249,7 +2250,7 @@ fn frames_touched(nodes: &[IRNode], out: &mut HashSet<String>) {
             _ => false,
         }
     }
-    fn walk(e: &Expr, out: &mut HashSet<String>) {
+    fn walk(e: &Expr, out: &mut HashSet<Name>) {
         match e {
             // (`&*(&v + 8)`: the address itself, handed on or kept)
             Expr::Unary { op: Token::Ampersand, expr: inner } if matches!(**inner, Expr::Unary { op: Token::Star, .. }) => all(inner, out),
@@ -2292,7 +2293,7 @@ fn frames_touched(nodes: &[IRNode], out: &mut HashSet<String>) {
 }
 
 /// The names `nodes` assign or declare, at any depth.
-fn assigned_names(nodes: &[IRNode], out: &mut HashSet<String>) {
+fn assigned_names(nodes: &[IRNode], out: &mut HashSet<Name>) {
     for node in nodes {
         match node {
             IRNode::Assign { name, .. } => {
@@ -2337,7 +2338,7 @@ fn reads_var(e: &Expr, name: &str) -> bool {
 
 /// The variable that says where a loop down a heap is, if `node` is one: `c` where a round makes
 /// `c = 2 * r + 1` and goes on from there, `r = c`.
-fn heap_child(node: &IRNode) -> Option<String> {
+fn heap_child(node: &IRNode) -> Option<Name> {
     let IRNode::Loop { body, step, .. } = node else { return None };
     let given = || body.iter().chain(step).filter_map(|n| if let IRNode::Assign { name, value } = n { Some((name, bare(value))) } else { None });
     let is = |e: &Expr, k: i64| CodeGen::constant(e) == Some(k);
@@ -2363,7 +2364,7 @@ fn small_int(ty: &Ty) -> bool {
 
 /// The variables declared in `nodes` that only ever hold 0 or 1: each value they're given is one
 /// of those numbers (`found = 1`, `full = 0`, `swapped = true`, which is 1 made a bool).
-fn flags(nodes: &[IRNode]) -> HashSet<String> {
+fn flags(nodes: &[IRNode]) -> HashSet<Name> {
     fn bit(e: &Expr) -> bool {
         match e {
             Expr::Literal(Literal::Int(0 | 1)) => true,
@@ -2371,7 +2372,7 @@ fn flags(nodes: &[IRNode]) -> HashSet<String> {
             _ => false,
         }
     }
-    fn walk(nodes: &[IRNode], declared: &mut HashSet<String>, other: &mut HashSet<String>) {
+    fn walk(nodes: &[IRNode], declared: &mut HashSet<Name>, other: &mut HashSet<Name>) {
         for node in nodes {
             match node {
                 IRNode::VarDecl(locals) => {
@@ -2435,17 +2436,17 @@ fn turned_round(op: &Token) -> Option<Token> {
 /// What `halving` finds: the number, the test of its parity (and whether that holds for the even
 /// ones), what's done to an odd one, and the counters.
 struct Halving<'a> {
-    n: String,
+    n: Name,
     parity: &'a Expr,
     even: bool,
     odd: &'a [IRNode],
-    counters: Vec<String>,
+    counters: Vec<Name>,
 }
 
 /// The variable `j` of a loop test `j > 0 && ...` (or `0 < j`) that the loop lowers by 1 at most in
 /// a round: one `j = j - 1` in its body or its step, not in an `if` or a loop there, and nothing
 /// else gives `j` a value.
-fn counted_down(cond: &Expr, body: &[IRNode], step: &[IRNode]) -> Option<String> {
+fn counted_down(cond: &Expr, body: &[IRNode], step: &[IRNode]) -> Option<Name> {
     let mut first = cond;
     while let Expr::Binary { left, op: Token::AndAnd, .. } = first {
         first = left;
@@ -2498,9 +2499,9 @@ const JAM: i64 = 4;
 
 /// What `Lower::jammed` finds.
 struct Jam {
-    j: String,
-    k: String,
-    sum: String,
+    j: Name,
+    k: Name,
+    sum: Name,
     ty: Ty,
     limit: Expr,
     jam_limit: Expr,
@@ -2675,8 +2676,8 @@ struct Func {
     pairing: B,
     /// Surf's functions called that give the address of a new list, map, set or queue, and those that don't keep the
     /// address of the one they're given first (see `own`)
-    makers: HashSet<String>,
-    keep_not: HashSet<String>,
+    makers: HashSet<Name>,
+    keep_not: HashSet<Name>,
     /// whether calls hardly ever made may keep registers as they are (see `quiet`)
     quiet: bool,
     /// one of the runtime's or the library's own: made for long arrays, and in programs that have no use for its speed over short ones
@@ -2773,17 +2774,17 @@ impl Func {
 
 /// Whether `name` can be made this way: nothing in it is something only the first way makes (a
 /// call through a function's value, a chain of comparisons with a float).
-pub(super) fn supported(cg: &CodeGen, globals: &HashMap<&str, VarKind>, name: &str, params: &[(String, Type)], body: &[IRNode]) -> bool {
+pub(super) fn supported(cg: &CodeGen, globals: &HashMap<&str, VarKind>, name: &str, params: &[(Name, Type)], body: &[IRNode]) -> bool {
     // (the runtime's atomic and digit-run functions are written by hand, and never put in place of a call)
     if common::hand_written(name) {
         return false;
     }
-    let mut vars: HashSet<String> = HashSet::default();
+    let mut vars: HashSet<Name> = HashSet::default();
     for (param, _) in params {
-        vars.insert(format!("{name}_{param}{VAR_NAME_EXTENSION}"));
+        vars.insert(format!("{name}_{param}{VAR_NAME_EXTENSION}").into());
     }
     for (local, ..) in common::locals(body) {
-        vars.insert(local);
+        vars.insert(local.into());
     }
     // (a very big function is made the first way: what's worked out about registers here takes
     // time that grows with the square of how many there are)
@@ -2797,7 +2798,7 @@ pub(super) fn supported(cg: &CodeGen, globals: &HashMap<&str, VarKind>, name: &s
 struct Check<'c, 'a> {
     cg: &'c CodeGen<'a>,
     globals: &'c HashMap<&'c str, VarKind>,
-    vars: HashSet<String>,
+    vars: HashSet<Name>,
 }
 
 impl Check<'_, '_> {
@@ -2876,7 +2877,7 @@ impl Check<'_, '_> {
 /// back over).
 /// `(x, y)` if test `e` is `x >= y` of two variables (or `y <= x`, `x > y`, `y < x`): what holds
 /// where it does.
-fn at_least_fact(e: &Expr) -> Option<(String, String)> {
+fn at_least_fact(e: &Expr) -> Option<(Name, Name)> {
     let Expr::Binary { left, op, right } = e else { return None };
     let (Expr::Variable(a), Expr::Variable(b)) = (&**left, &**right) else { return None };
     match op {
@@ -3042,9 +3043,9 @@ fn for_exprs<'n>(nodes: &'n [IRNode], f: &mut dyn FnMut(&'n Expr)) {
 /// one if each value given it is such a string, such a variable or an element of such an array,
 /// and nothing else knows where it is (no `&v`; an array's address only reaches its elements); a
 /// parameter isn't (its arguments aren't looked at).
-pub(super) fn static_texts(nodes: &[IRNode]) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
-    let mut arrays: HashSet<String> = HashSet::default();
-    fn walk<'n>(nodes: &'n [IRNode], assigned: &mut Vec<(&'n str, &'n Expr)>, stored: &mut Vec<(&'n Expr, &'n Expr)>, vars: &mut HashSet<String>, excluded: &mut HashSet<String>) {
+pub(super) fn static_texts(nodes: &[IRNode]) -> (HashSet<Name>, HashSet<Name>, HashSet<Name>) {
+    let mut arrays: HashSet<Name> = HashSet::default();
+    fn walk<'n>(nodes: &'n [IRNode], assigned: &mut Vec<(&'n str, &'n Expr)>, stored: &mut Vec<(&'n Expr, &'n Expr)>, vars: &mut HashSet<Name>, excluded: &mut HashSet<Name>) {
         for node in nodes {
             match node {
                 IRNode::Assign { name, value } => {
@@ -3061,7 +3062,7 @@ pub(super) fn static_texts(nodes: &[IRNode]) -> (HashSet<String>, HashSet<String
                     }
                 }
                 IRNode::Function { name, params, body, .. } => {
-                    excluded.extend(params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")));
+                    excluded.extend(params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).map(Name::from));
                     walk(body, assigned, stored, vars, excluded);
                 }
                 IRNode::Loop { body, step, .. } => {
@@ -3087,7 +3088,7 @@ pub(super) fn static_texts(nodes: &[IRNode]) -> (HashSet<String>, HashSet<String
     }
     // what knows where a variable or an array is, other than an array's elements and letting its
     // strings go: it may be written through that
-    fn addresses(e: &Expr, out: &mut HashSet<String>) {
+    fn addresses(e: &Expr, out: &mut HashSet<Name>) {
         if let Expr::Unary { op: Token::Star, expr } = e
             && let Some(_) = element_of(expr)
         {
@@ -3102,7 +3103,7 @@ pub(super) fn static_texts(nodes: &[IRNode]) -> (HashSet<String>, HashSet<String
             return addresses(n, out);
         }
         if let Some(v) = address_of_var(e) {
-            out.insert(v.to_string());
+            out.insert(v.into());
             return;
         }
         for c in crate::frontend::optimize::children(e) {
@@ -3111,7 +3112,7 @@ pub(super) fn static_texts(nodes: &[IRNode]) -> (HashSet<String>, HashSet<String
     }
     // (statements: a store to an element reads its index; letting an array's strings go reads
     // where it is only for that)
-    fn scan(nodes: &[IRNode], taken: &mut HashSet<String>) {
+    fn scan(nodes: &[IRNode], taken: &mut HashSet<Name>) {
         for node in nodes {
             match node {
                 IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) if name == "__sf_str_release_all" && args.len() == 2 && address_of_var(&args[0]).is_some() => addresses(&args[1], taken),
@@ -3154,7 +3155,7 @@ pub(super) fn static_texts(nodes: &[IRNode]) -> (HashSet<String>, HashSet<String
         for (name, value) in &assigned {
             if !may_be_text(value) {
                 vars.remove(*name);
-                excluded.insert(name.to_string());
+                excluded.insert(name.into());
             }
         }
         assigned.retain(|(name, _)| !excluded.contains(*name) && !taken.contains(*name));
@@ -3164,7 +3165,7 @@ pub(super) fn static_texts(nodes: &[IRNode]) -> (HashSet<String>, HashSet<String
     // under their names)
     let out = |v: &str| found.iter().any(|(.., excluded, taken)| excluded.contains(v) || taken.contains(v));
     arrays.retain(|a| !found.iter().any(|(.., taken)| taken.contains(a)));
-    let mut vars: HashSet<String> = found.iter().flat_map(|(_, _, vars, ..)| vars).filter(|v| !out(v)).cloned().collect();
+    let mut vars: HashSet<Name> = found.iter().flat_map(|(_, _, vars, ..)| vars).filter(|v| !out(v)).cloned().collect();
     let mut assigned: Vec<(&str, &Expr)> = Vec::new();
     let mut stored: Vec<(&Expr, &Expr)> = Vec::new();
     for (a, s, ..) in &found {
@@ -3203,8 +3204,8 @@ pub(super) fn static_texts(nodes: &[IRNode]) -> (HashSet<String>, HashSet<String
 /// could read them first), and each other value given one is such a string, or a variable given
 /// one just before in the same statements (`t = __sf_str_retain(NAMES[k]); title = t`). Their
 /// text is the string itself (see `__sf_str_text`).
-fn never_null(nodes: &[IRNode], vars: &HashSet<String>, arrays: &HashSet<String>) -> HashSet<String> {
-    fn given(e: &Expr, fresh: &HashSet<String>, nonnull: &HashSet<String>, arrays: &HashSet<String>) -> bool {
+fn never_null(nodes: &[IRNode], vars: &HashSet<Name>, arrays: &HashSet<Name>) -> HashSet<Name> {
+    fn given(e: &Expr, fresh: &HashSet<Name>, nonnull: &HashSet<Name>, arrays: &HashSet<Name>) -> bool {
         match e {
             _ if text_literal(e) => true,
             Expr::At { expr, .. } => given(expr, fresh, nonnull, arrays),
@@ -3247,10 +3248,10 @@ fn never_null(nodes: &[IRNode], vars: &HashSet<String>, arrays: &HashSet<String>
             }
         }
     }
-    let mut nonnull: HashSet<String> = fresh.into_iter().filter(|g| globals.contains(g.as_str()) && vars.contains(g)).collect();
+    let mut nonnull: HashSet<Name> = fresh.into_iter().filter(|g| globals.contains(g.as_str()) && vars.contains(g)).collect();
     // (each value given them elsewhere: in each list of statements, what was given such a string
     // earlier in that list)
-    fn check(nodes: &[IRNode], nonnull: &HashSet<String>, arrays: &HashSet<String>, bad: &mut HashSet<String>) {
+    fn check(nodes: &[IRNode], nonnull: &HashSet<Name>, arrays: &HashSet<Name>, bad: &mut HashSet<Name>) {
         let mut fresh = HashSet::default();
         for node in nodes {
             match node {
@@ -3312,7 +3313,7 @@ fn element_of(e: &Expr) -> Option<&str> {
 
 /// Whether `e` is a string written in the code, a variable of `vars` or an element of an array of
 /// `arrays` (see `static_texts`), or one of those held once more.
-fn static_text(e: &Expr, vars: &HashSet<String>, arrays: &HashSet<String>) -> bool {
+fn static_text(e: &Expr, vars: &HashSet<Name>, arrays: &HashSet<Name>) -> bool {
     match e {
         _ if text_literal(e) => true,
         Expr::At { expr, .. } => static_text(expr, vars, arrays),
@@ -3360,7 +3361,7 @@ fn text_literal(e: &Expr) -> bool {
 /// `unkept_params`): nothing else knows where they are, so no pointer points into them once the
 /// statement that names them is done. (`&a` passed to a function that may keep it, kept in a
 /// variable or worked out any other way isn't.)
-fn unshared(body: &[IRNode], unkept: &HashMap<String, Vec<u8>>) -> HashSet<String> {
+fn unshared(body: &[IRNode], unkept: &HashMap<Name, Vec<u8>>) -> HashSet<Name> {
     // (whether argument `i` of a call of `name` is a parameter the function doesn't keep; a
     // statement's call: nor one it only returns)
     let handed = |name: &str, i: usize, statement: bool| -> bool {
@@ -3409,9 +3410,9 @@ fn unshared(body: &[IRNode], unkept: &HashMap<String, Vec<u8>>) -> HashSet<Strin
         }
     }
     // (an element read or written right there)
-    fn reached(address: &Expr, used: &mut HashSet<String>, shared: &mut HashSet<String>, handed: &dyn Fn(&str, usize, bool) -> bool) -> bool {
+    fn reached(address: &Expr, used: &mut HashSet<Name>, shared: &mut HashSet<Name>, handed: &dyn Fn(&str, usize, bool) -> bool) -> bool {
         let Some(name) = element(address) else { return false };
-        used.insert(name.to_string());
+        used.insert(name.into());
         let mut parts = Vec::new();
         offsets(address, &mut parts);
         for part in parts {
@@ -3419,7 +3420,7 @@ fn unshared(body: &[IRNode], unkept: &HashMap<String, Vec<u8>>) -> HashSet<Strin
         }
         true
     }
-    fn expr(e: &Expr, used: &mut HashSet<String>, shared: &mut HashSet<String>, handed: &dyn Fn(&str, usize, bool) -> bool) {
+    fn expr(e: &Expr, used: &mut HashSet<Name>, shared: &mut HashSet<Name>, handed: &dyn Fn(&str, usize, bool) -> bool) {
         // (`&*p`, as `&a[i]` is: the address itself, kept or handed on, not an element read
         // there)
         if let Expr::Unary { op: Token::Ampersand, expr: inner } = e
@@ -3447,7 +3448,7 @@ fn unshared(body: &[IRNode], unkept: &HashMap<String, Vec<u8>>) -> HashSet<Strin
         }
     }
     // (an address handed to a parameter that isn't kept is reached through there)
-    fn call(name: &str, args: &[Expr], statement: bool, used: &mut HashSet<String>, shared: &mut HashSet<String>, handed: &dyn Fn(&str, usize, bool) -> bool) {
+    fn call(name: &str, args: &[Expr], statement: bool, used: &mut HashSet<Name>, shared: &mut HashSet<Name>, handed: &dyn Fn(&str, usize, bool) -> bool) {
         for (i, arg) in args.iter().enumerate() {
             if !(handed(name, i, statement) && reached(arg, used, shared, handed)) {
                 expr(arg, used, shared, handed);
@@ -3455,7 +3456,7 @@ fn unshared(body: &[IRNode], unkept: &HashMap<String, Vec<u8>>) -> HashSet<Strin
         }
     }
     // (a store's destination is `*p`, or the address `p` itself)
-    fn nodes(list: &[IRNode], used: &mut HashSet<String>, shared: &mut HashSet<String>, handed: &dyn Fn(&str, usize, bool) -> bool) {
+    fn nodes(list: &[IRNode], used: &mut HashSet<Name>, shared: &mut HashSet<Name>, handed: &dyn Fn(&str, usize, bool) -> bool) {
         for node in list {
             match node {
                 IRNode::Store { dst, value } => {
@@ -3499,15 +3500,15 @@ fn unshared(body: &[IRNode], unkept: &HashMap<String, Vec<u8>>) -> HashSet<Strin
 /// then); 2 if it may keep it. Worked out for all the functions at once, each assumed to keep
 /// nothing until what it does says otherwise (so a function handing a pointer to itself doesn't
 /// keep it for that). See `unshared`.
-pub(super) fn unkept_params(nodes: &[IRNode]) -> HashMap<String, Vec<u8>> {
-    let functions: Vec<(&String, Vec<String>, &[IRNode])> = nodes
+pub(super) fn unkept_params(nodes: &[IRNode]) -> HashMap<Name, Vec<u8>> {
+    let functions: Vec<(&Name, Vec<Name>, &[IRNode])> = nodes
         .iter()
         .filter_map(|node| match node {
-            IRNode::Function { name, params, body, .. } if !crate::incremental::is_stub(name) => Some((name, params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).collect(), &body[..])),
+            IRNode::Function { name, params, body, .. } if !crate::incremental::is_stub(name) => Some((name, params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).map(Name::from).collect(), &body[..])),
             _ => None,
         })
         .collect();
-    let mut keeps: HashMap<String, Vec<u8>> = nodes
+    let mut keeps: HashMap<Name, Vec<u8>> = nodes
         .iter()
         .filter_map(|node| match node {
             IRNode::Function { name, .. } if crate::incremental::is_stub(name) => Some((name.clone(), crate::incremental::params_of_stub("unkept", name)?)),
@@ -3518,7 +3519,7 @@ pub(super) fn unkept_params(nodes: &[IRNode]) -> HashMap<String, Vec<u8>> {
     loop {
         // (each round from what the last one found: it only ever grows, to the same end in any order)
         let more = crate::fast::parts(&functions, |part| {
-            let mut more: Vec<(&String, usize, u8)> = Vec::new();
+            let mut more: Vec<(&Name, usize, u8)> = Vec::new();
             for (name, params, body) in part {
                 for (i, p) in params.iter().enumerate() {
                     if keeps[*name][i] == 2 {
@@ -3532,7 +3533,7 @@ pub(super) fn unkept_params(nodes: &[IRNode]) -> HashMap<String, Vec<u8>> {
             }
             more
         });
-        let more: Vec<(&String, usize, u8)> = more.into_iter().flatten().collect();
+        let more: Vec<(&Name, usize, u8)> = more.into_iter().flatten().collect();
         if more.is_empty() {
             return keeps;
         }
@@ -3545,7 +3546,7 @@ pub(super) fn unkept_params(nodes: &[IRNode]) -> HashMap<String, Vec<u8>> {
 /// How a function's code keeps its parameter `p` (see `unkept_params`).
 struct Keeping<'k> {
     p: &'k str,
-    keeps: &'k HashMap<String, Vec<u8>>,
+    keeps: &'k HashMap<Name, Vec<u8>>,
 }
 
 impl Keeping<'_> {
@@ -3645,8 +3646,8 @@ impl Keeping<'_> {
 }
 
 /// The variables of `body` whose address is taken (`&x`): they live in memory.
-fn pointed(body: &[IRNode]) -> HashSet<String> {
-    fn expr(e: &Expr, out: &mut HashSet<String>) {
+fn pointed(body: &[IRNode]) -> HashSet<Name> {
+    fn expr(e: &Expr, out: &mut HashSet<Name>) {
         if let Expr::Unary { op: Token::Ampersand, expr } = e
             && let Expr::Variable(name) = &**expr
         {
@@ -3663,7 +3664,7 @@ fn pointed(body: &[IRNode]) -> HashSet<String> {
 
 /// The functions of the program whose result some call reads (a call that's a statement
 /// doesn't): by the name written and by the function that's called for it.
-pub(super) fn results_read(cg: &CodeGen, nodes: &[IRNode]) -> HashSet<String> {
+pub(super) fn results_read(cg: &CodeGen, nodes: &[IRNode]) -> HashSet<Name> {
     fn expr<'n>(e: &'n Expr, out: &mut HashSet<&'n str>) {
         if let Expr::Call { name, .. } = e {
             out.insert(name);
@@ -3679,7 +3680,7 @@ pub(super) fn results_read(cg: &CodeGen, nodes: &[IRNode]) -> HashSet<String> {
     });
     let mut called: HashSet<&str> = HashSet::default();
     found.into_iter().for_each(|part| called.extend(part));
-    called.into_iter().flat_map(|name| [name.to_string(), callee(cg, name).to_string()]).collect()
+    called.into_iter().flat_map(|name| [name.to_string(), callee(cg, name).to_string()]).map(Name::from).collect()
 }
 
 /// Calls `f` with the name of each function `nodes` call, once per call.
@@ -3703,8 +3704,8 @@ pub(super) fn calls_of(nodes: &[IRNode], f: &mut dyn FnMut(&str)) {
 }
 
 /// The functions whose addresses `nodes` take, added to `found`: a function value's, what lets go of a list's values.
-pub(super) fn addresses_in(nodes: &[IRNode], found: &mut std::collections::BTreeSet<String>) {
-    fn expr(e: &Expr, found: &mut std::collections::BTreeSet<String>) {
+pub(super) fn addresses_in(nodes: &[IRNode], found: &mut std::collections::BTreeSet<Name>) {
+    fn expr(e: &Expr, found: &mut std::collections::BTreeSet<Name>) {
         if let Expr::Call { name, args } = e
             && name == crate::frontend::lower::FN_ADDRESS
             && let [Expr::Literal(Literal::String(function))] = &args[..]
@@ -3958,12 +3959,12 @@ const COPIED: (usize, usize, usize) = (100, 12, 600);
 /// list's length, one of its values, a queue's first), with what those call that's as short. In loops, and in the runtime's own
 /// functions (each there once), a loop through a list being several times faster for it; anywhere (`true`) only what's no
 /// longer than its call: everywhere, the test programs were a tenth bigger.
-pub(super) fn short_ones<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<String, (&'n IRNode, bool)> {
+pub(super) fn short_ones<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<Name, (&'n IRNode, bool)> {
     let unused = |name: &str, i: usize| cg.unused_params.get(callee(cg, name)).is_some_and(|u| u.get(i) == Some(&true));
     // (an index checked is a comparison and a jump, the call of what a wrong one does aside)
     let index = |name: &str| name == "__sf_list_at" || name == crate::frontend::list_loops::INDEX_OF;
     let most = |name: &str| if name.ends_with("__at__") { SHORT_READ } else { SHORT };
-    let mut left: Vec<(&str, &IRNode, usize, Vec<String>)> = nodes
+    let mut left: Vec<(&str, &IRNode, usize, Vec<Name>)> = nodes
         .iter()
         .filter_map(|node| {
             let IRNode::Function { name, body, .. } = node else { return None };
@@ -3974,13 +3975,13 @@ pub(super) fn short_ones<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<Strin
             let mut calls = Vec::new();
             each_call(body, &mut |called| {
                 if !(matches!(called, INDEX | NONNULL | ZERO | COPY) || few_instructions(called) || called.ends_with("_slow")) {
-                    calls.push(callee(cg, called).to_string());
+                    calls.push(Name::from(callee(cg, called)));
                 }
             });
             (index(name) || size <= most(name) && calls.len() <= 2).then_some((name.as_str(), node, size, calls))
         })
         .collect();
-    let mut chosen: HashMap<String, (&'n IRNode, bool)> = HashMap::default();
+    let mut chosen: HashMap<Name, (&'n IRNode, bool)> = HashMap::default();
     let mut sizes: HashMap<&str, usize> = HashMap::default();
     while let before = chosen.len()
         && {
@@ -3988,7 +3989,7 @@ pub(super) fn short_ones<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<Strin
                 let Some(called) = calls.iter().map(|c| sizes.get(c.as_str())).sum::<Option<usize>>() else { return true };
                 if index(name) || size + called <= most(name) {
                     sizes.insert(name, size + called);
-                    chosen.insert(name.to_string(), (node, index(name) || size + called <= NO_BIGGER));
+                    chosen.insert(name.into(), (node, index(name) || size + called <= NO_BIGGER));
                 }
                 false
             });
@@ -4015,10 +4016,10 @@ const NO_BIGGER: usize = 12;
 /// (which then calls nothing: no registers saved for the calls, no arguments moved), by (the
 /// function it's put in, the function).
 #[allow(clippy::type_complexity)]
-pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String, (&'n IRNode, bool)>, HashMap<(String, String), (&'n IRNode, bool)>) {
+pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<Name, (&'n IRNode, bool)>, HashMap<(Name, Name), (&'n IRNode, bool)>) {
     let (functions, target) = (cg.functions, cg.d.target);
     let found = crate::fast::parts(nodes, |part| {
-        let mut callers: HashMap<String, Vec<&str>> = HashMap::default();
+        let mut callers: HashMap<Name, Vec<&str>> = HashMap::default();
         for node in part {
             // (a big number's digit-run function is written by hand: it calls none of what its Surf
             // body says, which isn't made)
@@ -4029,21 +4030,21 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
                     let called = callee_of(functions, target, called);
                     match callers.get_mut(called) {
                         Some(found) => found.push(name),
-                        None => drop(callers.insert(called.to_string(), vec![name])),
+                        None => drop(callers.insert(called.into(), vec![name])),
                     }
                 });
             }
         }
         callers
     });
-    let mut callers: HashMap<String, Vec<&str>> = HashMap::default();
+    let mut callers: HashMap<Name, Vec<&str>> = HashMap::default();
     for (name, more) in found.into_iter().flatten() {
         callers.entry(name).or_default().extend(more);
     }
     // (and in the runtime's functions the program has no use for; not for the shorter code, where one
     // called from a single place that's there goes in it: `__sf_str_put_char` in `__sf_str_append_char`)
     for (name, more) in cg.others.iter().filter(|_| cg.opt != Opt::Os) {
-        callers.entry(callee_of(functions, target, name).to_string()).or_default().extend(more.iter().map(String::as_str));
+        callers.entry(callee_of(functions, target, name).into()).or_default().extend(more.iter().map(|name| &**name));
     }
     let program_callers = &callers;
     // (a method of the libraries', by its struct's name)
@@ -4055,7 +4056,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
     // the call, with registers saved and given back, takes longer than what it does, `q.append(x)`; and what it calls
     // itself goes there with it, but for the paths seldom taken, which stay calls)
     let mut in_loops: HashSet<&'n str> = HashSet::default();
-    let mut with_them: HashMap<(String, String), (&'n IRNode, bool)> = HashMap::default();
+    let mut with_them: HashMap<(Name, Name), (&'n IRNode, bool)> = HashMap::default();
     if cg.opt == Opt::Os {
         let unused = |name: &str, i: usize| cg.unused_params.get(callee(cg, name)).is_some_and(|u| u.get(i) == Some(&true));
         let methods: HashMap<&'n str, &'n IRNode> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { (cg.lir.contains(name) && method(name)).then_some((name.as_str(), n)) } else { None }).collect();
@@ -4084,7 +4085,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             let (all, pairs) = with(name);
             if all <= most && all * places(name) <= budget && pairs.len() < 8 {
                 in_loops.insert(name);
-                with_them.extend(pairs.into_iter().map(|(name, called, node)| ((name.to_string(), called.to_string()), (node, false))));
+                with_them.extend(pairs.into_iter().map(|(name, called, node)| ((name.into(), called.into()), (node, false))));
             }
         }
         // (and so do `new` and `delete`: a block given back before is taken with four instructions, and put back with
@@ -4095,7 +4096,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
                 && let (Some((name, _)), Some((_, node))) = (node_of(name), node_of(called))
             {
                 in_loops.insert(name);
-                with_them.insert((name.to_string(), called.to_string()), (node, false));
+                with_them.insert((name.into(), called.into()), (node, false));
             }
         }
     }
@@ -4246,18 +4247,18 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
         });
         inline.collect::<Vec<_>>()
     });
-    let inline: HashMap<String, (&'n IRNode, bool)> = crate::incremental::settle_inline("inline", inline.into_iter().flatten().collect());
+    let inline: HashMap<Name, (&'n IRNode, bool)> = crate::incremental::settle_inline("inline", inline.into_iter().flatten().collect());
     let mut leaves = HashMap::default();
     if cg.opt == Opt::Os {
         let unused = |name: &str, i: usize| cg.unused_params.get(callee(cg, name)).is_some_and(|u| u.get(i) == Some(&true));
         // (each function's calls, but those made in place: an index checked, a pointer, ...)
-        let mut calls: HashMap<&str, HashSet<String>> = HashMap::default();
+        let mut calls: HashMap<&str, HashSet<Name>> = HashMap::default();
         for node in nodes {
             if let IRNode::Function { name, body, .. } = node {
                 let mut made = HashSet::default();
                 each_call(body, &mut |called| {
                     if !matches!(called, INDEX | NONNULL | ZERO | COPY) {
-                        made.insert(callee(cg, called).to_string());
+                        made.insert(Name::from(callee(cg, called)));
                     }
                 });
                 calls.insert(name, made);
@@ -4279,7 +4280,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
                 continue;
             }
             for caller in &only[name.as_str()] {
-                leaves.insert((caller.to_string(), name.clone()), (node, true));
+                leaves.insert((Name::from(caller), *name), (node, true));
             }
         }
         leaves.extend(with_them);
@@ -4289,7 +4290,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
 }
 
 /// The functions that call themselves: a call in one is made again and again, as in a loop.
-pub(super) fn recursive(nodes: &[IRNode]) -> HashSet<String> {
+pub(super) fn recursive(nodes: &[IRNode]) -> HashSet<Name> {
     let found = crate::fast::parts(nodes, |part| {
         let mut found = Vec::new();
         for node in part {
@@ -4328,7 +4329,7 @@ fn returns_call(cg: &CodeGen, nodes: &[IRNode], name: &str) -> bool {
 }
 
 /// For each of the program's functions, which of its parameters its code never uses.
-pub(super) fn unused_params(nodes: &[IRNode]) -> HashMap<String, Vec<bool>> {
+pub(super) fn unused_params(nodes: &[IRNode]) -> HashMap<Name, Vec<bool>> {
     let found = crate::fast::parts(nodes, |part| {
         let unused = part.iter().filter_map(|node| {
             let IRNode::Function { name, params, body, .. } = node else { return None };
@@ -4429,7 +4430,7 @@ fn wide_reads(name: &str) -> usize {
 }
 
 /// The variable whose address `e` is.
-fn wide_variable(e: &Expr) -> Option<&String> {
+fn wide_variable(e: &Expr) -> Option<&Name> {
     match e {
         Expr::Cast { expr, ty: Type::Pointer(_) } => wide_variable(expr),
         Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
@@ -4454,7 +4455,7 @@ fn low_half(e: &Expr) -> Option<&Expr> {
 /// The variables of `body` that are only used as whole 64-bit numbers, by what's made here
 /// (`Lower::wide_result` and the like): none of them needs a place in memory. (An array of 8 bytes
 /// used only so might be one as well, and may as well be in a register.)
-fn wide_locals(body: &[IRNode]) -> HashSet<String> {
+fn wide_locals(body: &[IRNode]) -> HashSet<Name> {
     // (one also given a value as other variables are isn't one of these)
     let (all, whole) = wide_uses(body, false);
     whole.into_iter().filter(|(name, n)| all.get(name) == Some(n)).map(|(name, _)| name).collect()
@@ -4463,11 +4464,11 @@ fn wide_locals(body: &[IRNode]) -> HashSet<String> {
 /// How often each variable of `body` is named, and how often as a whole 64-bit number (see
 /// `wide_locals`), `named` if one whose address a call is given isn't: a global, which the call
 /// reads where it is.
-fn wide_uses(body: &[IRNode], named: bool) -> (HashMap<String, usize>, HashMap<String, usize>) {
+fn wide_uses(body: &[IRNode], named: bool) -> (HashMap<Name, usize>, HashMap<Name, usize>) {
     #[derive(Default)]
     struct Uses {
-        all: HashMap<String, usize>,
-        whole: HashMap<String, usize>,
+        all: HashMap<Name, usize>,
+        whole: HashMap<Name, usize>,
         named: bool,
     }
     impl Uses {
@@ -4554,7 +4555,7 @@ fn wide_uses(body: &[IRNode], named: bool) -> (HashMap<String, usize>, HashMap<S
             }
         }
         fn call(&mut self, name: &str, args: &[Expr]) {
-            let call = Expr::Call { name: name.to_string(), args: args.to_vec() };
+            let call = Expr::Call { name: name.into(), args: args.to_vec() };
             match args {
                 _ if wide_name(&call) => self.operation(name, args, true),
                 [to, from, Expr::Literal(Literal::Int(8))] if name == COPY => {
@@ -4627,7 +4628,7 @@ struct Lower<'c, 'a> {
     cur: B,
     /// the virtual registers that are variables (the others each hold one value worked out)
     is_var: Vec<bool>,
-    vars: HashMap<String, (Place, Ty)>,
+    vars: HashMap<Name, (Place, Ty)>,
     /// the loops around the current statement, innermost last: where `continue` and `break` go
     loops: Vec<(B, B)>,
     /// how many loops are around the current statement
@@ -4637,19 +4638,19 @@ struct Lower<'c, 'a> {
     written_out: u32,
     /// the arrays of the function (and of those put in place of its calls) whose address nothing
     /// else knows (see `unshared`)
-    unshared: HashSet<String>,
+    unshared: HashSet<Name>,
     /// counters of the loops around, each as 64 bits too (see `IRNode::Loop` in `stmt`)
-    shadows: HashMap<String, V>,
+    shadows: HashMap<Name, V>,
     /// the places in lists `reduced` keeps as 64 bits (in `shadows`), and what each moves by where
     /// its int does
-    moved_far: HashMap<String, (V, i64)>,
+    moved_far: HashMap<Name, (V, i64)>,
     /// the registers of the variables never below 0 (see `list_loops::NATURAL`)
     natural: HashSet<V>,
     /// parameters of the code put in place of calls that hold a string written in the code
-    text_params: HashSet<String>,
+    text_params: HashSet<Name>,
     /// the parameters of the code put in place of calls that are given text written in the code
     /// (`grep(t, "the")`, then `contains(line, n, pattern)`), with its bytes up to its 0
-    param_texts: HashMap<String, Vec<u8>>,
+    param_texts: HashMap<Name, Vec<u8>>,
     /// whether the runtime's `__sf_wide_from_float` is called as it is (see `wide_from_float`)
     by_call: bool,
     /// above 0 while loops as written are made, after a version without their bounds' tests
@@ -4662,12 +4663,12 @@ struct Lower<'c, 'a> {
     unchosen: u32,
     free_choices: bool,
     /// in a loop of `free_choices` down a heap (see `heap_child`): the place in it
-    heap_child: Option<String>,
+    heap_child: Option<Name>,
     /// the number the counter of the loop about to be done several elements at a time starts
     /// from, if it's one (see `vectorized`)
     vector_start: Option<i64>,
     /// what the counters of loops without their lists' checks start from, where that's a number (see `stmt_in`)
-    handed_on: HashMap<String, i64>,
+    handed_on: HashMap<Name, i64>,
     /// what comes after the loop whose rounds are being made: where they go on if they've done all of it
     after_all: Option<B>,
     /// where to go on from rounds after which a few elements are left, and only if two arrays turn out to be one: the loop itself
@@ -4684,11 +4685,11 @@ struct Lower<'c, 'a> {
     /// the function's return type as written
     returns: Type,
     /// the variables that needn't be set to 0 where they're declared
-    at_once: HashSet<String>,
+    at_once: HashSet<Name>,
     /// the variables that only ever hold 0 or 1 (see `flags`)
-    flags: HashSet<String>,
+    flags: HashSet<Name>,
     /// the 64-bit variables that always hold one number, and that: see `told::always`
-    always: HashMap<String, i64>,
+    always: HashMap<Name, i64>,
     /// whether the function gives 0 when it has no result: some caller reads one all the same
     zeroed: bool,
     /// whether it's `main`
@@ -4696,9 +4697,9 @@ struct Lower<'c, 'a> {
     print_block: Option<usize>,
     main: bool,
     /// the function made (not one put in place of a call in it)
-    function: String,
+    function: Name,
     /// the functions whose code is being put in place of a call, outermost first
-    inlining: Vec<String>,
+    inlining: Vec<Name>,
     /// the places in the frame the function being put in place has taken, and those given back by others (see `inline`)
     taken_slots: Vec<usize>,
     free_slots: Vec<usize>,
@@ -4708,30 +4709,30 @@ struct Lower<'c, 'a> {
     float_texts: Vec<usize>,
     /// the counters of the loop about to be lowered, if it counts, each with the range it stays
     /// in (see `counters`)
-    counted: Vec<(String, (i64, i64))>,
+    counted: Vec<(Name, (i64, i64))>,
     /// whether the loop about to be made runs at least once (its test holds the first time)
     once: bool,
     /// the loop about to be made, if it's made once for each round instead (see `unrolled`):
     /// its counter, the counter's first number and step, the rounds, and how many of the loop's
     /// statements are its body
-    unroll: Option<(String, i64, i64, i64, usize)>,
+    unroll: Option<(Name, i64, i64, i64, usize)>,
     /// whether a loop with roots was made once for each round (see `roots`)
     rooted: bool,
     /// the variables that are a number here (a counter in a round of a loop made that way)
-    fixed: HashMap<String, i64>,
+    fixed: HashMap<Name, i64>,
     /// the counters of the loops whose bodies are being lowered, each with its range
-    ranges: HashMap<String, (i64, i64)>,
+    ranges: HashMap<Name, (i64, i64)>,
     /// those of the innermost one
-    innermost: Vec<String>,
+    innermost: Vec<Name>,
     /// for the next loop's test `a && b && ...`: what `a` says of the variables (and how they
     /// move), which holds where the rest of the test is worked out (see `branch`); and `a` itself
-    test_ranges: Vec<(String, (i64, i64))>,
+    test_ranges: Vec<(Name, (i64, i64))>,
     test_first: String,
     /// int variables known to be at least others where the code being made runs, `(x, y)` for
     /// `x >= y`: the later parts of a test `x >= y && ...` (see `branch`)
-    at_least: Vec<(String, String)>,
+    at_least: Vec<(Name, Name)>,
     /// what the loop about to be made counts up from, if it's one (see `counted_from`)
-    counting: Option<(String, String)>,
+    counting: Option<(Name, Name)>,
     windows: bool,
     /// whether the function is Surf's libraries' own code (`bignum.sf`'s, `decimal.sf`'s, ...):
     /// all of it runs where the program's loops call it, so the functions it calls that are
@@ -4745,7 +4746,7 @@ struct Lower<'c, 'a> {
 }
 
 impl<'c, 'a> Lower<'c, 'a> {
-    fn new(cg: &'c mut CodeGen<'a>, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> Self {
+    fn new(cg: &'c mut CodeGen<'a>, name: &str, params: &[(Name, Type)], return_type: &Type, body: &[IRNode]) -> Self {
         let function = name.to_string();
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
@@ -4784,8 +4785,8 @@ impl<'c, 'a> Lower<'c, 'a> {
             zeroed: name == "main" || cg_reads_result,
             print_block: None,
             main: name == "main",
-            function,
-            inlining: vec![name.to_string()],
+            function: function.into(),
+            inlining: vec![name.into()],
             taken_slots: Vec::new(),
             free_slots: Vec::new(),
             texts: Vec::new(),
@@ -4817,7 +4818,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 VarKind::Str => Ty::ptr_to(Ty::U8),
                 VarKind::Int => lower.cg.types.var(&global.name).resolved(),
             };
-            lower.vars.insert(global.name, (Place::Global(global.symbol), ty));
+            lower.vars.insert(global.name.into(), (Place::Global(global.symbol.to_string()), ty));
         }
 
         // the parameters: the first ones arrive in registers, the rest on the stack (Windows
@@ -4835,7 +4836,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         for (i, (param, declared)) in params.iter().enumerate() {
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
             let ty = param_ty(&lower, param, declared);
-            let memory = in_memory.contains(&var);
+            let memory = in_memory.contains(var.as_str());
             if !memory && !common::mentions(body, &var) {
                 continue; // (never used: it needs no place)
             }
@@ -4881,7 +4882,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                         Place::Slot(slot)
                     }
                 };
-                lower.vars.insert(var, (place, ty));
+                lower.vars.insert(var.into(), (place, ty));
                 continue;
             }
             let place = match (register, memory) {
@@ -4917,7 +4918,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     Place::Slot(slot)
                 }
             };
-            lower.vars.insert(var, (place, ty));
+            lower.vars.insert(var.into(), (place, ty));
         }
         if !arriving.is_empty() {
             lower.emit(Ins::Params(arriving));
@@ -4942,7 +4943,7 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// Places for the locals of `body`: in memory if they're a struct's or array's bytes or their
     /// address is taken (`in_memory`), else in registers.
-    fn locals(&mut self, body: &[IRNode], in_memory: &HashSet<String>) {
+    fn locals(&mut self, body: &[IRNode], in_memory: &HashSet<Name>) {
         let mut declared = HashSet::default();
         let numbers = wide_locals(body);
         for (local, kind, area) in common::locals(body) {
@@ -4950,15 +4951,15 @@ impl<'c, 'a> Lower<'c, 'a> {
                 continue;
             }
             // (a 64-bit number no address is wanted of)
-            if area == Some(8) && numbers.contains(&local) {
+            if area == Some(8) && numbers.contains(local.as_str()) {
                 let place = Place::Reg(self.variable(true));
-                self.vars.insert(local, (place, Ty::ptr_to(Ty::U8)));
+                self.vars.insert(local.into(), (place, Ty::ptr_to(Ty::U8)));
                 continue;
             }
             let ty = if kind == VarKind::Str { Ty::ptr_to(Ty::U8) } else { self.cg.types.var(&local).resolved() };
             let place = match area {
                 Some(bytes) => Place::Slot(self.slot(bytes)),
-                None if in_memory.contains(&local) => Place::Slot(self.slot(8)),
+                None if in_memory.contains(local.as_str()) => Place::Slot(self.slot(8)),
                 None if ty.is_float() => Place::Reg(self.float_variable()),
                 None => {
                     let register = self.variable(ty.is_ptr());
@@ -4968,7 +4969,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     Place::Reg(register)
                 }
             };
-            self.vars.insert(local, (place, ty));
+            self.vars.insert(local.into(), (place, ty));
         }
     }
 
@@ -4999,7 +5000,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     _ => false,
                 };
                 let same_type = self.cg.types.of(arg).resolved() == self.cg.types.var(&var).resolved();
-                if simple && same_type && !assigns(body, &var) && !addressed.contains(&var) {
+                if simple && same_type && !assigns(body, &var) && !addressed.contains(var.as_str()) {
                     let code = substituted.get_or_insert_with(|| body.clone());
                     fn replaced(e: &mut Expr, name: &str, value: &Expr) {
                         if matches!(e, Expr::Variable(v) if v == name) {
@@ -5040,7 +5041,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         for (i, (param, _)) in params.iter().enumerate() {
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
             let ty = tys[i].clone();
-            let memory = in_memory.contains(&var);
+            let memory = in_memory.contains(var.as_str());
             if !memory && !common::mentions(body, &var) {
                 continue;
             }
@@ -5052,7 +5053,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 Place::Reg(self.variable(ty.is_ptr()))
             };
             let float = ty.is_float();
-            self.vars.insert(var.clone(), (place, ty));
+            self.vars.insert(var.as_str().into(), (place, ty));
             match values.get(i) {
                 Some(Some(Op::R(value))) if float => self.fassign(&var, *value),
                 Some(Some(value)) => self.assign(&var, *value),
@@ -5082,23 +5083,23 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut kept_texts = Vec::new();
         for (i, (param, _)) in params.iter().enumerate() {
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
-            if let (Some(arg), Some((Place::Reg(_), Ty::Int))) = (args.get(i), self.vars.get(&var))
+            if let (Some(arg), Some((Place::Reg(_), Ty::Int))) = (args.get(i), self.vars.get(var.as_str()))
                 && !assigns(body, &var)
             {
                 if let Some(range) = self.interval(arg) {
-                    kept_ranges.push((var.clone(), self.ranges.insert(var.clone(), range)));
+                    kept_ranges.push((var.clone(), self.ranges.insert(var.as_str().into(), range)));
                 }
                 if let Expr::Variable(counter) = arg
                     && let Some(wide) = self.shadows.get(counter).copied()
                 {
-                    kept_shadows.push((var.clone(), self.shadows.insert(var.clone(), wide)));
+                    kept_shadows.push((var.clone(), self.shadows.insert(var.as_str().into(), wide)));
                 }
             }
             // (and one given a string written in the code holds it)
             if args.get(i).is_some_and(|arg| text_literal(arg) || matches!(arg, Expr::Variable(v) if self.text_params.contains(v)))
-                && matches!(self.vars.get(&var), Some((Place::Reg(_), _)))
+                && matches!(self.vars.get(var.as_str()), Some((Place::Reg(_), _)))
                 && !assigns(body, &var)
-                && self.text_params.insert(var.clone())
+                && self.text_params.insert(var.as_str().into())
             {
                 kept_texts.push(var.clone());
             }
@@ -5108,7 +5109,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         for (i, (param, _)) in params.iter().enumerate() {
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
             let Some(arg) = args.get(i) else { continue };
-            if !matches!(self.vars.get(&var), Some((Place::Reg(_), _))) || assigns(body, &var) {
+            if !matches!(self.vars.get(var.as_str()), Some((Place::Reg(_), _))) || assigns(body, &var) {
                 continue;
             }
             let bytes = match arg {
@@ -5118,12 +5119,12 @@ impl<'c, 'a> Lower<'c, 'a> {
             };
             if let Some(bytes) = bytes {
                 let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-                kept_bytes.push((var.clone(), self.param_texts.insert(var, bytes[..end].to_vec())));
+                kept_bytes.push((var.clone(), self.param_texts.insert(var.into(), bytes[..end].to_vec())));
             }
         }
-        self.inlining.push(name.to_string());
-        self.cg.inlined.insert(name.to_string());
-        self.cg.looked.borrow_mut().insert(name.to_string());
+        self.inlining.push(name.into());
+        self.cg.inlined.insert(name.into());
+        self.cg.looked.borrow_mut().insert(name.into());
         let steady = self.steady_ranges(body);
         self.stmts(body);
         for (var, _) in steady {
@@ -5132,23 +5133,23 @@ impl<'c, 'a> Lower<'c, 'a> {
         self.inlining.pop();
         for (var, before) in kept_ranges {
             match before {
-                Some(range) => self.ranges.insert(var, range),
-                None => self.ranges.remove(&var),
+                Some(range) => self.ranges.insert(var.into(), range),
+                None => self.ranges.remove(var.as_str()),
             };
         }
         for (var, before) in kept_shadows {
             match before {
-                Some(wide) => self.shadows.insert(var, wide),
-                None => self.shadows.remove(&var),
+                Some(wide) => self.shadows.insert(var.into(), wide),
+                None => self.shadows.remove(var.as_str()),
             };
         }
         for var in kept_texts {
-            self.text_params.remove(&var);
+            self.text_params.remove(var.as_str());
         }
         for (var, before) in kept_bytes.into_iter().rev() {
             match before {
-                Some(bytes) => self.param_texts.insert(var, bytes),
-                None => self.param_texts.remove(&var),
+                Some(bytes) => self.param_texts.insert(var.into(), bytes),
+                None => self.param_texts.remove(var.as_str()),
             };
         }
         (self.exit, self.result, self.returns, self.loops) = caller;
@@ -5237,11 +5238,11 @@ impl<'c, 'a> Lower<'c, 'a> {
         {
             let shared = runtime::shared_symbol(shared, self.cg.d.target, self.cg.cpu);
             if !self.cg.c_functions.contains(&shared) {
-                self.cg.c_functions.push(shared.clone());
+                self.cg.c_functions.push(shared.as_str().into());
             }
             return self.cg.d.called(&shared);
         }
-        self.cg.runtime.insert(name.to_string());
+        self.cg.runtime.insert(name.into());
         self.cg.d.function_symbol(name)
     }
 
@@ -5583,13 +5584,13 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// `left op right` for `+ - * / %` with a float side (`e` is the whole of it). `at` is where a
     /// division is written, for the error when it divides by zero.
-    fn fbinary(&mut self, e: &Expr, left: &Expr, op: &Token, right: &Expr, at: Option<&String>) -> V {
+    fn fbinary(&mut self, e: &Expr, left: &Expr, op: &Token, right: &Expr, at: Option<&Name>) -> V {
         // (an `f32`'s result is rounded to its precision, as the first generator does)
         let single = self.cg.types.of(e) == Ty::F32;
         let a = self.fexpr(left);
         let b = self.fexpr(right);
         if let (Some(at), Token::Slash | Token::Percent) = (at, op) {
-            self.emit(Ins::FZero { src: b, at: at.clone() });
+            self.emit(Ins::FZero { src: b, at: at.to_string() });
         }
         let op = match op {
             Token::Plus => FOp::Add,
@@ -5599,7 +5600,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             Token::Percent => {
                 // C's fmod: the remainder has the sign of the left side
                 if !self.cg.c_functions.iter().any(|f| f == "fmod") {
-                    self.cg.c_functions.push("fmod".to_string());
+                    self.cg.c_functions.push(("fmod").into());
                 }
                 let symbol = self.cg.d.extern_symbol("fmod");
                 let dst = self.fv();
@@ -5989,7 +5990,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             // in a range known of itself: `next()`, whose is `(seed >> 8) & 0xFFFFFF`)
             Expr::Call { name, .. } if !matches!(callee(self.cg, name), "max" | "min" | "__sf_max_int" | "__sf_min_int") => {
                 let Some(IRNode::Function { body, .. }) = self.cg.put_in_place(name).map(|(node, _)| node) else { return None };
-                self.cg.looked.borrow_mut().insert(callee(self.cg, name).to_string());
+                self.cg.looked.borrow_mut().insert(callee(self.cg, name).into());
                 fn returned<'b>(nodes: &'b [IRNode], out: &mut Vec<Option<&'b Expr>>) {
                     for node in nodes {
                         match node {
@@ -6081,7 +6082,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// itself in it where it reads itself (Rust's comb sort: `gap` given `n`, 2000, then
     /// `max(gap * 10 div 13, 1)`, stays 0 to 2000, a declaration's 0 among them). Each, with its
     /// range. A loop's counter has a narrower one in the loop's body (see `counters`).
-    fn steady_ranges(&mut self, body: &[IRNode]) -> Vec<(String, (i64, i64))> {
+    fn steady_ranges(&mut self, body: &[IRNode]) -> Vec<(Name, (i64, i64))> {
         // (what's given: a value, or a declaration's number, 0 if it has none; None for another)
         enum Given<'n> {
             Value(&'n Expr),
@@ -6153,10 +6154,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             let (Some(mut range), true) = (range, fine) else { continue };
             let mut steady = false;
             for _ in 0..3 {
-                let before = self.ranges.insert(name.to_string(), range);
+                let before = self.ranges.insert(name.into(), range);
                 let reads: Vec<Option<(i64, i64)>> = given.iter().filter(|v| own(v)).map(|v| decl(self, v)).collect();
                 match before {
-                    Some(r) => self.ranges.insert(name.to_string(), r),
+                    Some(r) => self.ranges.insert(name.into(), r),
                     None => self.ranges.remove(name),
                 };
                 if reads.iter().any(Option::is_none) {
@@ -6191,10 +6192,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                     && range.0 >= 0
                 {
                     let candidate = (0, range.1.max(m - 1));
-                    let before = self.ranges.insert(name.to_string(), candidate);
+                    let before = self.ranges.insert(name.into(), candidate);
                     let reads: Vec<Option<(i64, i64)>> = given.iter().filter(|v| own(v)).map(|v| decl(self, v)).collect();
                     match before {
-                        Some(r) => self.ranges.insert(name.to_string(), r),
+                        Some(r) => self.ranges.insert(name.into(), r),
                         None => self.ranges.remove(name),
                     };
                     if reads.iter().all(|r| r.is_some_and(|(a, b)| a >= candidate.0 && b <= candidate.1)) {
@@ -6204,8 +6205,8 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
             }
             if steady {
-                self.ranges.insert(name.to_string(), range);
-                found.push((name.to_string(), range));
+                self.ranges.insert(name.into(), range);
+                found.push((name.into(), range));
             }
         }
         if found.len() == before {
@@ -6218,7 +6219,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// For loop `nodes[i]`, `while (p[n] != 0) n++` (C's way to find a string's length), where `p`
     /// holds text written in the code (see `param_texts`) and `n` starts from a number within it:
     /// `n` and where it ends, the text's 0.
-    fn text_length(&self, nodes: &[IRNode], i: usize) -> Option<(String, i64)> {
+    fn text_length(&self, nodes: &[IRNode], i: usize) -> Option<(Name, i64)> {
         let IRNode::Loop { cond: Some(Expr::Binary { left, op: Token::BangEqual, right }), body, step } = &nodes[i] else { return None };
         if CodeGen::constant(right) != Some(0) {
             return None;
@@ -6383,10 +6384,10 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// can't hold for any counter (`x` 1 to SIZE - 2, and `y`), the loops without the test. The
     /// condition for that, the counters' first values given again, and those loops. The others
     /// must be ints in registers the loops don't change.
-    fn versioned(&self, nodes: &[IRNode], i: usize) -> Option<(Expr, Vec<IRNode>, IRNode, Vec<(String, (i64, i64))>)> {
+    fn versioned(&self, nodes: &[IRNode], i: usize) -> Option<(Expr, Vec<IRNode>, IRNode, Vec<(Name, (i64, i64))>)> {
         // (a loop counting by 1 from a number to a number, a few rounds: its counter, the least
         // and the most it is in the body)
-        let counted = |nodes: &[IRNode], i: usize| -> Option<(String, i64, i64)> {
+        let counted = |nodes: &[IRNode], i: usize| -> Option<(Name, i64, i64)> {
             let IRNode::Loop { cond: Some(Expr::Binary { left, op, right }), body, step } = &nodes[i] else { return None };
             let Expr::Variable(c) = &**left else { return None };
             let limit = CodeGen::constant(right)?;
@@ -6484,10 +6485,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             if range.0 > range.1 {
                 return None;
             }
-            known.push((other.to_string(), range));
+            known.push((other.into(), range));
             for (op, bound) in [(Token::GreaterEqual, *low), (Token::LessEqual, *high)] {
                 if let Some(bound) = bound {
-                    parts.push(Expr::Binary { left: Part::new(Expr::Variable(other.to_string())), op, right: Part::new(Expr::Literal(Literal::Int(bound))) });
+                    parts.push(Expr::Binary { left: Part::new(Expr::Variable(other.into())), op, right: Part::new(Expr::Literal(Literal::Int(bound))) });
                 }
             }
         }
@@ -6505,7 +6506,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             if assigns(&rest, sum) || addressed.contains(*sum) || assigns(outer_body, other) {
                 continue;
             }
-            let value = Expr::Binary { left: Part::new(Expr::Variable(other.to_string())), op: Token::Plus, right: Part::new(Expr::Variable(counter.to_string())) };
+            let value = Expr::Binary { left: Part::new(Expr::Variable(other.into())), op: Token::Plus, right: Part::new(Expr::Variable(counter.into())) };
             fn replaced(e: &mut Expr, name: &str, value: &Expr) {
                 if matches!(e, Expr::Variable(v) if v == name) {
                     *e = value.clone();
@@ -6564,7 +6565,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         let is_n = |e: &Expr| matches!(bare(e), Expr::Variable(v) if v == n);
         let mut test = None;
-        let mut counters: Vec<String> = Vec::new();
+        let mut counters: Vec<Name> = Vec::new();
         for node in body.iter().filter(|node| !marker(node)) {
             match node {
                 IRNode::If { cond, then_branch, else_branch: Some(else_branch) } if test.is_none() => test = Some((cond, &then_branch[..], &else_branch[..])),
@@ -6788,7 +6789,7 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// Whether `e` is a sum's term `jammed` takes: elements read (each put in `reads`), numbers,
     /// and values the same all through, with `+`, `-` and `*`, of the sum's type.
-    fn jam_sum(&self, e: &Expr, j: &str, k: &str, changed: &HashSet<String>, ty: &Ty, reads: &mut Vec<(Expr, Affine, Option<i64>)>) -> bool {
+    fn jam_sum(&self, e: &Expr, j: &str, k: &str, changed: &HashSet<Name>, ty: &Ty, reads: &mut Vec<(Expr, Affine, Option<i64>)>) -> bool {
         if self.cg.types.of(e).resolved() != *ty {
             return false;
         }
@@ -6812,7 +6813,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// The pointer and the index of element `*address`, if `jammed` takes it: a pointer
     /// variable, or a variable of the function's own in its frame, and an index made of `j`, `k`,
     /// numbers and ints the same all through.
-    fn jam_element(&self, address: &Expr, j: &str, k: &str, changed: &HashSet<String>) -> Option<(Expr, Affine, Option<i64>)> {
+    fn jam_element(&self, address: &Expr, j: &str, k: &str, changed: &HashSet<Name>) -> Option<(Expr, Affine, Option<i64>)> {
         let Expr::Binary { left, op: Token::Plus, right } = address else { return None };
         let (pointer, index) = if self.is_ptr(left) { (&**left, &**right) } else { (&**right, &**left) };
         let pointer = match pointer {
@@ -6955,7 +6956,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         // the loop, JAM rounds at a time: a sum for each, the first round's index `j`, the next
         // ones' `j + 1`, ...
-        let sums: Vec<String> = (0..JAM).map(|n| format!("{}.jam{n}", jam.sum)).collect();
+        let sums: Vec<Name> = (0..JAM).map(|n| format!("{}.jam{n}", jam.sum)).map(Name::from).collect();
         for name in &sums {
             let place = if jam.ty == Ty::Float { Place::Reg(self.float_variable()) } else { Place::Reg(self.variable(false)) };
             self.vars.insert(name.clone(), (place, jam.ty.clone()));
@@ -7007,7 +7008,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                             }
                         }
                     }
-                    Expr::Variable(v) if v == old => *v = sum.to_string(),
+                    Expr::Variable(v) if v == old => *v = sum.into(),
                     _ => {
                         for c in crate::frontend::optimize::children_mut(e) {
                             walk(c, j, k, n, old, sum, pointer);
@@ -7075,7 +7076,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// m - 1, where `e` can't be negative while the variable is there: they stay there all through
     /// the loop's body (Words' hash `h = (h * 31 + c) % 1000003`, `c` a byte). Their remainders
     /// then need no rounding toward 0 (see `division`).
-    fn kept_in_range(&mut self, starts: &HashMap<String, (i64, i64)>, body: &[IRNode], step: &[IRNode]) -> Vec<(String, (i64, i64))> {
+    fn kept_in_range(&mut self, starts: &HashMap<Name, (i64, i64)>, body: &[IRNode], step: &[IRNode]) -> Vec<(Name, (i64, i64))> {
         fn values<'n>(nodes: &'n [IRNode], name: &str, out: &mut Vec<&'n Expr>, declared: &mut bool) {
             for node in nodes {
                 match node {
@@ -7096,7 +7097,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut names = HashSet::default();
         assigned_names(body, &mut names);
         assigned_names(step, &mut names);
-        let mut names: Vec<String> = names.into_iter().collect();
+        let mut names: Vec<Name> = names.into_iter().collect();
         names.sort();
         let mut kept = Vec::new();
         for name in names {
@@ -7148,7 +7149,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// (`starts`: what the statements right before the loop set) and lives in a register, and
     /// the body assigns none of them. So the rounds are counted, and with them where each
     /// variable gets to: Rust's `for i in 0..10` counts its rounds down while `i` goes up.
-    fn counters(&self, starts: &HashMap<String, i64>, ranges: &HashMap<String, (i64, i64)>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Vec<(String, (i64, i64))> {
+    fn counters(&self, starts: &HashMap<Name, i64>, ranges: &HashMap<Name, (i64, i64)>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Vec<(Name, (i64, i64))> {
         let mut counted = self.counted_loop(starts, cond, body, step).unwrap_or_default();
         // (and what the loop's condition alone says of the variables it tests)
         for (name, (least, most)) in self.bounded(ranges, cond, body, step) {
@@ -7168,7 +7169,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// where it started, if the step can't take it past the last int and around: with
     /// `for (i = 0; i < n; i++)`, `i` is never negative. As always the variable lives in a
     /// register and the body doesn't assign it.
-    fn bounded(&self, starts: &HashMap<String, (i64, i64)>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Vec<(String, (i64, i64))> {
+    fn bounded(&self, starts: &HashMap<Name, (i64, i64)>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Vec<(Name, (i64, i64))> {
         fn parts<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
             match e {
                 Expr::Binary { left, op: Token::AndAnd, right } => {
@@ -7183,7 +7184,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             parts(cond, &mut tests);
         }
         let (min, max) = (i64::from(i32::MIN), i64::from(i32::MAX));
-        let mut found: Vec<(String, (i64, i64))> = Vec::new();
+        let mut found: Vec<(Name, (i64, i64))> = Vec::new();
         // (a limit the loop doesn't change is in its range all through: `i < n - gap`)
         let mut changed = HashSet::default();
         assigned_names(body, &mut changed);
@@ -7252,7 +7253,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// A loop that counts a few rounds with a small body is made once for each round instead (at
     /// most `ROUNDS`, and `UNROLLED` in all): no counting, no jumps back, and its counter a number
     /// in each. Its counter, first number, step, rounds, and the statements of its body.
-    fn unrolled(&self, starts: &HashMap<String, i64>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Option<(String, i64, i64, i64, usize)> {
+    fn unrolled(&self, starts: &HashMap<Name, i64>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Option<(Name, i64, i64, i64, usize)> {
         // (measured: a 3 x 3 loop over a square's neighbours fits, a 4 x 4 one doesn't; four
         // rounds of Blocks' `fits` do, and the ten squares of one of its rows, as gcc -O3 does)
         const ROUNDS: i64 = 16;
@@ -7354,12 +7355,12 @@ impl<'c, 'a> Lower<'c, 'a> {
         (root || self.rooted) && nodes.iter().all(straight)
     }
 
-    fn counted_loop(&self, starts: &HashMap<String, i64>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Option<Vec<(String, (i64, i64))>> {
+    fn counted_loop(&self, starts: &HashMap<Name, i64>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Option<Vec<(Name, (i64, i64))>> {
         let Some(Expr::Binary { left, op, right }) = cond else { return None };
         let Expr::Variable(tested) = &**left else { return None };
         let limit = CodeGen::constant(right)?;
         // what the step adds to each variable
-        let mut steps: Vec<(&String, i64)> = Vec::new();
+        let mut steps: Vec<(&Name, i64)> = Vec::new();
         for node in step {
             let IRNode::Assign { name, value: Expr::Binary { left: from, op: direction, right: by } } = node else { return None };
             if !matches!(&**from, Expr::Variable(v) if v == name) || steps.iter().any(|(stepped, _)| *stepped == name) {
@@ -7424,7 +7425,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         let mut names = HashSet::default();
         assigned_names(body, &mut names);
-        let mut names: Vec<String> = names.into_iter().collect();
+        let mut names: Vec<Name> = names.into_iter().collect();
         names.sort();
         for name in names {
             if steps.iter().any(|(stepped, _)| **stepped == name) || !matches!(self.vars.get(&name), Some((Place::Reg(_), Ty::Int))) {
@@ -7445,7 +7446,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// The numbers the statements right before `nodes[at]` give variables: each assigns a number
     /// or declares variables (which start as their number, or 0). What's in between may give others
     /// something not known here (where a list's values are, see `list_loops`: `r = 0; values = ...; while r < n`).
-    fn starts(&self, nodes: &[IRNode], at: usize) -> HashMap<String, i64> {
+    fn starts(&self, nodes: &[IRNode], at: usize) -> HashMap<Name, i64> {
         let mut starts = HashMap::default();
         // (in a loop made once for each round, its counter is a number: `j = i + 1`)
         let number = |e: &Expr| {
@@ -7460,10 +7461,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             })
         };
         // (`j = start`, with `start` given its number before that)
-        let mut same: Vec<(&String, &String)> = Vec::new();
+        let mut same: Vec<(&Name, &Name)> = Vec::new();
         // (what's given something else after its number)
-        let mut unknown: HashSet<&String> = HashSet::default();
-        fn forget<'n>(name: &'n String, same: &mut Vec<(&'n String, &'n String)>, unknown: &mut HashSet<&'n String>) {
+        let mut unknown: HashSet<&Name> = HashSet::default();
+        fn forget<'n>(name: &'n Name, same: &mut Vec<(&'n Name, &'n Name)>, unknown: &mut HashSet<&'n Name>) {
             unknown.insert(name);
             unknown.extend(same.iter().filter(|(_, from)| *from == name).map(|(to, _)| *to));
             same.retain(|(_, from)| *from != name);
@@ -7823,7 +7824,7 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// `left op right` on ints and pointers. `at` is where a division is written, for the error
     /// when it divides by zero.
-    fn binary(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&String>) -> Op {
+    fn binary(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&Name>) -> Op {
         if let Some((cc, a, b)) = self.wide_comparison(left, op, right) {
             return self.compare(cc, true, a, b);
         }
@@ -7961,7 +7962,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// `left / right` (or the remainder). `divisor`: the least and the most `right` can be, if
     /// that's known.
     #[allow(clippy::too_many_arguments)]
-    fn division(&mut self, left: Op, right: Op, rem: bool, at: Option<&String>, divisor: Option<(i64, i64)>, positive: bool, small: bool, not_least: bool) -> Op {
+    fn division(&mut self, left: Op, right: Op, rem: bool, at: Option<&Name>, divisor: Option<(i64, i64)>, positive: bool, small: bool, not_least: bool) -> Op {
         // (a divisor known to be one number is that number: a parameter given it)
         let right = match (right, divisor) {
             (Op::R(_), Some((least, most))) if least == most => Op::I(least),
@@ -7990,7 +7991,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         if let Some(at) = at
             && !never(0)
         {
-            self.emit(Ins::Zero { src: b, at: at.clone() });
+            self.emit(Ins::Zero { src: b, at: at.to_string() });
         }
         if harmless(-1) {
             self.emit(Ins::Div { rem, dst, a, b });
@@ -8247,16 +8248,16 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.start(far);
         }
         let (from, to) = ("from_float.x".to_string(), "from_float.to".to_string());
-        let slot = match self.vars.get(&to) {
+        let slot = match self.vars.get(to.as_str()) {
             Some((Place::Slot(slot), _)) => *slot,
             _ => self.slot(8),
         };
         self.cg.types.made_var(&from, Ty::Float);
-        self.vars.insert(from.clone(), (Place::Reg(x), Ty::Float));
-        self.vars.insert(to.clone(), (Place::Slot(slot), Ty::ptr_to(Ty::U8)));
-        let to = Expr::Cast { expr: Part::new(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(to)) }), ty: Type::Pointer(Box::new(Type::Int)) };
+        self.vars.insert(from.as_str().into(), (Place::Reg(x), Ty::Float));
+        self.vars.insert(to.as_str().into(), (Place::Slot(slot), Ty::ptr_to(Ty::U8)));
+        let to = Expr::Cast { expr: Part::new(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(to.into())) }), ty: Type::Pointer(Box::new(Type::Int)) };
         self.by_call = true;
-        self.call("__sf_wide_from_float", &[to, Expr::Variable(from)], false);
+        self.call("__sf_wide_from_float", &[to, Expr::Variable(from.into())], false);
         self.by_call = false;
         self.emit(Ins::Load { dst, addr: Addr::slot(slot), size: 8, signed: false });
         if !self.f.small {
@@ -8684,13 +8685,13 @@ impl<'c, 'a> Lower<'c, 'a> {
             for (i, arg) in args.iter_mut().enumerate().take(wide_reads(name)) {
                 if let Some(home) = self.wide_home(arg) {
                     let copy = format!("{}.read{i}", wide_variable(arg).expect("checked"));
-                    let slot = match self.vars.get(&copy) {
+                    let slot = match self.vars.get(copy.as_str()) {
                         Some((Place::Slot(slot), _)) => *slot,
                         _ => self.slot(8),
                     };
-                    self.vars.insert(copy.clone(), (Place::Slot(slot), Ty::ptr_to(Ty::U8)));
+                    self.vars.insert(copy.as_str().into(), (Place::Slot(slot), Ty::ptr_to(Ty::U8)));
                     self.emit(Ins::Store { addr: Addr::slot(slot), src: Op::R(home), size: 8 });
-                    *arg = Expr::Cast { expr: Part::new(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(copy)) }), ty: Type::Pointer(Box::new(Type::Int)) };
+                    *arg = Expr::Cast { expr: Part::new(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(copy.into())) }), ty: Type::Pointer(Box::new(Type::Int)) };
                 }
             }
             return self.call(name, &args, used);
@@ -8726,7 +8727,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             if runtime::is_runtime(function) {
                 self.cg.runtime.insert(function.clone());
             } else {
-                self.cg.called.insert(function.clone());
+                self.cg.called.insert(function.as_str().into());
             }
             let dst = self.v(true);
             let symbol = self.cg.d.function_symbol(function);
@@ -8771,7 +8772,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     return Op::I(0);
                 }
                 Some(common::PlainPrint::Line(text)) => {
-                    let line = self.expr(&Expr::Literal(Literal::String(text)));
+                    let line = self.expr(&Expr::Literal(Literal::String(text.into())));
                     let symbol = self.cg.d.extern_symbol("puts");
                     self.call_ins(symbol, vec![(line, true)], None, false);
                     return Op::I(0);
@@ -8850,7 +8851,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         {
             let pointer = self.expr(pointer);
             let src = self.reg(pointer, true);
-            self.emit(Ins::Null { src, at: at.clone() });
+            self.emit(Ins::Null { src, at: at.to_string() });
             return Op::R(src);
         }
         // an index checked to be in range: compared here, and the error left for after the
@@ -8892,7 +8893,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         // (`abs`, `min`, `max` of floats: the runtime's version for floats)
         let user = self.cg.functions.contains_key(name) && !runtime::is_runtime(name);
-        let float_builtin = runtime::typed_builtin(name) && !user && self.cg.types.of(&Expr::Call { name: name.to_string(), args: args.to_vec() }).resolved().is_float();
+        let float_builtin = runtime::typed_builtin(name) && !user && self.cg.types.of(&Expr::Call { name: name.into(), args: args.to_vec() }).resolved().is_float();
         let name = if float_builtin { runtime::typed_builtin_for(name, true) } else { callee(self.cg, name) };
         // (two short strings, neither empty, one after the other: `strings.sf`'s
         // `__sf_short_pair`, with their values as 64-bit numbers. The second's bytes, its value
@@ -9301,7 +9302,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         if name == "sqrt"
             && !user
             && let [x] = args
-            && self.cg.types.of(&Expr::Call { name: name.to_string(), args: args.to_vec() }).resolved() == Ty::Float
+            && self.cg.types.of(&Expr::Call { name: name.into(), args: args.to_vec() }).resolved() == Ty::Float
         {
             let a = self.fexpr(x);
             let dst = self.fv();
@@ -9341,9 +9342,9 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         let surf = self.cg.functions.contains_key(name);
         if runtime::is_runtime(name) {
-            self.cg.runtime.insert(name.to_string());
+            self.cg.runtime.insert(name.into());
         } else if surf {
-            self.cg.called.insert(name.to_string());
+            self.cg.called.insert(name.into());
         }
         let symbol = if surf { self.cg.d.function_symbol(name) } else { self.cg.d.called(common::c_function(name, self.cg.d.target)) };
         // a function made this way takes its ints as 32-bit values; any other gets every
@@ -9404,10 +9405,10 @@ impl<'c, 'a> Lower<'c, 'a> {
         // (a new list or queue, whose fields may live in registers through a loop: see `own`)
         if surf && !(self.f.small && self.f.cold) && !self.cg.types.defs().own_collections {
             if own::makes_cell(name) {
-                self.f.makers.insert(symbol.clone());
+                self.f.makers.insert(symbol.as_str().into());
             }
             if own::keeps_not(name) {
-                self.f.keep_not.insert(symbol.clone());
+                self.f.keep_not.insert(symbol.as_str().into());
             }
         }
         // (a C function whose signature is known, `sqrt` say, takes no more than it says: no
@@ -9474,7 +9475,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
         }
         let wanted = if and { Token::BangEqual } else { Token::EqualEqual };
-        let mut tested: Option<(&'e Expr, String)> = None;
+        let mut tested: Option<(&'e Expr, Name)> = None;
         let mut numbers = Vec::new();
         for part in parts {
             let Expr::Binary { left, op, right } = part else { break };
@@ -9488,7 +9489,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 if !small_int(&self.cg.types.of(left).resolved()) || !read_only(left) {
                     break;
                 }
-                tested = Some((&**left, key));
+                tested = Some((&**left, key.into()));
             }
             numbers.push(c);
         }
@@ -9600,7 +9601,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 // (a loop's test: after its first part, what that part says holds; see `stmts`)
                 let test = (std::mem::take(&mut self.test_ranges), std::mem::take(&mut self.test_first));
                 let test_ranges = if and && !test.0.is_empty() && parts.first().is_some_and(|p| without_places(&format!("{p:?}")) == test.1) { test.0 } else { Vec::new() };
-                let mut before: Vec<(String, Option<(i64, i64)>)> = Vec::new();
+                let mut before: Vec<(Name, Option<(i64, i64)>)> = Vec::new();
                 let mut pushed = 0;
                 let mut i = 0;
                 while i < parts.len() {
@@ -9704,7 +9705,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// variable in the frame whose address nothing else knows (`unshared`: a struct's field,
     /// `spare.at`), which can't fail, when `changed` has it among the variables the loop writes to
     /// or lets anything else reach (see `frames_touched`).
-    fn invariant(&self, e: &Expr, changed: &HashSet<String>) -> bool {
+    fn invariant(&self, e: &Expr, changed: &HashSet<Name>) -> bool {
         match e {
             Expr::Unary { op: Token::Star, expr } => self.frame_read(expr).is_some_and(|v| !changed.contains(v)),
             Expr::Literal(Literal::Int(_) | Literal::Char(_)) => true,
@@ -9734,13 +9735,13 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// What pointer `p` starts from and how many bytes on from there it is (see `ArrayRef`), and
     /// whether that's a pointer variable's value.
-    fn root(&self, p: &Expr, changed: &HashSet<String>) -> Option<(String, i64, bool)> {
+    fn root(&self, p: &Expr, changed: &HashSet<Name>) -> Option<(Name, i64, bool)> {
         match p {
             // (a pointer in a struct in the frame that stays the same: `spare.at`)
-            Expr::Unary { op: Token::Star, .. } if self.is_ptr(p) && self.invariant(p, changed) => Some((without_places(&format!("{p:?}")), 0, true)),
+            Expr::Unary { op: Token::Star, .. } if self.is_ptr(p) && self.invariant(p, changed) => Some((without_places(&format!("{p:?}")).into(), 0, true)),
             Expr::Cast { expr, ty: Type::Pointer(_) | Type::String } => self.root(expr, changed),
             Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
-                Expr::Variable(v) if matches!(self.vars.get(v), Some((Place::Slot(_) | Place::Global(_), _))) => Some((format!("&{v}"), 0, false)),
+                Expr::Variable(v) if matches!(self.vars.get(v), Some((Place::Slot(_) | Place::Global(_), _))) => Some((format!("&{v}").into(), 0, false)),
                 _ => None,
             },
             Expr::Variable(v) if self.is_ptr(p) && self.invariant(p, changed) => Some((v.clone(), 0, true)),
@@ -9755,7 +9756,7 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// Index `i` of an array of doubles as the counter times a number, and what's added to it (see
     /// `counter_plus`): `i * N + p`, a column of a matrix.
-    fn strided<'e>(&self, i: &'e Expr, counter: &str, changed: &HashSet<String>) -> Option<(i64, i64, Option<&'e Expr>)> {
+    fn strided<'e>(&self, i: &'e Expr, counter: &str, changed: &HashSet<Name>) -> Option<(i64, i64, Option<&'e Expr>)> {
         if let Some((by, plus)) = self.counter_plus(i, counter, changed) {
             return Some((1, by, plus));
         }
@@ -9789,7 +9790,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// differences and products, the body's variables given one value, and what's the same all
     /// through (a variable in a register, a number). Each lane works out what the loop does, in
     /// the same order, so the doubles are the same.
-    fn float_lanes<'e>(&self, e: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+    fn float_lanes<'e>(&self, e: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<usize> {
         if plan.size != 0 && plan.size != 8 {
             return None;
         }
@@ -9838,7 +9839,7 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// Index `i` as the counter and what's added to it: a number, and an int the loop leaves
     /// alone.
-    fn counter_plus<'e>(&self, i: &'e Expr, counter: &str, changed: &HashSet<String>) -> Option<(i64, Option<&'e Expr>)> {
+    fn counter_plus<'e>(&self, i: &'e Expr, counter: &str, changed: &HashSet<Name>) -> Option<(i64, Option<&'e Expr>)> {
         let is_counter = |e: &Expr| matches!(e, Expr::Variable(v) if v == counter);
         // (`row * w + x - 1`)
         let further = |e: &'e Expr, c: i64| match e {
@@ -9878,7 +9879,7 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// The array `*address` is an element of (the same one each time it's met), if it's one
     /// `vector_plan` can take: a pointer that stays the same, indexed by the counter.
-    fn array_ref<'e>(&self, address: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+    fn array_ref<'e>(&self, address: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<usize> {
         let ty = stored(self.cg.types, address);
         let size = match ty {
             Ty::Int => 4,
@@ -9890,7 +9891,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     }
 
     /// The same for elements of `size` bytes, doubles if `float` (else whole numbers).
-    fn array_of<'e>(&self, address: &'e Expr, size: u8, float: bool, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+    fn array_of<'e>(&self, address: &'e Expr, size: u8, float: bool, plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<usize> {
         if plan.size != 0 && (plan.size != size || plan.float != float) {
             return None;
         }
@@ -9950,7 +9951,7 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// The 64-bit number at address `e`, worked out in every lane of a kernel; `written` are the
     /// 64-bit variables the loop writes.
-    fn wide_lanes<'e>(&self, e: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>, written: &HashSet<&String>) -> Option<usize> {
+    fn wide_lanes<'e>(&self, e: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<Name>, written: &HashSet<&Name>) -> Option<usize> {
         let value = match uncast(e) {
             inner if wide_variable(inner).is_some() => {
                 let name = wide_variable(inner)?;
@@ -9988,7 +9989,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     }
 
     /// `e`, worked out in every lane of a kernel: its value's place in `plan.values`.
-    fn lanes<'e>(&self, e: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+    fn lanes<'e>(&self, e: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<usize> {
         if plan.float || self.cg.types.of(e).resolved() == Ty::Float {
             return self.float_lanes(e, plan, changed);
         }
@@ -10158,11 +10159,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                 out.push(node.clone());
                 continue;
             };
-            self.cg.looked.borrow_mut().insert(name.to_string());
+            self.cg.looked.borrow_mut().insert(name.into());
             if self.inlining.iter().any(|f| f == name) || args.len() != params.len() || !simple(body) {
                 return None;
             }
-            let vars: Vec<String> = params.iter().map(|(param, _)| format!("{name}_{param}{VAR_NAME_EXTENSION}")).collect();
+            let vars: Vec<Name> = params.iter().map(|(param, _)| format!("{name}_{param}{VAR_NAME_EXTENSION}")).map(Name::from).collect();
             if vars.iter().any(|v| assigns(body, v)) {
                 return None;
             }
@@ -10197,7 +10198,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     }
 
     /// -1 in the lanes where comparison `cond` holds (of ints), 0 in the others.
-    fn mask<'e>(&self, cond: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+    fn mask<'e>(&self, cond: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<usize> {
         let (left, op, right) = match cond {
             Expr::At { expr, .. } => return self.mask(expr, plan, changed),
             Expr::Cast { expr, ty: Type::Bool | Type::Int } if truth(expr) => return self.mask(expr, plan, changed),
@@ -10230,7 +10231,7 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// Whether `e` is a byte from 0 to 255 whatever type it's seen as: an element of an array of
     /// them, a value of that type that stays the same, or a number.
-    fn byte_side(&self, e: &Expr, changed: &HashSet<String>) -> bool {
+    fn byte_side(&self, e: &Expr, changed: &HashSet<Name>) -> bool {
         let byte = |e: &Expr| matches!(self.cg.types.of(e).resolved(), Ty::U8 | Ty::Bool);
         match e {
             Expr::At { expr, .. } => self.byte_side(expr, changed),
@@ -10242,7 +10243,7 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// 1 in the lanes where condition `cond` holds (of unsigned bytes, elements of arrays among
     /// them), 0 in the others.
-    fn byte_ones<'e>(&self, cond: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+    fn byte_ones<'e>(&self, cond: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<usize> {
         let one = |plan: &mut Plan<'e>| {
             plan.values.iter().position(|v| matches!(v, LanesOf::Splat(e) if std::ptr::eq(*e, &ONE_EXPR))).unwrap_or_else(|| {
                 plan.values.push(LanesOf::Splat(&ONE_EXPR));
@@ -10282,7 +10283,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     }
 
     /// Bytes to add up in each lane for `s += e`: elements as they are, or 1 where `e` holds.
-    fn byte_terms<'e>(&self, e: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+    fn byte_terms<'e>(&self, e: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<Name>) -> Option<usize> {
         match e {
             Expr::At { expr, .. } | Expr::Cast { expr, ty: Type::Int | Type::U32 } => self.byte_terms(expr, plan, changed),
             Expr::Unary { op: Token::Star, .. } if self.byte_side(e, changed) => self.lanes(e, plan, changed).filter(|_| plan.size == 1),
@@ -10292,7 +10293,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     }
 
     /// Whether every comparison in `cond` is of bytes (see `byte_ones`).
-    fn of_bytes(&self, cond: &Expr, changed: &HashSet<String>) -> bool {
+    fn of_bytes(&self, cond: &Expr, changed: &HashSet<Name>) -> bool {
         match cond {
             Expr::At { expr, .. } | Expr::Cast { expr, ty: Type::Int | Type::U32 } => self.of_bytes(expr, changed),
             Expr::Binary { left, op: Token::AndAnd | Token::OrOr, right } => self.of_bytes(left, changed) && self.of_bytes(right, changed),
@@ -10304,7 +10305,7 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// A loop's counter, an int in a register that goes up by 1, and the limit it goes on to, `inclusive` if it goes on
     /// at it too.
-    fn counted_up<'e>(&self, cond: &'e Option<Expr>, step: &'e [IRNode]) -> Option<(&'e String, &'e Expr, bool)> {
+    fn counted_up<'e>(&self, cond: &'e Option<Expr>, step: &'e [IRNode]) -> Option<(&'e Name, &'e Expr, bool)> {
         let Some(Expr::Binary { left, op, right: limit }) = cond else { return None };
         let Expr::Variable(counter) = &**left else { return None };
         let inclusive = match op {
@@ -10351,7 +10352,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut own: HashSet<&'e str> = HashSet::default();
         // (the 64-bit variables it writes)
         plan.ahead = self.sums_ahead(body, counter, &changed);
-        let mut written: HashSet<&String> = HashSet::default();
+        let mut written: HashSet<&Name> = HashSet::default();
         for node in body {
             if let IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) = node {
                 written.extend(if name == COPY { args.first() } else { args.last() }.and_then(wide_variable));
@@ -10377,9 +10378,9 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             // a variable folded: an int in a register, folded once and read nowhere else (the
             // loop assigns it, so no value of the kernel reads it)
-            let mut fold = |plan: &mut Plan<'e>, name: &'e String, how: Fold, value: usize| {
+            let mut fold = |plan: &mut Plan<'e>, name: &'e Name, how: Fold, value: usize| {
                 // (or a global int no pointer reaches: read before the kernel, written after)
-                let private = matches!(self.vars.get(name), Some((Place::Global(symbol), Ty::Int)) if self.cg.private_globals.contains(symbol));
+                let private = matches!(self.vars.get(name), Some((Place::Global(symbol), Ty::Int)) if self.cg.private_globals.contains(symbol.as_str()));
                 let fine = name != counter && (matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int))) || private) && folded.insert(name.clone());
                 plan.folds.push((name.as_str(), how, value));
                 fine
@@ -10904,7 +10905,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         if swap.cells != [Held::Second, Held::First] {
             return None;
         }
-        let mut changed: HashSet<String> = swap.adds.iter().chain(&swap.sets).map(|(v, _)| v.clone()).collect();
+        let mut changed: HashSet<Name> = swap.adds.iter().chain(&swap.sets).map(|(v, _)| v.clone()).collect();
         changed.insert(counter.clone());
         if changed.contains(name) || !self.invariant(limit, &changed) || nulls.iter().any(|(p, _)| p != name) {
             return None;
@@ -11005,7 +11006,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     let Some(IRNode::Function { params, return_type: Type::Void, body, .. }) = self.cg.put_in_place(name).map(|(node, _)| node).or(leaf) else {
                         return None;
                     };
-                    self.cg.looked.borrow_mut().insert(name.to_string());
+                    self.cg.looked.borrow_mut().insert(name.into());
                     // (arguments that can't be seen worked out: `harmless` ones, and addresses
                     // with indexes that aren't checked, `&bars[0]`)
                     fn unseen(e: &Expr) -> bool {
@@ -11023,7 +11024,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     if args.len() != params.len() || !args.iter().all(unseen) {
                         return None;
                     }
-                    let vars: Vec<String> = params.iter().map(|(param, _)| format!("{name}_{param}{VAR_NAME_EXTENSION}")).collect();
+                    let vars: Vec<Name> = params.iter().map(|(param, _)| format!("{name}_{param}{VAR_NAME_EXTENSION}")).map(Name::from).collect();
                     if vars.iter().any(|v| assigns(body, v)) {
                         return None;
                     }
@@ -11095,7 +11096,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// Whether the loop `plan` describes is a whole number of vector rounds, known now, with
     /// nothing to check before them: they're then all there is, in place of the loop, so the
     /// shorter code (`-Os`) has them too, where they're many.
-    fn whole_rounds(&self, plan: &Plan, starts: &HashMap<String, i64>) -> bool {
+    fn whole_rounds(&self, plan: &Plan, starts: &HashMap<Name, i64>) -> bool {
         let lanes = vector_bytes(self.cg.cpu) / i64::from(plan.size.max(1));
         let (Some(limit), Some(start)) = (CodeGen::constant(plan.limit), starts.get(plan.counter)) else { return false };
         let limit = limit + i64::from(plan.inclusive);
@@ -11129,7 +11130,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// The loop `plan` describes, if it does nothing but give a run of elements known now a value whose bytes are
     /// all the same (`for i in 0..n { heads[i] = -1; }`): for the shorter code (`-Os`), one instruction in its
     /// place. Whether it was one.
-    fn filled(&mut self, plan: &Plan, starts: &HashMap<String, i64>) -> bool {
+    fn filled(&mut self, plan: &Plan, starts: &HashMap<Name, i64>) -> bool {
         let (Some(limit), Some(start)) = (CodeGen::constant(plan.limit), starts.get(plan.counter).copied()) else { return false };
         let ([(array, value)], [r]) = (&plan.stores[..], &plan.refs[..]) else { return false };
         let limit = limit + i64::from(plan.inclusive);
@@ -11797,7 +11798,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     fn stmts(&mut self, nodes: &[IRNode]) {
         // what loops here leave known of the variables they count with: it holds until one of
         // the statements after assigns it, or this list of statements ends
-        let mut after: Vec<(String, Option<(i64, i64)>)> = Vec::new();
+        let mut after: Vec<(Name, Option<(i64, i64)>)> = Vec::new();
         let mut skip_to = 0;
         for (i, node) in nodes.iter().enumerate() {
             // (what's known of one variable against another lasts until either is given a value; a
@@ -11854,7 +11855,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.branch(&guard, quick, written);
                 self.start(quick);
                 // (there, the others in the ranges the condition gives them)
-                let before: Vec<(String, Option<(i64, i64)>)> = known.into_iter().map(|(name, range)| (name.clone(), self.ranges.insert(name, range))).collect();
+                let before: Vec<(Name, Option<(i64, i64)>)> = known.into_iter().map(|(name, range)| (name.clone(), self.ranges.insert(name, range))).collect();
                 let mut code = starts.clone();
                 code.push(fast);
                 self.stmts(&code);
@@ -11934,7 +11935,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 && from != name
                 && self.int_register(name)
             {
-                let copied: Vec<(String, String)> = self.at_least.iter().filter(|(x, y)| x == from && y != name).map(|(_, y)| (name.clone(), y.clone())).collect();
+                let copied: Vec<(Name, Name)> = self.at_least.iter().filter(|(x, y)| x == from && y != name).map(|(_, y)| (name.clone(), y.clone())).collect();
                 self.at_least.extend(copied);
             }
             // (`x = e`: until it's given another value, x is what e can be: `j = i`, a loop's limit
@@ -11951,7 +11952,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             // (`if n < 2 { return 0; }`: after it, n is 2 or more)
             kept.extend(self.left_unless(node));
             // (both hold: where the two know of one variable, what's in both)
-            let mut known: Vec<(String, (i64, i64))> = Vec::new();
+            let mut known: Vec<(Name, (i64, i64))> = Vec::new();
             for (name, range) in left.into_iter().chain(kept) {
                 match known.iter_mut().find(|(n, _)| *n == name) {
                     Some((_, r)) if r.0.max(range.0) <= r.1.min(range.1) => *r = (r.0.max(range.0), r.1.min(range.1)),
@@ -12081,7 +12082,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         struct Walk<'w, 'c, 'a> {
             lower: &'w Lower<'c, 'a>,
             array: &'w str,
-            counter: Option<String>,
+            counter: Option<Name>,
             stores: usize,
         }
         impl Walk<'_, '_, '_> {
@@ -12151,7 +12152,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
 
             // (the counter of the first store to the array in `nodes`)
-            fn first_counter(&self, nodes: &[IRNode]) -> Option<String> {
+            fn first_counter(&self, nodes: &[IRNode]) -> Option<Name> {
                 for node in nodes {
                     match node {
                         IRNode::Store { .. } => {
@@ -12272,7 +12273,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// before it, `x` given a number more at the end of each round and nowhere else in it, `y`
     /// given nothing in it): `x` is at least `y` in the loop and after it. (One at a time, and only
     /// while it's less than something: it never goes past the greatest int.)
-    fn counted_from(&self, nodes: &[IRNode], i: usize) -> Option<(String, String)> {
+    fn counted_from(&self, nodes: &[IRNode], i: usize) -> Option<(Name, Name)> {
         let IRNode::Loop { cond: Some(Expr::Binary { left, op: Token::Less, .. }), body, step } = &nodes[i] else { return None };
         let IRNode::Assign { name: x, value } = nodes.get(i.checked_sub(1)?)? else { return None };
         let Expr::Variable(y) = bare(value) else { return None };
@@ -12333,9 +12334,9 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// What condition `cond` says of int variables where it holds, each within what was known of
     /// it (`n <= 16 && ...`: n is 16 or less), for those `branch` doesn't assign.
-    fn held(&self, cond: &Expr, branch: &[IRNode]) -> Vec<(String, (i64, i64))> {
+    fn held(&self, cond: &Expr, branch: &[IRNode]) -> Vec<(Name, (i64, i64))> {
         let mut parts = vec![cond];
-        let mut found: Vec<(String, (i64, i64))> = Vec::new();
+        let mut found: Vec<(Name, (i64, i64))> = Vec::new();
         while let Some(part) = parts.pop() {
             let Expr::Binary { left, op, right } = part else { continue };
             if *op == Token::AndAnd {
@@ -12387,7 +12388,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// leaves (returns, breaks or goes on with the loop's next round) when the variable compares
     /// so with a number: the opposite comparison holds after it (`if n < 2 { return 0; }`: n is
     /// 2 or more), within what was known of it.
-    fn left_unless(&self, node: &IRNode) -> Option<(String, (i64, i64))> {
+    fn left_unless(&self, node: &IRNode) -> Option<(Name, (i64, i64))> {
         let IRNode::If { cond, then_branch, else_branch: None } = node else { return None };
         if !matches!(then_branch.last(), Some(IRNode::Return(_) | IRNode::Break(_) | IRNode::Continue(_))) {
             return None;
@@ -12425,7 +12426,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         (range.0 <= range.1).then(|| (name.clone(), range))
     }
 
-    fn stmt_in(&mut self, nodes: &[IRNode], i: usize) -> Vec<(String, (i64, i64))> {
+    fn stmt_in(&mut self, nodes: &[IRNode], i: usize) -> Vec<(Name, (i64, i64))> {
         let node = &nodes[i];
         let mut kept_after = Vec::new();
         // (the copy of a loop through lists without their checks counts with a variable of its own, given what the loop's
@@ -12564,7 +12565,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     let told = matches!(behind, blocks::Behind::Told(_));
                     if made {
                         self.once = false;
-                        starts.remove(&counter);
+                        starts.remove(counter.as_str());
                     }
                     if lagged.is_some() {
                         plan = lagged;
@@ -12641,7 +12642,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// Whether the loop `plan` describes, where it starts from known now or not, is known to have fewer elements than
     /// `rounds` rounds take: by where it starts to a limit known to be that near (`if n <= 16 { for i in 0..n ... }`),
     /// or by its counter's range.
-    fn few_rounds(&self, plan: &Plan, starts: &HashMap<String, i64>, rounds: i64) -> bool {
+    fn few_rounds(&self, plan: &Plan, starts: &HashMap<Name, i64>, rounds: i64) -> bool {
         let lanes = if plan.float { 2 } else { vector_bytes(self.cg.cpu) / plan.apart() };
         let near = starts.get(plan.counter).zip(self.interval(plan.limit)).is_some_and(|(first, (_, most))| most + i64::from(plan.inclusive) - first < rounds * lanes);
         near || self.counted.iter().any(|(name, (least, most))| name == plan.counter && most - least + 1 < rounds * lanes)
@@ -12666,8 +12667,8 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// What the statements right before statement `at` set variables to, as ranges: the numbers
     /// `starts` found, and the closest statement's value if its range is known (`row = top + 1`
     /// with `top` known to be 0 to 20).
-    fn start_ranges(&self, nodes: &[IRNode], at: usize, starts: &HashMap<String, i64>) -> HashMap<String, (i64, i64)> {
-        let mut ranges: HashMap<String, (i64, i64)> = starts.iter().map(|(name, c)| (name.clone(), (*c, *c))).collect();
+    fn start_ranges(&self, nodes: &[IRNode], at: usize, starts: &HashMap<Name, i64>) -> HashMap<Name, (i64, i64)> {
+        let mut ranges: HashMap<Name, (i64, i64)> = starts.iter().map(|(name, c)| (name.clone(), (*c, *c))).collect();
         if let Some(IRNode::Assign { name, value }) = at.checked_sub(1).map(|i| &nodes[i])
             && !ranges.contains_key(name)
             && matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int)))
@@ -12684,7 +12685,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// or loop of its own), and that starts in a known range, is from where it starts to one step
     /// past the last that passed the test, after the loop (by its test, a `break` or whatever
     /// ends it); and the same for one kept above a number that a number is taken from.
-    fn after_loop(&self, starts: &HashMap<String, (i64, i64)>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Vec<(String, (i64, i64))> {
+    fn after_loop(&self, starts: &HashMap<Name, (i64, i64)>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Vec<(Name, (i64, i64))> {
         let Some(cond) = cond else { return Vec::new() };
         let mut tests = vec![cond];
         let mut found = Vec::new();
@@ -12741,9 +12742,9 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// each round instead of a multiplication. Ints wrap the same way either way: it's always
     /// the value that was worked out. With the counter's range known, so is the new variable's.
     /// The statements before the loop, and the loop.
-    fn reduced(&mut self, cond: &Option<Expr>, whole: (&[IRNode], &[IRNode]), (body, step): (&[IRNode], &[IRNode]), starts: &HashMap<String, (i64, i64)>) -> Option<(Vec<IRNode>, IRNode)> {
+    fn reduced(&mut self, cond: &Option<Expr>, whole: (&[IRNode], &[IRNode]), (body, step): (&[IRNode], &[IRNode]), starts: &HashMap<Name, (i64, i64)>) -> Option<(Vec<IRNode>, IRNode)> {
         // the counters, each with what it moves by
-        let mut counters: Vec<(String, i64)> = Vec::new();
+        let mut counters: Vec<(Name, i64)> = Vec::new();
         for node in step {
             if let IRNode::Assign { name, value: Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } } = node
                 && matches!(&**left, Expr::Variable(v) if v == name)
@@ -12761,14 +12762,14 @@ impl<'c, 'a> Lower<'c, 'a> {
         assigned_names(whole.0, &mut changed);
         assigned_names(whole.1, &mut changed);
         // (made of numbers and of variables in registers the loop leaves as they are)
-        fn same(e: &Expr, changed: &HashSet<String>, vars: &HashMap<String, (Place, Ty)>) -> bool {
+        fn same(e: &Expr, changed: &HashSet<Name>, vars: &HashMap<Name, (Place, Ty)>) -> bool {
             if let Expr::Variable(v) = e {
                 return !changed.contains(v) && matches!(vars.get(v), Some((Place::Reg(_), _)));
             }
             harmless(e) && children(e).into_iter().all(|c| same(c, changed, vars))
         }
         // `i * k + rest`: the counter and `k`
-        fn linear(lower: &Lower, e: &Expr, counters: &[(String, i64)], changed: &HashSet<String>) -> Option<(String, Expr)> {
+        fn linear(lower: &Lower, e: &Expr, counters: &[(Name, i64)], changed: &HashSet<Name>) -> Option<(Name, Expr)> {
             let same = |e: &Expr| same(e, changed, &lower.vars);
             match e {
                 Expr::Binary { left, op: Token::Star, right } => {
@@ -12785,14 +12786,14 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
         }
         // the largest such values in the body and the test, each once (by how it's written)
-        let mut found: Vec<(String, Expr, String, Expr)> = Vec::new();
-        fn find(lower: &Lower, e: &Expr, counters: &[(String, i64)], changed: &HashSet<String>, found: &mut Vec<(String, Expr, String, Expr)>) {
+        let mut found: Vec<(Name, Expr, String, Expr)> = Vec::new();
+        fn find(lower: &Lower, e: &Expr, counters: &[(Name, i64)], changed: &HashSet<Name>, found: &mut Vec<(Name, Expr, String, Expr)>) {
             if lower.cg.types.of(e).resolved() == Ty::Int
                 && let Some((i, k)) = linear(lower, e, counters, changed)
             {
                 let key = format!("{e:?}");
                 if !found.iter().any(|(seen, ..)| *seen == key) {
-                    found.push((key, e.clone(), i, k));
+                    found.push((key.into(), e.clone(), i.to_string(), k));
                 }
                 return;
             }
@@ -12815,13 +12816,13 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         // a variable for each, set before the loop and moved with its counter
         let mut before = Vec::new();
-        let mut moves: Vec<(String, IRNode)> = Vec::new();
+        let mut moves: Vec<(Name, IRNode)> = Vec::new();
         let mut names: Vec<(String, String)> = Vec::new();
         for (key, e, i, k) in &found {
             let name = format!("{}.reduced{}", i, self.f.wide.len());
             let v = self.variable(false);
-            self.vars.insert(name.clone(), (Place::Reg(v), Ty::Int));
-            before.push(IRNode::Assign { name: name.clone(), value: e.clone() });
+            self.vars.insert(name.as_str().into(), (Place::Reg(v), Ty::Int));
+            before.push(IRNode::Assign { name: name.as_str().into(), value: e.clone() });
             let by = counters.iter().find(|(c, _)| c == i).unwrap().1;
             // (a place in a list: as 64 bits too, which what's read there is read by, see `index`)
             if let Expr::Binary { op: Token::Star, .. } = e
@@ -12831,38 +12832,38 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let start = self.far(e);
                 let wide = self.v(true);
                 self.emit(Ins::Mov { dst: wide, src: start });
-                self.shadows.insert(name.clone(), wide);
-                self.moved_far.insert(name.clone(), (wide, k.wrapping_mul(by)));
+                self.shadows.insert(name.as_str().into(), wide);
+                self.moved_far.insert(name.as_str().into(), (wide, k.wrapping_mul(by)));
             }
             let step_by = match CodeGen::constant(k) {
                 Some(k) => Expr::Literal(Literal::Int(k.wrapping_mul(by))),
                 None if by == 1 => k.clone(),
                 None => Expr::Binary { left: Part::new(k.clone()), op: Token::Star, right: Part::new(Expr::Literal(Literal::Int(by))) },
             };
-            moves.push((i.clone(), IRNode::Assign { name: name.clone(), value: Expr::Binary { left: Part::new(Expr::Variable(name.clone())), op: Token::Plus, right: Part::new(step_by) } }));
+            moves.push((i.as_str().into(), IRNode::Assign { name: name.as_str().into(), value: Expr::Binary { left: Part::new(Expr::Variable(name.as_str().into())), op: Token::Plus, right: Part::new(step_by) } }));
             // (in the body, where the counter is in its range, so is this)
             // (and in the loop's test, after its first part, where that part says what it does)
             for test in [false, true] {
                 let ranges = if test { &self.test_ranges } else { &self.counted };
                 if let Some((_, range)) = ranges.iter().find(|(c, _)| c == i).cloned() {
-                    let before_range = self.ranges.insert(i.clone(), range);
+                    let before_range = self.ranges.insert(i.as_str().into(), range);
                     let known = self.interval(e);
                     match before_range {
-                        Some(r) => self.ranges.insert(i.clone(), r),
-                        None => self.ranges.remove(i),
+                        Some(r) => self.ranges.insert(i.as_str().into(), r),
+                        None => self.ranges.remove(i.as_str()),
                     };
                     if let Some(known) = known {
-                        if test { self.test_ranges.push((name.clone(), known)) } else { self.counted.push((name.clone(), known)) }
+                        if test { self.test_ranges.push((name.as_str().into(), known)) } else { self.counted.push((name.as_str().into(), known)) }
                     }
                 }
             }
-            names.push((key.clone(), name));
+            names.push((key.to_string(), name));
         }
         let replace = |e: &mut Expr| {
             fn walk(e: &mut Expr, names: &[(String, String)]) {
                 let key = format!("{e:?}");
                 if let Some((_, name)) = names.iter().find(|(k, _)| *k == key) {
-                    *e = Expr::Variable(name.clone());
+                    *e = Expr::Variable(name.as_str().into());
                     return;
                 }
                 for c in crate::frontend::optimize::children_mut(e) {
@@ -12948,12 +12949,12 @@ impl<'c, 'a> Lower<'c, 'a> {
                         None => {
                             let limit_name = format!("{i}.limit{}", self.f.wide.len());
                             let v = self.variable(false);
-                            self.vars.insert(limit_name.clone(), (Place::Reg(v), Ty::Int));
-                            before.push(IRNode::Assign { name: limit_name.clone(), value: limit });
-                            Expr::Variable(limit_name)
+                            self.vars.insert(limit_name.as_str().into(), (Place::Reg(v), Ty::Int));
+                            before.push(IRNode::Assign { name: limit_name.as_str().into(), value: limit });
+                            Expr::Variable(limit_name.into())
                         }
                     };
-                    new_cond = Some(Expr::Binary { left: Part::new(Expr::Variable(name)), op: op.clone(), right: Part::new(limit) });
+                    new_cond = Some(Expr::Binary { left: Part::new(Expr::Variable(name.into())), op: op.clone(), right: Part::new(limit) });
                 }
             }
         }
@@ -13135,7 +13136,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         let mut then = then_branch.iter().filter(|n| !marker(n));
         let (Some(only), None) = (then.next(), then.next()) else { return false };
-        let in_register = |this: &Self, v: &String| matches!(this.vars.get(v), Some((Place::Reg(_), Ty::Int)));
+        let in_register = |this: &Self, v: &Name| matches!(this.vars.get(v), Some((Place::Reg(_), Ty::Int)));
         // (the variable added to, and what's added)
         let (total, added, wide) = match only {
             IRNode::Assign { name, value: Expr::Binary { left, op: Token::Plus, right } } if in_register(self, name) && matches!(&**left, Expr::Variable(v) if v == name) => {
@@ -13239,7 +13240,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let ways: [Vec<&IRNode>; 2] = [then_branch.iter().filter(marks).collect(), else_branch.iter().filter(marks).collect()];
         let key = |e: &Expr| without_places(&format!("{e:?}"));
         let mut stored: Option<String> = None;
-        let mut moved: Vec<(String, [i64; 2])> = Vec::new();
+        let mut moved: Vec<(Name, [i64; 2])> = Vec::new();
         let mut values: [Option<&Expr>; 2] = [None, None];
         let mut store_at: Option<&Expr> = None;
         for (w, way) in ways.iter().enumerate() {
@@ -13388,7 +13389,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 // (in the branch, what the condition says of an int variable the branch leaves as
                 // it is: `if n <= 16 && ... { for i in 0..n ... }`)
                 let held = self.held(cond, then_branch);
-                let before: Vec<(String, Option<(i64, i64)>)> = held.into_iter().map(|(name, range)| (name.clone(), self.ranges.insert(name, range))).collect();
+                let before: Vec<(Name, Option<(i64, i64)>)> = held.into_iter().map(|(name, range)| (name.clone(), self.ranges.insert(name, range))).collect();
                 self.stmts(then_branch);
                 for (name, range) in before.into_iter().rev() {
                     match range {
@@ -13457,7 +13458,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 // (a counter that may be negative, which its range says never goes past the
                 // greatest int nor below the least: kept as 64 bits too, moved with it, for the
                 // indexes it's in, which then aren't sign-extended in each round; see `index`)
-                let mut shadows: Vec<(String, V, i64)> = Vec::new();
+                let mut shadows: Vec<(Name, V, i64)> = Vec::new();
                 let small = self.f.small;
                 for (name, (least, most)) in counted.iter().filter(|_| !small) {
                     if *least >= 0 || !matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int))) || assigns(body, name) {
@@ -13618,7 +13619,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                         // the rest, knowing what the first part says (as `branch` would)
                         self.start(shared);
                         let (ranges, first_text) = test_ranges;
-                        let mut before: Vec<(String, Option<(i64, i64)>)> = Vec::new();
+                        let mut before: Vec<(Name, Option<(i64, i64)>)> = Vec::new();
                         if without_places(&format!("{first:?}")) == first_text {
                             for (name, range) in &ranges {
                                 let known = self.ranges.get(name).map_or(*range, |r| (r.0.max(range.0), r.1.min(range.1)));
@@ -13804,7 +13805,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                         let size = if ty.is_ptr() || matches!(value, Op::R(v) if self.f.wide[v]) { 8 } else { 4 };
                         self.store(addr, value, size);
                     }
-                    let format = self.expr(&Expr::Literal(Literal::String(runtime_format)));
+                    let format = self.expr(&Expr::Literal(Literal::String(runtime_format.into())));
                     let at = self.v(true);
                     self.emit(Ins::Lea { dst: at, addr: Addr::slot(block) });
                     let symbol = self.text_function(runtime::PRINTF);
@@ -13865,7 +13866,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     let int = ints.get(at).copied().unwrap_or(false) && (matches!(value, Op::R(v) if !self.f.wide[v]) || matches!(value, Op::I(c) if fits(c)));
                     passed.push((value, !int));
                 }
-                let format = self.expr(&Expr::Literal(Literal::String(format)));
+                let format = self.expr(&Expr::Literal(Literal::String(format.into())));
                 passed.insert(0, (format, true));
                 self.call_ins(self.cg.d.extern_symbol("printf"), passed, None, true);
             }
@@ -14000,18 +14001,18 @@ impl<T: Copy + PartialEq> std::ops::Index<&V> for Numbers<'_, T> {
     }
 }
 
-fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
+fn constants(f: &mut Func, tables: &HashMap<Name, (Vec<u8>, i64)>) -> bool {
     let mut changed = false;
     // (registers written once, with the address of a table no code changes: see `table_number`)
     let (reads, writes) = counts(f);
-    let mut symbols: HashMap<V, (String, i64)> = HashMap::default();
+    let mut symbols: HashMap<V, (Name, i64)> = HashMap::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             if let Ins::Lea { dst, addr: Addr { base: Base::Symbol(s), index: None, disp } } = ins
                 && writes[*dst] == 1
-                && tables.contains_key(s)
+                && tables.contains_key(s.as_str())
             {
-                symbols.insert(*dst, (s.clone(), *disp));
+                symbols.insert(*dst, (s.as_str().into(), *disp));
             }
         }
     }
@@ -14335,12 +14336,12 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
 /// The number at `addr` (`size` bytes, sign-extended if `signed`), if it's in one of `tables`
 /// (whose symbols the registers in `symbols` hold) at a place known: what the table starts with
 /// there, since no code changes it (see `read_only_tables`).
-fn table_number(addr: &Addr, size: u8, signed: bool, known: &Numbers<i64>, symbols: &HashMap<V, (String, i64)>, tables: &HashMap<String, (Vec<u8>, i64)>) -> Option<i64> {
+fn table_number(addr: &Addr, size: u8, signed: bool, known: &Numbers<i64>, symbols: &HashMap<V, (Name, i64)>, tables: &HashMap<Name, (Vec<u8>, i64)>) -> Option<i64> {
     let (symbol, start) = match &addr.base {
-        Base::Symbol(s) => (s, 0),
+        Base::Symbol(s) => (s.as_str(), 0),
         Base::Reg(r) => {
             let (s, disp) = symbols.get(r)?;
-            (s, *disp)
+            (s.as_str(), *disp)
         }
         _ => return None,
     };
@@ -14367,23 +14368,23 @@ fn table_number(addr: &Addr, size: u8, signed: bool, known: &Numbers<i64>, symbo
 /// The program's tables no code changes: globals that start with numbers (see `Data::Bytes`)
 /// whose every mention in the code is a read through their address (`*(t + i)`, `t[i]`), never
 /// written, nor their address given anywhere; and floats (a `const` too) only ever read by name. By symbol: the bytes each starts with, and its size.
-pub(super) fn read_only_tables(cg: &CodeGen, nodes: &[IRNode]) -> HashMap<String, (Vec<u8>, i64)> {
+pub(super) fn read_only_tables(cg: &CodeGen, nodes: &[IRNode]) -> HashMap<Name, (Vec<u8>, i64)> {
     /// The tables asked about, by name (and whether a mention by name alone reads it), and those used otherwise:
     /// the program is walked once for all of them.
     struct Asked<'a> {
         tables: HashMap<&'a str, bool>,
-        others: std::cell::RefCell<HashSet<String>>,
+        others: std::cell::RefCell<HashSet<Name>>,
     }
     impl Asked<'_> {
         fn no(&self, v: &str) {
             if self.tables.contains_key(v) {
-                self.others.borrow_mut().insert(v.to_string());
+                self.others.borrow_mut().insert(v.into());
             }
         }
         // (a mention by name alone)
         fn named(&self, v: &str) {
             if self.tables.get(v) == Some(&false) {
-                self.others.borrow_mut().insert(v.to_string());
+                self.others.borrow_mut().insert(v.into());
             }
         }
         // `e`'s uses of the tables: each has to only read it
@@ -14454,7 +14455,7 @@ pub(super) fn read_only_tables(cg: &CodeGen, nodes: &[IRNode]) -> HashMap<String
     if asked.is_empty() {
         return HashMap::default();
     }
-    let others: HashSet<String> = crate::fast::parts(nodes, |part| {
+    let others: HashSet<Name> = crate::fast::parts(nodes, |part| {
         let asked = Asked { tables: asked.clone(), others: Default::default() };
         asked.look(part);
         asked.others.into_inner()
@@ -14462,7 +14463,7 @@ pub(super) fn read_only_tables(cg: &CodeGen, nodes: &[IRNode]) -> HashMap<String
     .into_iter()
     .flatten()
     .collect();
-    tables().filter(|(g, _)| !others.contains(&g.name)).map(|(g, bytes)| (g.symbol.clone(), (bytes.clone(), g.bytes))).collect()
+    tables().filter(|(g, _)| !others.contains(g.name.as_str())).map(|(g, bytes)| (g.symbol.as_str().into(), (bytes.clone(), g.bytes))).collect()
 }
 
 /// A block that ends by testing a bool a comparison just set (seen through copies of it, as a
@@ -15896,8 +15897,8 @@ fn hoist(f: &mut Func) {
 /// The program's ints that are globals whose address is never taken (`&g` nowhere): only code
 /// that names one reads or changes it, so a loop that calls nothing can keep it in a register
 /// (see `promote`). Their symbols.
-pub(super) fn private_globals(cg: &CodeGen, nodes: &[IRNode]) -> HashSet<String> {
-    fn walk(e: &Expr, taken: &mut HashSet<String>) {
+pub(super) fn private_globals(cg: &CodeGen, nodes: &[IRNode]) -> HashSet<Name> {
+    fn walk(e: &Expr, taken: &mut HashSet<Name>) {
         if let Expr::Unary { op: Token::Ampersand, expr } = e
             && let Expr::Variable(v) = &**expr
         {
@@ -15912,18 +15913,18 @@ pub(super) fn private_globals(cg: &CodeGen, nodes: &[IRNode]) -> HashSet<String>
         top_exprs(part, &mut |e| walk(e, &mut taken));
         taken
     });
-    let taken: HashSet<String> = taken.into_iter().flatten().collect();
+    let taken: HashSet<Name> = taken.into_iter().flatten().collect();
     cg.globals
         .iter()
-        .filter(|g| g.kind == VarKind::Int && !taken.contains(&g.name) && matches!(cg.types.var(&g.name).resolved(), Ty::Int | Ty::U32 | Ty::Char | Ty::I64 | Ty::U64))
-        .map(|g| g.symbol.clone())
+        .filter(|g| g.kind == VarKind::Int && !taken.contains(g.name.as_str()) && matches!(cg.types.var(&g.name).resolved(), Ty::Int | Ty::U32 | Ty::Char | Ty::I64 | Ty::U64))
+        .map(|g| Name::from(&g.symbol))
         .chain(whole_globals(cg, nodes))
         .collect()
 }
 
 /// The program's 64-bit numbers that are globals named only for the whole number (see
 /// `wide_uses`), nowhere for their address. Their symbols.
-fn whole_globals(cg: &CodeGen, nodes: &[IRNode]) -> Vec<String> {
+fn whole_globals(cg: &CodeGen, nodes: &[IRNode]) -> Vec<Name> {
     let (mut all, mut whole) = (HashMap::default(), HashMap::default());
     let eight = |g: &str| matches!(cg.types.var(g).resolved(), Ty::Array(of, 8) if of.is_byte());
     let asked: HashSet<&str> = cg.globals.iter().map(|g| g.name.as_str()).filter(|g| eight(g)).collect();
@@ -15948,7 +15949,7 @@ fn whole_globals(cg: &CodeGen, nodes: &[IRNode]) -> Vec<String> {
         a.into_iter().for_each(|(name, n)| *all.entry(name).or_insert(0) += n);
         w.into_iter().for_each(|(name, n)| *whole.entry(name).or_insert(0) += n);
     }
-    cg.globals.iter().filter(|g| eight(&g.name) && whole.contains_key(&g.name) && all.get(&g.name) == whole.get(&g.name)).map(|g| g.symbol.clone()).collect()
+    cg.globals.iter().filter(|g| eight(&g.name) && whole.contains_key(g.name.as_str()) && all.get(g.name.as_str()) == whole.get(g.name.as_str())).map(|g| g.symbol.clone()).map(Name::from).collect()
 }
 
 /// The private globals (see `private_globals`, by symbol) a call of each of the program's
@@ -15957,10 +15958,10 @@ fn whole_globals(cg: &CodeGen, nodes: &[IRNode]) -> Vec<String> {
 /// address is kept): those of every function whose address is taken, as a lambda's, a cell's
 /// drop. In a program that starts threads, every call may: another thread may change a global
 /// while this one waits for a lock, or once it has taken it.
-pub(super) fn touched_globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashMap<String, HashSet<String>>, HashSet<String>) {
-    let symbols: HashMap<&str, &str> = cg.globals.iter().filter(|g| cg.private_globals.contains(&g.symbol)).map(|g| (g.name.as_str(), g.symbol.as_str())).collect();
+pub(super) fn touched_globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashMap<String, HashSet<Name>>, HashSet<Name>) {
+    let symbols: HashMap<&str, &str> = cg.globals.iter().filter(|g| cg.private_globals.contains(g.symbol.as_str())).map(|g| (g.name.as_str(), g.symbol.as_str())).collect();
     let functions: HashSet<&str> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.as_str()) } else { None }).collect();
-    fn assigned(nodes: &[IRNode], out: &mut HashSet<String>) {
+    fn assigned(nodes: &[IRNode], out: &mut HashSet<Name>) {
         for node in nodes {
             match node {
                 IRNode::Assign { name, .. } => {
@@ -15979,7 +15980,7 @@ pub(super) fn touched_globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashMap<String
         }
     }
     // (and the functions whose addresses it takes: `__sf_fn_address("f")`, a function value)
-    fn names(e: &Expr, out: &mut HashSet<String>) {
+    fn names(e: &Expr, out: &mut HashSet<Name>) {
         match e {
             Expr::Variable(v) => {
                 out.insert(v.clone());
@@ -15998,9 +15999,9 @@ pub(super) fn touched_globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashMap<String
     // each function's own: the globals it names, what it calls, whether it calls anything else
     let (program, target) = (cg.functions, cg.d.target);
     let found = crate::fast::parts(nodes, |part| {
-        let mut own: Vec<(&str, HashSet<String>, HashSet<String>, bool)> = Vec::new();
-        let mut taken: HashSet<String> = HashSet::default();
-        let mut away: HashSet<String> = HashSet::default();
+        let mut own: Vec<(&str, HashSet<Name>, HashSet<Name>, bool)> = Vec::new();
+        let mut taken: HashSet<Name> = HashSet::default();
+        let mut away: HashSet<Name> = HashSet::default();
         for node in part {
             let IRNode::Function { name, body, .. } = node else { continue };
             let mut named = HashSet::default();
@@ -16010,7 +16011,7 @@ pub(super) fn touched_globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashMap<String
             each_call(body, &mut |called| {
                 let called = callee_of(program, target, called);
                 if !calls.contains(called) {
-                    calls.insert(called.to_string());
+                    calls.insert(Name::from(called));
                 }
             });
             // (a function named but not called: its address is kept)
@@ -16018,32 +16019,32 @@ pub(super) fn touched_globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashMap<String
             // (one made ahead that only others made ahead name: it's not in the program, what it touches is)
             if crate::ready::stands_in(body) {
                 let absent = named.iter().filter(|n| !functions.contains(n.as_str())).filter_map(|n| crate::ready::library(n));
-                away.extend(absent.flat_map(|ready| ready.touches().filter_map(|v| symbols.get(v).map(|s| s.to_string())).collect::<Vec<_>>()));
+                away.extend(absent.flat_map(|ready| ready.touches().filter_map(|v| symbols.get(v).map(|s| s.to_string())).collect::<Vec<_>>()).map(Name::from));
             }
             let other = calls.iter().any(|c| !functions.contains(c.as_str()));
-            let mut globals: HashSet<String> = named.iter().filter_map(|n| symbols.get(n.as_str()).map(|s| s.to_string())).collect();
-            globals.extend(crate::incremental::of_stub("touched", name).iter().flat_map(|all| all.split_whitespace()).map(str::to_string));
+            let mut globals: HashSet<Name> = named.iter().filter_map(|n| symbols.get(n.as_str()).map(|s| s.to_string())).map(Name::from).collect();
+            globals.extend(crate::incremental::of_stub("touched", name).iter().flat_map(|all| all.split_whitespace()).map(str::to_string).map(Name::from));
             own.push((name.as_str(), globals, calls, other));
         }
         (own, taken, away)
     });
-    let mut own: Vec<(&str, HashSet<String>, HashSet<String>, bool)> = Vec::new();
-    let mut taken: HashSet<String> = HashSet::default();
-    let mut elsewhere: HashSet<String> = HashSet::default();
+    let mut own: Vec<(&str, HashSet<Name>, HashSet<Name>, bool)> = Vec::new();
+    let mut taken: HashSet<Name> = HashSet::default();
+    let mut elsewhere: HashSet<Name> = HashSet::default();
     for (o, t, a) in found {
         own.extend(o);
         taken.extend(t);
         elsewhere.extend(a);
     }
     if own.iter().any(|(_, _, calls, _)| calls.contains("__sf_blocks_shared")) {
-        let all: HashSet<String> = symbols.values().map(|s| s.to_string()).collect();
+        let all: HashSet<Name> = symbols.values().map(|s| s.to_string()).map(Name::from).collect();
         return (own.iter().map(|(name, ..)| (cg.d.function_symbol(name), all.clone())).collect(), all);
     }
-    let mut touched: HashMap<&str, HashSet<String>> = own.iter().map(|(name, globals, ..)| (*name, globals.clone())).collect();
+    let mut touched: HashMap<&str, HashSet<Name>> = own.iter().map(|(name, globals, ..)| (*name, globals.clone())).collect();
     loop {
         let mut changed = false;
         for (name, _, calls, other) in &own {
-            let mut more: HashSet<String> = calls.iter().filter_map(|c| touched.get(c.as_str())).flatten().cloned().collect();
+            let mut more: HashSet<Name> = calls.iter().filter_map(|c| touched.get(c.as_str())).flatten().cloned().collect();
             if *other {
                 more.extend(elsewhere.iter().cloned());
             }
@@ -16061,7 +16062,7 @@ pub(super) fn touched_globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashMap<String
             break;
         }
     }
-    let touched = crate::incremental::settle_touched(touched.into_iter().map(|(name, globals)| (name.to_string(), globals)).collect());
+    let touched = crate::incremental::settle_touched(touched.into_iter().map(|(name, globals)| (name.into(), globals)).collect());
     let elsewhere = crate::incremental::settle_touched_elsewhere(elsewhere);
     let by_symbol = touched.into_iter().map(|(name, globals)| (cg.d.function_symbol(&name), globals)).collect();
     (by_symbol, elsewhere)
@@ -16159,7 +16160,7 @@ fn still_read(f: &Func, places: &[(usize, i64, i64)]) -> Vec<Vec<bool>> {
 /// the loop's body is neither. Loops inside others first, so the reads and writes before and after them can go on
 /// out. With `only`, only those places in the frame (and no global), each with the value kept there, whose kind its register
 /// is of (an `f32` as it is: see `singles`). The registers it makes.
-fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, HashSet<String>>, HashSet<String>), only: Option<&HashMap<usize, V>>) -> Vec<V> {
+fn promote(f: &mut Func, private: &HashSet<Name>, touched: &(HashMap<String, HashSet<Name>>, HashSet<Name>), only: Option<&HashMap<usize, V>>) -> Vec<V> {
     let escaping = escaping_places(f);
     let mut made = Vec::new();
     // (the ways into each block, looked for again only once a loop was changed)
@@ -16196,7 +16197,7 @@ fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, H
             continue;
         }
         let key = |addr: &Addr| match addr {
-            Addr { base: Base::Symbol(s), index: None, disp: 0 } if private.contains(s) && only.is_none() => Some(Kept::Global(s.clone())),
+            Addr { base: Base::Symbol(s), index: None, disp: 0 } if private.contains(s.as_str()) && only.is_none() => Some(Kept::Global(s.clone())),
             Addr { base: Base::Slot(slot), index: None, disp } if !escaping.contains(slot) && only.is_none_or(|only| only.contains_key(slot)) => Some(Kept::Frame(*slot, *disp)),
             _ => None,
         };
@@ -16215,7 +16216,7 @@ fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, H
         };
         let (mut calls, mut vector) = (false, false);
         // (the globals the loop's calls may read or change)
-        let mut reached: HashSet<&String> = HashSet::default();
+        let mut reached: HashSet<&Name> = HashSet::default();
         // (how often each is read or written in the loop, and those written)
         let mut accesses: HashMap<Kept, usize> = HashMap::default();
         let mut stored: HashSet<Kept> = HashSet::default();
@@ -16236,7 +16237,7 @@ fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, H
                     passed.extend(from_frame.iter().flatten().map(|(slot, ..)| *slot));
                 }
                 if let Ins::Call { symbol, .. } = ins {
-                    reached.extend(touched.0.get(symbol).unwrap_or(&touched.1));
+                    reached.extend(touched.0.get(symbol.as_str()).unwrap_or(&touched.1));
                 }
                 match ins {
                     Ins::Call { .. } | Ins::Params(_) => calls = true,
@@ -16279,7 +16280,7 @@ fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, H
         let mut kept: Vec<(Kept, u8, bool)> = kept.into_iter().filter_map(|(k, how)| how.map(|(size, float)| (k, size, float))).collect();
         kept.retain(|(k, ..)| match k {
             // (one no call in the loop can read or change)
-            Kept::Global(symbol) => !calls || !reached.contains(symbol),
+            Kept::Global(symbol) => !calls || !reached.contains(&Name::from(symbol)),
             Kept::Frame(slot, _) => !other_ways.contains(slot) && !passed.contains(slot),
         });
         // (a double's place where all the loop does is write a 0 there, as 8 bytes: not a whole number's)
@@ -18735,7 +18736,7 @@ fn same_blocks(f: &mut Func) {
         return;
     }
     loop {
-        let mut first: HashMap<String, B> = HashMap::default();
+        let mut first: HashMap<Name, B> = HashMap::default();
         let mut instead: HashMap<B, B> = HashMap::default();
         for &b in &f.order[1..] {
             let block = &f.blocks[b];
@@ -18743,12 +18744,12 @@ fn same_blocks(f: &mut Func) {
                 continue;
             }
             let key = format!("{:?}|{:?}", block.ins, block.term);
-            match first.get(&key) {
+            match first.get(key.as_str()) {
                 Some(&kept) => {
                     instead.insert(b, kept);
                 }
                 None => {
-                    first.insert(key, b);
+                    first.insert(key.into(), b);
                 }
             }
         }
@@ -19106,7 +19107,7 @@ enum Known {
     /// arithmetic on floats, in a function that calls Surf's math (what it's called with, twice)
     FBin(FOp, bool, V, V),
     /// a call of one of Surf's math functions
-    Math(String, Vec<Op>),
+    Math(Name, Vec<Op>),
     /// a float number, in such a function
     FNumber(u64),
     /// a float divided by a number (and whether they're 4 bytes), the float read for nothing else (see `reuse`)
@@ -19357,7 +19358,7 @@ fn reuse(f: &mut Func) {
                 Ins::FBin { op: FOp::Div, a, b: by, single, .. } if float_numbers.get(by).is_some_and(|bits| divided.contains_key(&(*a, *bits, *single))) => Some(Known::FDivBy(*single, *a, float_numbers[by])),
                 Ins::FBin { op, a, b, single, .. } if math => Some(Known::FBin(*op, *single, *a, *b)),
                 Ins::FConst { bits, .. } if math => Some(Known::FNumber(*bits)),
-                Ins::Call { symbol, args, .. } if ins.math() => Some(Known::Math(symbol.clone(), args.iter().map(|(a, _)| *a).collect())),
+                Ins::Call { symbol, args, .. } if ins.math() => Some(Known::Math(symbol.as_str().into(), args.iter().map(|(a, _)| *a).collect())),
                 _ => None,
             };
             let defs = ins.defs();
@@ -25692,7 +25693,7 @@ fn new_and_empty(f: &mut Func) -> bool {
 }
 
 /// Make function `name`'s code (see the top of this file). It must be `supported`.
-pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) {
+pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], return_type: &Type, body: &[IRNode]) {
     let os = cg.d.target.os;
     let windows = os == Os::Windows;
 
@@ -25793,7 +25794,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     if sines_and_cosines(&mut f) {
         let name = runtime::shared_symbol("sincos", cg.d.target, cg.cpu);
         if !cg.c_functions.contains(&name) {
-            cg.c_functions.push(name);
+            cg.c_functions.push(name.into());
         }
     }
     // (with each value read once, tests of the same register are seen to be the same)
@@ -26042,7 +26043,7 @@ mod tests {
         // (each by one instruction, with nothing ready for a wrong index)
         assert!(sum.iter().any(|l| l.contains("*4]")) && !sum.iter().any(|l| l.starts_with("lea ") && l.contains("lit")), "{sum:#?}");
         let part = read("fn main() { let xs: list[u64] = []; for i in 0..100 { xs.push((100 - i) as u64); } xs.sort(); print(xs[0]); }", "list_sort_part_of_u64_");
-        let halves = |of: &[String]| matches!(of, [a, b] if a.starts_with("mov dword") && b.starts_with("mov ") && b.contains("dword [") && b.contains("+4]"));
+        let halves = |of: &[Name]| matches!(of, [a, b] if a.starts_with("mov dword") && b.starts_with("mov ") && b.contains("dword [") && b.contains("+4]"));
         assert!(part.iter().any(|l| l.contains("qword [")) && !part.windows(2).any(halves), "{part:#?}");
     }
 

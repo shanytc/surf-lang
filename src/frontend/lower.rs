@@ -39,7 +39,7 @@ use super::{Data, Expr, Heap, IRNode, Literal, Local, Part, PrintArg, Token, Typ
 use crate::shared::VAR_NAME_EXTENSION;
 
 /// Function name -> (parameters, return type).
-pub type Functions = HashMap<String, (Vec<(String, Type)>, Type)>;
+pub type Functions = HashMap<Name, (Vec<(Name, Type)>, Type)>;
 
 /// The runtime's functions this uses (see `runtime.sf`).
 pub const COPY: &str = "__sf_copy";
@@ -168,7 +168,7 @@ fn each_statement(nodes: &[IRNode], f: &mut impl FnMut(&IRNode)) {
 
 /// The bodies of the runtime's functions in `nodes` (those written in its source) taken out, and these by their
 /// functions' names: see `runtime_back`.
-fn runtime_aside(mut nodes: Vec<IRNode>) -> (Vec<IRNode>, HashMap<String, Vec<IRNode>>) {
+fn runtime_aside(mut nodes: Vec<IRNode>) -> (Vec<IRNode>, HashMap<Name, Vec<IRNode>>) {
     let mut aside = HashMap::default();
     for node in &mut nodes {
         if let IRNode::Function { name, body, .. } = node
@@ -181,7 +181,7 @@ fn runtime_aside(mut nodes: Vec<IRNode>) -> (Vec<IRNode>, HashMap<String, Vec<IR
 }
 
 /// `nodes` with the bodies `runtime_aside` took out where they were.
-fn runtime_back(mut nodes: Vec<IRNode>, mut aside: HashMap<String, Vec<IRNode>>) -> Vec<IRNode> {
+fn runtime_back(mut nodes: Vec<IRNode>, mut aside: HashMap<Name, Vec<IRNode>>) -> Vec<IRNode> {
     for node in &mut nodes {
         if let IRNode::Function { name, body, .. } = node
             && let Some(own) = aside.remove(name)
@@ -198,20 +198,20 @@ fn runtime_back(mut nodes: Vec<IRNode>, mut aside: HashMap<String, Vec<IRNode>>)
 const BIG: usize = 8000;
 
 /// A function's name, what it takes and what it gives.
-type Signature = (String, (Vec<(String, Type)>, Type));
+type Signature = (Name, (Vec<(Name, Type)>, Type));
 
 /// The functions of the libraries' made ahead that lowered program `out` comes to call, put where they were left out, or
 /// added: with their own bodies, or with what stands for them (see `ready::Function::node`). The others, which nothing calls,
 /// stay as they are. What's said of the numbers those added take is added to `wide` (see `by_value::written`).
 fn put_ahead(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>) {
-    let mut places: HashMap<String, usize> = HashMap::default();
-    let mut todo: Vec<String> = Vec::new();
+    let mut places: HashMap<Name, usize> = HashMap::default();
+    let mut todo: Vec<Name> = Vec::new();
     for (i, node) in out.iter().enumerate() {
         let IRNode::Function { name, body, .. } = node else { continue };
         if super::optimize::called_without(body).is_none() {
             super::optimize::names(body, &mut |name| {
                 if name.starts_with("__sf_") || super::libraries::function(name) {
-                    todo.push(name.to_string());
+                    todo.push(name.into());
                 }
             });
         }
@@ -219,8 +219,8 @@ fn put_ahead(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>) {
             places.insert(name.clone(), i);
         }
     }
-    let known: HashSet<String> = out.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.clone()) } else { None }).collect();
-    let mut done: HashSet<String> = HashSet::default();
+    let known: HashSet<Name> = out.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.clone()) } else { None }).collect();
+    let mut done: HashSet<Name> = HashSet::default();
     while let Some(name) = todo.pop() {
         if !done.insert(name.clone()) || known.contains(&name) && !places.contains_key(&name) {
             continue;
@@ -234,7 +234,7 @@ fn put_ahead(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>) {
             }
         }
         if ready.is_own() {
-            todo.extend(ready.needs().map(str::to_string));
+            todo.extend(ready.needs().map(str::to_string).map(Name::from));
         }
     }
 }
@@ -242,7 +242,7 @@ fn put_ahead(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>) {
 /// The runtime's functions that lowered program `out` comes to call, where they're without their bodies (see
 /// `runtime::heads`), read and lowered on their own: their types are all written, so what the program does changes
 /// nothing in them. Gives what's said of what they print (see `small_c::Printed`).
-fn write_runtime(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>, defs: &Defs, pointer: i64, small: bool, copies: Copies) -> Vec<String> {
+fn write_runtime(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>, defs: &Defs, pointer: i64, small: bool, copies: Copies) -> Vec<Name> {
     use super::runtime;
     // (another thread may have what's the first one's to free: every function of it is made for the program. And a big
     // program is built again from what's left of it, which has all its functions)
@@ -302,7 +302,7 @@ fn write_runtime(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>, defs: &Defs, 
     let called: HashSet<&str> = wanted.iter().filter_map(|name| runtime::fact(name)).flat_map(|f| f.calls(pointer)).filter(|name| !wanted.contains(name)).collect();
     for name in called {
         if let Some(head @ IRNode::Function { params, return_type, .. }) = &runtime::fact(name).map(|f| f.head(name)) {
-            signatures.insert(name.to_string(), (params.clone(), return_type.clone()));
+            signatures.insert(name.into(), (params.clone(), return_type.clone()));
             nodes.push(head.clone());
         }
     }
@@ -312,7 +312,7 @@ fn write_runtime(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>, defs: &Defs, 
     if super::threads::starts_threads(out) {
         super::threads::counting_atomic(&mut written);
     }
-    let mut bodies: HashMap<String, IRNode> = HashMap::default();
+    let mut bodies: HashMap<Name, IRNode> = HashMap::default();
     for node in written {
         if let IRNode::Function { name, .. } = &node
             && wanted.contains(name.as_str())
@@ -332,7 +332,7 @@ fn write_runtime(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>, defs: &Defs, 
         crate::ready::runtime_lowered(out.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if wanted.contains(name.as_str()))));
     }
     crate::fast::done("lowering: those lowered");
-    [crate::small_c::UNKNOWN_FORMAT, crate::small_c::FLOATS].iter().filter(|name| functions.contains_key(**name)).map(|name| name.to_string()).collect()
+    [crate::small_c::UNKNOWN_FORMAT, crate::small_c::FLOATS].iter().filter(|name| functions.contains_key(**name)).map(|name| name.to_string()).map(Name::from).collect()
 }
 
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
@@ -390,7 +390,7 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
     let mut made_collection = false;
     // (and each function made of a lambda, with the variables the lambda captured: what `#closure(...)` lists
     // after the function's name)
-    let mut closures: HashMap<String, Vec<String>> = HashMap::default();
+    let mut closures: HashMap<Name, Vec<Name>> = HashMap::default();
     let ways = crate::fast::parts(&nodes, |part| {
         let mut set_ways = [false; 4];
         let mut made_collection = false;
@@ -452,7 +452,7 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
         fitting: HashMap::default(),
         array_functions: HashMap::default(),
         by_value: HashSet::default(),
-        func: String::new(),
+        func: String::new().into(),
         temps: Vec::new(),
         pointer_params: HashSet::default(),
         sret: None,
@@ -481,7 +481,7 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
         global_order: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
         borrowing: false,
         empty_first: Vec::new(),
-        here: String::new(),
+        here: String::new().into(),
         nonnull: HashSet::default(),
         addressed: HashSet::default(),
         lone_return: false,
@@ -508,10 +508,10 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
     // out of `GLOBALS_FUNCTION`
     let constants = constant_globals(&mut l, &nodes, &types);
     let written = if program && !constants.is_empty() { crate::incremental::settle_names("written globals", written_globals(&nodes, &constants, &types)) } else { HashSet::default() };
-    let kept: Vec<String> = constants.keys().filter(|name| !written.contains(*name)).map(|name| format!("{FIXED}{name}")).collect();
+    let kept: Vec<Name> = constants.keys().filter(|name| !written.contains((*name).as_str())).map(|name| format!("{FIXED}{name}")).map(Name::from).collect();
     // a global declared without a value that's a new one of its type when it has none (a list,
     // a `Lock`: `std::mutex m;`): made where the program starts
-    let given: HashSet<&String> = nodes
+    let given: HashSet<&Name> = nodes
         .iter()
         .filter_map(|n| match n {
             IRNode::Function { name, body, .. } if name == GLOBALS_FUNCTION => Some(body.iter().filter_map(|s| match s {
@@ -548,10 +548,10 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
             IRNode::Function { name, params, return_type, body } => {
                 if pointer == 8 {
                     let kind = |ty: Ty| if matches!(ty, Ty::I64 | Ty::U64) { ty.declared() } else { Type::Void };
-                    let given: Vec<(String, Type)> = params.iter().map(|(p, _)| (p.clone(), kind(types.var(&param_var(name, p))))).collect();
+                    let given: Vec<(Name, Type)> = params.iter().map(|(p, _)| (p.clone(), kind(types.var(&param_var(name, p))))).collect();
                     let gives = kind(types.returns(name));
                     if gives != Type::Void || given.iter().any(|(_, ty)| *ty != Type::Void) {
-                        wide.push((super::by_value::written(name), (given, gives)));
+                        wide.push((super::by_value::written(name).into(), (given, gives)));
                     }
                 }
                 let kept: Vec<IRNode>;
@@ -570,7 +570,7 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
                     && functions.contains_key(GLOBALS_FUNCTION)
                     && let IRNode::Function { body, .. } = &mut function
                 {
-                    body.insert(0, IRNode::Call { name: GLOBALS_FUNCTION.to_string(), args: Vec::new() });
+                    body.insert(0, IRNode::Call { name: GLOBALS_FUNCTION.into(), args: Vec::new() });
                 }
                 // (and before that, as a global may read them, the program's arguments are kept)
                 if name == "main"
@@ -579,9 +579,9 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
                     && params.is_empty()
                 {
                     let given = [("__sf_count", Type::Int), ("__sf_texts", Type::Pointer(Box::new(bytes())))];
-                    let args = given.iter().map(|(param, _)| Expr::Variable(param_var("main", param))).collect();
-                    params.extend(given.map(|(param, ty)| (param.to_string(), ty)));
-                    body.insert(0, IRNode::Call { name: KEEP_ARGUMENTS.to_string(), args });
+                    let args = given.iter().map(|(param, _)| Expr::Variable(param_var("main", param).into())).collect();
+                    params.extend(given.map(|(param, ty)| (param.into(), ty)));
+                    body.insert(0, IRNode::Call { name: KEEP_ARGUMENTS.into(), args });
                 }
                 out.push(function);
             }
@@ -627,12 +627,12 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
             continue;
         };
         let name = function_wrapper(&function);
-        let args = params.iter().map(|(p, _)| Expr::Variable(param_var(&name, p))).collect();
+        let args = params.iter().map(|(p, _)| Expr::Variable(param_var(&name, p).into())).collect();
         let called = call(&function, args);
         let body = if return_type == Type::Void { vec![statement(called)] } else { vec![IRNode::Return(Some(called))] };
-        let mut all = vec![("__sf_env".to_string(), bytes())];
+        let mut all = vec![("__sf_env".into(), bytes())];
         all.extend(params);
-        l.generated.push(IRNode::Function { name, params: all, return_type, body });
+        l.generated.push(IRNode::Function { name: name.into(), params: all, return_type, body });
     }
     // a lambda given to C: the function C calls, which takes what the lambda does and calls
     // the lambda's function with no value of its own
@@ -644,16 +644,16 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
             continue;
         };
         let name = format!("__sf_c{function}");
-        let own: Vec<(String, Type)> = params.into_iter().skip(1).collect();
+        let own: Vec<(Name, Type)> = params.into_iter().skip(1).collect();
         let mut args = vec![cast(int(0), bytes())];
-        args.extend(own.iter().map(|(p, _)| Expr::Variable(param_var(&name, p))));
+        args.extend(own.iter().map(|(p, _)| Expr::Variable(param_var(&name, p).into())));
         let called = call(&function, args);
         let body = if return_type == Type::Void { vec![statement(called)] } else { vec![IRNode::Return(Some(called))] };
-        l.generated.push(IRNode::Function { name, params: own, return_type, body });
+        l.generated.push(IRNode::Function { name: name.into(), params: own, return_type, body });
     }
     // (a `defaultdict` or `OrderedDict` made: said for what's done after lowering, see `makes_collections`)
     if made_collection {
-        l.generated.push(IRNode::Function { name: COLLECTIONS_MADE.to_string(), params: Vec::new(), return_type: Type::Void, body: Vec::new() });
+        l.generated.push(IRNode::Function { name: COLLECTIONS_MADE.into(), params: Vec::new(), return_type: Type::Void, body: Vec::new() });
     }
     out.append(&mut l.generated);
     // text written in the code that's used as a string: data, with a string's header before it
@@ -669,10 +669,10 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
     if program && crate::ready::making() {
         crate::ready::lowered(&out, &wide);
     }
-    said.extend(printed.names());
+    said.extend(printed.names().into_iter().map(Name::from));
     said.extend(if program { kept } else { Vec::new() });
     if program && crate::incremental::settle_flag("raw bytes", defs.raw_bytes) {
-        said.push(RAW_BYTES.to_string());
+        said.push(RAW_BYTES.into());
     }
     let functions = out
         .iter()
@@ -697,22 +697,22 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
 struct Layout {
     size: i64,
     align: i64,
-    offsets: HashMap<String, i64>,
+    offsets: HashMap<Name, i64>,
 }
 
 /// What a struct literal's function is made from: the struct, and the field set by each argument.
-type LiteralKey = (String, Vec<usize>, Vec<usize>);
+type LiteralKey = (Name, Vec<usize>, Vec<usize>);
 
 /// A piece of a `print` being put together (see `Lowering::print`).
 #[derive(Debug, Clone)]
 enum Seg {
     Text(String),
     /// a placeholder (as written, `{}` or `{:.2}`) and its value
-    Hole(String, Expr),
+    Hole(Name, Expr),
     /// the struct a trait view (at this address) sees, which is known only while running
-    View(Expr, String),
+    View(Expr, Name),
     /// a value (at this address) of an enum with data: its variant is known only while running
-    Enum(Expr, String),
+    Enum(Expr, Name),
     /// the values of an array (at this address), each shown in `hole` if it has decimals or a
     /// width: printed one at a time, in a loop
     Array { at: Expr, elem: Ty, len: usize, hole: Option<Hole> },
@@ -745,28 +745,28 @@ struct Lowering<'a> {
     small: bool,
     types: &'a Types,
     pointer: i64,
-    layouts: HashMap<String, Layout>,
+    layouts: HashMap<Name, Layout>,
     /// functions made along the way
     generated: Vec<IRNode>,
-    made: HashSet<String>,
-    literals: HashMap<LiteralKey, String>,
+    made: HashSet<Name>,
+    literals: HashMap<LiteralKey, Name>,
     /// the structs that fit each trait
-    fitting: HashMap<String, Vec<String>>,
+    fitting: HashMap<Name, Vec<Name>>,
     /// generated functions for arrays, by what they're for
-    array_functions: HashMap<String, String>,
+    array_functions: HashMap<Name, Name>,
     /// The functions making a struct or an array from values that are all numbers (see
     /// `copy_into`)
-    by_value: HashSet<String>,
+    by_value: HashSet<Name>,
     // the function being lowered:
-    func: String,
+    func: Name,
     /// hidden variables: areas for temporary structs, and values `print` keeps
     temps: Vec<Local>,
     /// parameters that hold a struct's address (structs passed by value, and `self`)
-    pointer_params: HashSet<String>,
+    pointer_params: HashSet<Name>,
     /// the parameter holding where a returned struct goes
-    sret: Option<String>,
+    sret: Option<Name>,
     /// the struct the function returns, made where the caller wants it (see `returned_in_place`)
-    in_place: Option<String>,
+    in_place: Option<Name>,
     /// what the function returns
     returns: Ty,
     /// the variables to clean up (whose values have destructors) of each scope (a function's
@@ -774,7 +774,7 @@ struct Lowering<'a> {
     drop_scopes: Vec<DropScope>,
     /// each variable to clean up: the hidden variable saying it still holds its value (it's
     /// cleared when the value is moved out, and set when one is assigned)
-    flags: HashMap<String, String>,
+    flags: HashMap<Name, Name>,
     /// statements to run before and after the statement being lowered: clearing the flags of
     /// variables moved out of, and cleaning up temporary values
     before: Vec<IRNode>,
@@ -789,35 +789,35 @@ struct Lowering<'a> {
     holds: usize,
     hold_count: usize,
     /// text written in the code that's used as a string: the global holding each (see `string_literal`)
-    texts: HashMap<String, String>,
+    texts: HashMap<Name, Name>,
     /// text written in the code that's a short string: the data that holds its value
-    shorts: HashMap<String, String>,
+    shorts: HashMap<Name, Name>,
     text_data: Vec<Local>,
     /// the program's functions used as values: each gets an object (data) and a function that
     /// takes the object first, as every function called through a value does
-    function_values: Vec<String>,
+    function_values: Vec<Name>,
     /// lambdas given to C functions: each gets a function that C can call (see `c_function`)
-    c_lambdas: Vec<String>,
+    c_lambdas: Vec<Name>,
     /// the list an array about to be lowered is wanted as (`List<int>`), where that's known: an
     /// empty `[]` doesn't say what it holds
-    list_wanted: Option<String>,
+    list_wanted: Option<Name>,
     /// each function made of a lambda: the variables of the function around it that it uses
-    closures: HashMap<String, Vec<String>>,
+    closures: HashMap<Name, Vec<Name>>,
     /// what each `defer` runs, lowered where it's written, by the name it has among the
     /// variables its scope cleans up (see `clean_up`)
-    deferred: HashMap<String, Vec<IRNode>>,
+    deferred: HashMap<Name, Vec<IRNode>>,
     /// string variables declared by the statement just before the one that gives them their first
     /// value (`let s = ...`): nothing to let go of there
-    unset: HashSet<String>,
+    unset: HashSet<Name>,
     /// in what's read before something that calls the program's functions is worked out (see `before`)
     ahead: bool,
     /// arrays declared by the statement just before the one that gives them values written out
     /// that fill them whole (`let a = [0; 12]`, see `fills_whole`): not cleared first
-    filled: HashSet<String>,
+    filled: HashSet<Name>,
     /// the program's global variables
-    globals: HashSet<String>,
+    globals: HashSet<Name>,
     /// the same, in the order they're declared
-    global_order: Vec<String>,
+    global_order: Vec<Name>,
     /// set while a `for` loop's variable is given each value: a look at it, not a copy that holds
     /// its strings once more
     borrowing: bool,
@@ -826,25 +826,25 @@ struct Lowering<'a> {
     empty_first: Vec<IRNode>,
     /// where the statement being lowered is written (the parser says, before each): what a
     /// null pointer used in it reports
-    here: String,
+    here: Name,
     /// the function's pointer variables known not to be null where the statement being lowered
     /// is: they've been used (and so checked), or a condition around says so
-    nonnull: HashSet<String>,
+    nonnull: HashSet<Name>,
     /// the function's variables whose address is taken somewhere in it (`&p`): what's known of
     /// one lasts no longer than the statement, since it can change through that address
-    addressed: HashSet<String>,
+    addressed: HashSet<Name>,
     /// whether the function being lowered is one `return` and no more: its value is left whole,
     /// so that it can be put where the function is called (see `optimize`)
     lone_return: bool,
     /// the functions lent some of their struct parameters, and which (see `lending`)
-    lends: HashMap<String, Vec<bool>>,
+    lends: HashMap<Name, Vec<bool>>,
     /// the methods that only read `self` (see `lending`)
-    self_readers: HashSet<String>,
+    self_readers: HashSet<Name>,
     /// functions that only work out a value (see `lending::still`)
-    still: HashSet<String>,
+    still: HashSet<Name>,
     /// struct variables that only hold strings, declared just before the statement that gives
     /// them their first value: there's nothing in them to clean up first
-    fresh: HashSet<String>,
+    fresh: HashSet<Name>,
     /// what loops' variables see in their lists, or hold (see `loop_loans`)
     loans: std::sync::Arc<super::loop_loans::Loans>,
     /// whether a function of the program's may keep a pointer it's given (see `last_use`)
@@ -951,14 +951,14 @@ use lent::Lent;
 /// A scope's variables to clean up, newest last.
 #[derive(Clone)]
 struct DropScope {
-    owned: Vec<(String, Ty)>,
+    owned: Vec<(Name, Ty)>,
     /// a loop's body (where `break` and `continue` leave)
     is_loop: bool,
 }
 
 /// `true` or `false`, for the bool `value` (1 or 0): how `print` shows one.
 fn bool_text(value: Expr) -> Expr {
-    let text = |word: &str| Part::new(Expr::Literal(Literal::String(word.to_string())));
+    let text = |word: &str| Part::new(Expr::Literal(Literal::String(word.into())));
     Expr::Ternary { cond: Part::new(value), then: text("true"), otherwise: text("false") }
 }
 
@@ -1077,7 +1077,7 @@ fn int(n: i64) -> Expr {
 }
 
 fn call(name: &str, args: Vec<Expr>) -> Expr {
-    Expr::Call { name: name.to_string(), args }
+    Expr::Call { name: name.into(), args }
 }
 
 fn bin(left: Expr, op: Token, right: Expr) -> Expr {
@@ -1113,10 +1113,10 @@ fn statement(e: Expr) -> IRNode {
 }
 
 /// The struct of a list of type `ty` (`List<int>`), if it's one (see `lists.sf`).
-fn list_name(ty: &Ty) -> Option<String> {
+fn list_name(ty: &Ty) -> Option<Name> {
     match ty {
         Ty::Cell(inner) => match &**inner {
-            Ty::Struct(name) if name.starts_with("List<") => Some(name.to_string()),
+            Ty::Struct(name) if name.starts_with("List<") => Some(name.as_str().into()),
             _ => None,
         },
         _ => None,
@@ -1134,10 +1134,10 @@ fn frozen(segs: &mut [Seg]) {
 }
 
 /// The struct a counted place of type `ty` holds (a list's, a `WaitGroup`'s), if it's one.
-pub(super) fn shared_name(ty: &Ty) -> Option<String> {
+pub(super) fn shared_name(ty: &Ty) -> Option<Name> {
     match ty {
         Ty::Cell(inner) => match &**inner {
-            Ty::Struct(name) => Some(name.to_string()),
+            Ty::Struct(name) => Some(name.as_str().into()),
             _ => None,
         },
         _ => None,
@@ -1205,7 +1205,7 @@ fn param_var(func: &str, param: &str) -> String {
 /// no such string.
 fn enum_strings(e: &Expr, name: &str) -> Option<Expr> {
     match e {
-        Expr::Literal(Literal::String(text)) => Some(Expr::Variant { enum_name: name.to_string(), variant: text.clone(), args: Vec::new() }),
+        Expr::Literal(Literal::String(text)) => Some(Expr::Variant { enum_name: name.into(), variant: text.clone(), args: Vec::new() }),
         Expr::At { expr, .. } => enum_strings(expr, name),
         Expr::Ternary { cond, then, otherwise } => {
             let (a, b) = (enum_strings(then, name), enum_strings(otherwise, name));
@@ -1222,7 +1222,7 @@ fn enum_strings(e: &Expr, name: &str) -> Option<Expr> {
 }
 
 /// The text of a string written in the code, if `e` is one.
-fn written_text(e: &Expr) -> Option<&String> {
+fn written_text(e: &Expr) -> Option<&Name> {
     match e {
         Expr::Literal(Literal::String(text)) => Some(text),
         Expr::At { expr, .. } => written_text(expr),
@@ -1370,8 +1370,8 @@ fn is_nothing(e: &Expr) -> bool {
 
 /// The variables whose address `stmts` take (`&p`), added to `found`: not where it's only to read what's in the
 /// variable there and then, as the libraries do with a string's value (`*(&s as **u8)`, `__sf_str_bytes(&s as **u8)`).
-fn addressed(stmts: &[IRNode], found: &mut HashSet<String>) {
-    fn any(e: &Expr, found: &mut HashSet<String>) {
+fn addressed(stmts: &[IRNode], found: &mut HashSet<Name>) {
+    fn any(e: &Expr, found: &mut HashSet<Name>) {
         if let Expr::Unary { op: Token::Ampersand, expr } = e
             && let Expr::Variable(v) = &**expr
         {
@@ -1388,7 +1388,7 @@ fn addressed(stmts: &[IRNode], found: &mut HashSet<String>) {
             _ => false,
         }
     }
-    fn expr(e: &Expr, found: &mut HashSet<String>) {
+    fn expr(e: &Expr, found: &mut HashSet<Name>) {
         match e {
             Expr::Unary { op: Token::Star, expr } if of_variable(expr) => {}
             Expr::Call { name, args } if name == "__sf_str_bytes" && args.iter().all(of_variable) => {}
@@ -1436,7 +1436,7 @@ fn addressed(stmts: &[IRNode], found: &mut HashSet<String>) {
 fn check_root(pointer: &mut Expr, v: &str, at: &Expr) -> bool {
     match pointer {
         Expr::Variable(name) if name == v => {
-            *pointer = call(NONNULL, vec![Expr::Variable(v.to_string()), at.clone()]);
+            *pointer = call(NONNULL, vec![Expr::Variable(v.into()), at.clone()]);
             true
         }
         // (checked already, where the pointer inside was lowered: `p[i]` is `*(p + i)`)
@@ -1477,7 +1477,7 @@ fn binds_in(e: &Expr, var: &str) -> bool {
 /// The null checks of variables that working `e` (lowered) out surely makes, added to `found`
 /// with where each is written: not those in what may be skipped (the right of `&&` and `||`, the
 /// sides of `? :`).
-fn sure_checks(e: &Expr, found: &mut Vec<(String, Expr)>) {
+fn sure_checks(e: &Expr, found: &mut Vec<(Name, Expr)>) {
     match e {
         Expr::Call { name, args } if name == NONNULL && args.len() == 2 => match &args[0] {
             Expr::Variable(v) => {
@@ -1500,7 +1500,7 @@ fn sure_checks(e: &Expr, found: &mut Vec<(String, Expr)>) {
 }
 
 /// `e` (lowered) without its null checks of the variables `checked`: those were made before.
-fn unchecked(e: &mut Expr, checked: &[String]) {
+fn unchecked(e: &mut Expr, checked: &[Name]) {
     if let Expr::Call { name, args } = e
         && name == NONNULL
         && let [Expr::Variable(v), _] = &args[..]
@@ -1563,7 +1563,7 @@ impl Lowering<'_> {
         }
         if let Some(def) = self.defs.enum_def(strukt).cloned() {
             let layout = self.enum_layout(&def);
-            self.layouts.insert(strukt.to_string(), layout.clone());
+            self.layouts.insert(strukt.into(), layout.clone());
             return layout;
         }
         let def = self.defs.strukt(strukt).unwrap_or_else(|| panic!("no struct `{strukt}`")).clone();
@@ -1580,7 +1580,7 @@ impl Lowering<'_> {
         // (an empty struct takes a byte, as in C++, so pointers to them step)
         let size = ((offset + align - 1) / align * align).max(1);
         let layout = Layout { size, align, offsets };
-        self.layouts.insert(strukt.to_string(), layout.clone());
+        self.layouts.insert(strukt.into(), layout.clone());
         layout
     }
 
@@ -1595,14 +1595,14 @@ impl Lowering<'_> {
             }
         }
         let data = (4 + align - 1) / align * align;
-        let mut offsets = HashMap::from_iter([(ENUM_TAG.to_string(), 0)]);
+        let mut offsets = HashMap::from_iter([(Name::from(ENUM_TAG), 0)]);
         let mut size = data;
         for v in &def.variants {
             let mut offset = data;
             for f in &v.fields {
                 let (bytes, a) = self.size_align(&f.ty);
                 offset = (offset + a - 1) / a * a;
-                offsets.insert(structs::variant_field(&v.name, &f.name), offset);
+                offsets.insert(structs::variant_field(&v.name, &f.name).into(), offset);
                 offset += bytes;
             }
             size = size.max(offset);
@@ -1671,8 +1671,8 @@ impl Lowering<'_> {
     fn wide_kept(&mut self, ty: &Ty) -> Expr {
         let name = format!("{}_.n{}{VAR_NAME_EXTENSION}", self.func, self.temps.len() + 1);
         let area = self.area(ty);
-        self.temps.push(Local { name: name.clone(), ty: area, init: None, data: None });
-        address_of(Expr::Variable(name))
+        self.temps.push(Local { name: name.as_str().into(), ty: area, init: None, data: None });
+        address_of(Expr::Variable(name.into()))
     }
 
     /// `a op b` of a signed number of 64 bits at most and a `u64`, for 64-bit targets: a number below 0 is less than any `u64`,
@@ -1845,7 +1845,7 @@ impl Lowering<'_> {
         let mut value = self.expr(e);
         if ty == Ty::U32 {
             // (one past an int's would count from the end)
-            return call("__sf_near_unsigned", vec![value, int(1), Expr::Literal(Literal::String(at.to_string()))]);
+            return call("__sf_near_unsigned", vec![value, int(1), Expr::Literal(Literal::String(at.into()))]);
         }
         if !ty.is_wide() {
             return value;
@@ -1869,7 +1869,7 @@ impl Lowering<'_> {
         let low = |v: Expr| deref(cast(v, pointer_to(Type::Int)));
         let whole = self.converted(low(again.clone()), &Ty::Int, &ty);
         let same = bin(self.wide("cmp", &ty, vec![whole, again, int(1)]), Token::EqualEqual, int(0));
-        call(if ty.is_unsigned() { "__sf_near_unsigned" } else { "__sf_near" }, vec![low(value), same, Expr::Literal(Literal::String(at.to_string()))])
+        call(if ty.is_unsigned() { "__sf_near_unsigned" } else { "__sf_near" }, vec![low(value), same, Expr::Literal(Literal::String(at.into()))])
     }
 
     /// Pointer `base` (lowered, of type `ty`) moved by `by`, a `u32` or a 64-bit (or wider) number: all of it, where a pointer has
@@ -2043,7 +2043,7 @@ impl Lowering<'_> {
             let result = call("pow", vec![base, power]);
             return if *ty == Ty::F32 { cast(result, Type::F32) } else { result };
         }
-        let message = Expr::Literal(Literal::String(format!("error: a whole number to a negative power at {at}\\n")));
+        let message = Expr::Literal(Literal::String(format!("error: a whole number to a negative power at {at}\\n").into()));
         let (base, power) = (self.convert(base, ty), self.convert(power, &Ty::Int));
         if ty.is_wide() {
             let out = self.wide_temp();
@@ -2055,7 +2055,7 @@ impl Lowering<'_> {
 
     /// `left op right` lowered, if a side is a `u32` or a 64-bit number; `at` is where a division
     /// is written.
-    fn number_binary(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&String>) -> Option<Expr> {
+    fn number_binary(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&Name>) -> Option<Expr> {
         let special = |t: &Ty| t.beyond_int();
         let (l, r) = self.types.sides(left, right);
         // `&&` and `||`: whether each side is something other than zero
@@ -2096,7 +2096,7 @@ impl Lowering<'_> {
             let (a, b) = (self.convert(left, &Ty::Int), self.convert(right, &Ty::Int));
             return Some(bin(a, op.clone(), b));
         }
-        let message = Expr::Literal(Literal::String(format!("error: division by zero at {}\\n", at.map_or("", String::as_str))));
+        let message = Expr::Literal(Literal::String(format!("error: division by zero at {}\\n", at.map_or("", |at| at.as_str())).into()));
         let located = |e: Expr| match at {
             Some(at) => Expr::At { expr: Part::new(e), at: at.clone() },
             None => e,
@@ -2263,7 +2263,7 @@ impl Lowering<'_> {
             _ => (10, 0),
         };
         let buffer = self.temp(Type::Array(Box::new(Type::U8), width.max(130) + 2));
-        let out = cast(address_of(Expr::Variable(buffer)), bytes());
+        let out = cast(address_of(Expr::Variable(buffer.into())), bytes());
         let signed = int(i64::from(with_sign));
         if matches!(ty, Ty::I64 | Ty::U64) && base == 10 && width == 0 && flags & 4 == 0 {
             return call("__sf_wide_plain", vec![value, signed, out]);
@@ -2328,9 +2328,9 @@ impl Lowering<'_> {
                     }
                     format!("__sf_c{function}")
                 } else {
-                    function.clone()
+                    function.to_string()
                 };
-                call(FN_ADDRESS, vec![Expr::Literal(Literal::String(code))])
+                call(FN_ADDRESS, vec![Expr::Literal(Literal::String(code.into()))])
             }
             _ => self.expr(a),
         }
@@ -2348,8 +2348,8 @@ impl Lowering<'_> {
             return cast(at, pointer_to(Type::Int));
         }
         let kept = self.temp(pointer_to(Type::Int));
-        self.before.push(IRNode::Assign { name: kept.clone(), value: cast(at, pointer_to(Type::Int)) });
-        Expr::Variable(kept)
+        self.before.push(IRNode::Assign { name: kept.as_str().into(), value: cast(at, pointer_to(Type::Int)) });
+        Expr::Variable(kept.into())
     }
 
     /// `e` as a bool, 1 or 0: whether it's something other than zero (a bool is one already).
@@ -2428,23 +2428,23 @@ impl Lowering<'_> {
 
     /// The structs that fit trait `interface`, in the order they're declared (for a class: it,
     /// and those made from it).
-    fn fitting(&mut self, interface: &str) -> Vec<String> {
+    fn fitting(&mut self, interface: &str) -> Vec<Name> {
         if let Some(found) = self.fitting.get(interface) {
             return found.clone();
         }
         if self.defs.strukt(interface).is_some() {
-            let mut found = vec![interface.to_string()];
+            let mut found = vec![Name::from(interface)];
             found.extend(self.defs.subclasses(interface));
             return found;
         }
-        let found: Vec<String> = self
+        let found: Vec<Name> = self
             .defs
             .structs
             .iter()
             .filter(|s| fit_problems(self.defs, self.types, &s.name, interface).is_empty())
             .map(|s| s.name.clone())
             .collect();
-        self.fitting.insert(interface.to_string(), found.clone());
+        self.fitting.insert(interface.into(), found.clone());
         found
     }
 
@@ -2526,7 +2526,7 @@ impl Lowering<'_> {
         out
     }
 
-    fn function(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> IRNode {
+    fn function(&mut self, name: &str, params: &[(Name, Type)], return_type: &Type, body: &[IRNode]) -> IRNode {
         self.hold_count = 0;
         let lowered = self.function_once(name, params, return_type, body);
         if self.holds == 0 {
@@ -2546,7 +2546,7 @@ impl Lowering<'_> {
     /// The function's hidden places for strings let go of what they hold (where it returns).
     fn release_held(&self) -> Option<IRNode> {
         (self.hold_count > 0).then(|| {
-            let places = cast(address_of(Expr::Variable(self.holds_var())), pointer_to(bytes()));
+            let places = cast(address_of(Expr::Variable(self.holds_var().into())), pointer_to(bytes()));
             statement(call(STR_RELEASE_ALL, vec![places, int(self.hold_count as i64)]))
         })
     }
@@ -2578,10 +2578,10 @@ impl Lowering<'_> {
         out
     }
 
-    fn function_once(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> IRNode {
-        self.func = name.to_string();
+    fn function_once(&mut self, name: &str, params: &[(Name, Type)], return_type: &Type, body: &[IRNode]) -> IRNode {
+        self.func = name.into();
         self.holds = 0;
-        self.here.clear();
+        self.here = Name::default();
         self.nonnull.clear();
         self.addressed.clear();
         addressed(body, &mut self.addressed);
@@ -2599,7 +2599,7 @@ impl Lowering<'_> {
             let var = param_var(name, param);
             let ty = self.types.var(&var);
             if ty.in_memory() {
-                self.pointer_params.insert(var);
+                self.pointer_params.insert(var.into());
                 lowered.push((param.clone(), pointer_to(self.area(&ty))));
             } else if mentions_record(&ty) {
                 lowered.push((param.clone(), self.lower_type(&ty.declared())));
@@ -2625,21 +2625,21 @@ impl Lowering<'_> {
                 // does nothing; one with a destructor, only while it holds its value)
                 if self.types.has_destructor(&ty) {
                     let flag = self.temp(Type::Int);
-                    self.flags.insert(var.clone(), flag.clone());
-                    set_flags.push(IRNode::Assign { name: flag, value: int(1) });
+                    self.flags.insert(var.as_str().into(), flag.as_str().into());
+                    set_flags.push(IRNode::Assign { name: flag.into(), value: int(1) });
                 }
-                owned.push((var, ty));
+                owned.push((var.into(), ty));
             } else if ty.counted() && assigns(body, &var) {
                 // a string is the caller's to hold; a parameter that's given new values holds its own
-                set_flags.push(statement(call(STR_RETAIN, vec![Expr::Variable(var.clone())])));
-                owned.push((var, ty));
+                set_flags.push(statement(call(STR_RETAIN, vec![Expr::Variable(var.as_str().into())])));
+                owned.push((var.into(), ty));
             }
         }
         // a lambda's function: what the lambda captured is in its value, the first parameter.
         // Each captured variable is a variable here too, set from there as the function starts
         // (one kept in memory is where it is in the value).
         if let Some(captured) = self.closures.get(name).cloned() {
-            let env = Expr::Variable(param_var(name, structs::ENV));
+            let env = Expr::Variable(param_var(name, structs::ENV).into());
             for (var, ty, offset) in self.capture_slots(&captured).0 {
                 let at = bin(env.clone(), Token::Plus, int(offset));
                 if ty.in_memory() {
@@ -2658,12 +2658,12 @@ impl Lowering<'_> {
         self.in_place = None;
         let returns = if self.returns.in_memory() {
             let area = pointer_to(self.area(&self.returns.clone()));
-            lowered.push(("__sf_ret".to_string(), area.clone()));
-            self.sret = Some(param_var(name, "__sf_ret"));
+            lowered.push((("__sf_ret").into(), area.clone()));
+            self.sret = Some(param_var(name, "__sf_ret").into());
             // (the struct it returns, made in the caller's place, not copied there)
             if let Some(v) = self.returned_in_place(name, params, body) {
                 self.temps.push(Local { name: v.clone(), ty: area.clone(), init: None, data: None });
-                set_flags.push(IRNode::Assign { name: v.clone(), value: Expr::Variable(param_var(name, "__sf_ret")) });
+                set_flags.push(IRNode::Assign { name: v.clone(), value: Expr::Variable(param_var(name, "__sf_ret").into()) });
                 self.pointer_params.insert(v.clone());
                 self.in_place = Some(v);
             }
@@ -2685,8 +2685,8 @@ impl Lowering<'_> {
         if self.holds > 0 {
             // the hidden places for strings made along the way: empty to start with
             let held = self.holds_var();
-            self.temps.push(Local { name: held.clone(), ty: Type::Array(Box::new(bytes()), self.holds), init: None, data: None });
-            let all = cast(address_of(Expr::Variable(held)), bytes());
+            self.temps.push(Local { name: held.as_str().into(), ty: Type::Array(Box::new(bytes()), self.holds), init: None, data: None });
+            let all = cast(address_of(Expr::Variable(held.into())), bytes());
             out.insert(0, statement(call(ZERO, vec![all, int(self.holds as i64 * self.pointer)])));
         }
         if !self.temps.is_empty() {
@@ -2695,9 +2695,9 @@ impl Lowering<'_> {
         // (what a lambda captured has a name of its own there: its code may be put in that of the function it was captured in,
         // whose variable goes on being another. `for k in 0..n { total += times(xs, |x| x * k); }`)
         if let Some(captured) = self.closures.get(name) {
-            super::by_cpu::renamed(&mut out, false, &|v| captured.iter().any(|c| c == v).then(|| format!("{name}.{v}")));
+            super::by_cpu::renamed(&mut out, false, &|v| captured.iter().any(|c| c == v).then(|| format!("{name}.{v}")).map(Name::from));
         }
-        IRNode::Function { name: name.to_string(), params: lowered, return_type: returns, body: out }
+        IRNode::Function { name: name.into(), params: lowered, return_type: returns, body: out }
     }
 
     /// The local struct a function that returns one in the caller's place (`__sf_ret`) can make
@@ -2705,7 +2705,7 @@ impl Lowering<'_> {
     /// in it, its type the function's, with nothing to clean up; and nothing the caller's place
     /// could be is read while it's made: the parameters are numbers, and the function calls
     /// nothing and names no global (C compilers' named return value). `Snake s = snake_new();`
-    fn returned_in_place(&self, name: &str, params: &[(String, Type)], body: &[IRNode]) -> Option<String> {
+    fn returned_in_place(&self, name: &str, params: &[(Name, Type)], body: &[IRNode]) -> Option<Name> {
         fn walk<'n>(nodes: &'n [IRNode], returns: &mut Vec<&'n Expr>, decls: &mut Vec<&'n Local>, exprs: &mut Vec<&'n Expr>) {
             for n in nodes {
                 match n {
@@ -2741,7 +2741,7 @@ impl Lowering<'_> {
         }
         let (mut returns, mut decls, mut exprs) = (Vec::new(), Vec::new(), Vec::new());
         walk(body, &mut returns, &mut decls, &mut exprs);
-        let unwrap = |e: &Expr| -> Option<String> {
+        let unwrap = |e: &Expr| -> Option<Name> {
             match e {
                 Expr::Variable(v) => Some(v.clone()),
                 Expr::At { expr, .. } => match &**expr {
@@ -2789,7 +2789,7 @@ impl Lowering<'_> {
 
     /// Clean up `owned` (newest last) where it's still held; and run what a `defer` among them
     /// put off.
-    fn clean_up(&mut self, owned: &[(String, Ty)]) -> Vec<IRNode> {
+    fn clean_up(&mut self, owned: &[(Name, Ty)]) -> Vec<IRNode> {
         let mut out = Vec::new();
         for (var, ty) in owned.iter().rev() {
             if let Some(deferred) = self.deferred.get(var) {
@@ -2818,7 +2818,7 @@ impl Lowering<'_> {
     /// returns, that holds strings or lists but has no destructor (whose moves `value_into`
     /// makes). Its value becomes the caller's as it is: not held once more for the caller, then
     /// let go of here.
-    fn moved_out(&self, e: &Expr, returns: &Ty) -> Option<String> {
+    fn moved_out(&self, e: &Expr, returns: &Ty) -> Option<Name> {
         let Expr::Variable(v) = unmarked(e) else { return None };
         let ty = self.types.of(e);
         let movable = ty == *returns
@@ -2864,16 +2864,16 @@ impl Lowering<'_> {
                 *n -= 1;
             }
         }
-        let owned: Vec<(String, Ty)> = self.drop_scopes[first..].iter().flat_map(|s| s.owned.iter().cloned()).collect();
+        let owned: Vec<(Name, Ty)> = self.drop_scopes[first..].iter().flat_map(|s| s.owned.iter().cloned()).collect();
         if loops.is_none() { self.clean_up_function(&owned) } else { self.clean_up(&owned) }
     }
 
     /// What a function does as it ends: `owned` cleaned up, and the strings in its hidden places let go of. `main`
     /// lets go of the globals too, or leaves all that to the system, which takes a program's memory back whole
     /// (quicker than a block at a time, and no code).
-    fn clean_up_function(&mut self, owned: &[(String, Ty)]) -> Vec<IRNode> {
+    fn clean_up_function(&mut self, owned: &[(Name, Ty)]) -> Vec<IRNode> {
         if self.func == "main" && self.leave {
-            let seen: Vec<(String, Ty)> = owned.iter().filter(|(var, ty)| self.deferred.contains_key(var) || !self.only_frees(ty, &mut Vec::new())).cloned().collect();
+            let seen: Vec<(Name, Ty)> = owned.iter().filter(|(var, ty)| self.deferred.contains_key(var) || !self.only_frees(ty, &mut Vec::new())).cloned().collect();
             let mut out = self.clean_up(&seen);
             out.extend(self.release_held());
             out.extend(self.release_globals());
@@ -2915,7 +2915,7 @@ impl Lowering<'_> {
                 let Some(def) = self.defs.strukt(s) else { return false };
                 // (what a list, a map or a set holds is cleaned up with it)
                 let holds = self.surfs_own(s);
-                if !holds && self.defs.lineage(s).iter().any(|class| self.defs.methods.contains_key(&(class.to_string(), DESTRUCTOR.to_string()))) {
+                if !holds && self.defs.lineage(s).iter().any(|class| self.defs.methods.contains_key(&(class.into(), DESTRUCTOR.into()))) {
                     return false;
                 }
                 self.defs.lineage(s).iter().all(|class| self.defs.strukt(class).is_some())
@@ -2971,13 +2971,13 @@ impl Lowering<'_> {
     /// A hidden variable of type `ty` in the current function.
     fn temp(&mut self, ty: Type) -> String {
         let name = format!("{}_.t{}{VAR_NAME_EXTENSION}", self.func, self.temps.len() + 1);
-        self.temps.push(Local { name: name.clone(), ty, init: None, data: None });
+        self.temps.push(Local { name: name.as_str().into(), ty, init: None, data: None });
         name
     }
 
     /// The string whose characters a `for` loop goes through (see `Parser::for_each`), if it's one: `at < len(text)`, whose body
     /// starts with `c = *(text + at)`.
-    fn string_gone_through<'e>(&self, cond: &'e Expr, body: &[IRNode]) -> Option<&'e String> {
+    fn string_gone_through<'e>(&self, cond: &'e Expr, body: &[IRNode]) -> Option<&'e Name> {
         if let Expr::Binary { left, op: Token::Less, right } = unmarked(cond)
             && let Expr::Variable(at) = unmarked(left)
             && at.contains("_.at")
@@ -3002,31 +3002,31 @@ impl Lowering<'_> {
     /// the next's, where they are and how many worked out once. (`text[at]` would look for each from the string's start.)
     fn characters(&mut self, text: &str, body_written: &[IRNode], step_written: &[IRNode], out: &mut Vec<IRNode>) {
         let (first, many, place, c) = (self.temp(bytes()), self.temp(Type::Int), self.temp(Type::Int), self.temp(Type::Int));
-        let var = |name: &String| Expr::Variable(name.clone());
-        let set = |name: &String, value: Expr| IRNode::Assign { name: name.clone(), value };
-        let held = self.expr(&Expr::Variable(text.to_string()));
+        let var = |name: &Name| Expr::Variable(name.clone());
+        let set = |name: &Name, value: Expr| IRNode::Assign { name: name.clone(), value };
+        let held = self.expr(&Expr::Variable(text.into()));
         let start = self.c_bytes(held.clone());
-        out.push(set(&first, start));
-        out.push(set(&many, call("__sf_str_size", vec![held])));
-        out.push(set(&place, int(0)));
-        let at = bin(var(&first), Token::Plus, var(&place));
-        let next = set(&place, bin(var(&place), Token::Plus, int(1)));
+        out.push(set(&Name::from(&first), start));
+        out.push(set(&Name::from(&many), call("__sf_str_size", vec![held])));
+        out.push(set(&Name::from(&place), int(0)));
+        let at = bin(var(&Name::from(&first)), Token::Plus, var(&Name::from(&place)));
+        let next = set(&Name::from(&place), bin(var(&Name::from(&place)), Token::Plus, int(1)));
         let starts = bin(bin(deref(at.clone()), Token::Ampersand, int(0xC0)), Token::BangEqual, int(0x80));
-        let more = bin(var(&place), Token::Less, var(&many));
+        let more = bin(var(&Name::from(&place)), Token::Less, var(&Name::from(&many)));
         let Some(IRNode::Assign { name: character, .. }) = body_written.first() else { unreachable!("see `string_gone_through`") };
         let mut top = vec![
-            set(&c, deref(at.clone())),
+            set(&Name::from(&c), deref(at.clone())),
             next.clone(),
             // (one of more bytes: those after its first go with it)
             IRNode::If {
-                cond: bin(var(&c), Token::GreaterEqual, int(0x80)),
+                cond: bin(var(&Name::from(&c)), Token::GreaterEqual, int(0x80)),
                 then_branch: vec![
-                    set(&c, call("__sf_str_decode_slow", vec![bin(at, Token::Minus, int(1))])),
+                    set(&Name::from(&c), call("__sf_str_decode_slow", vec![bin(at, Token::Minus, int(1))])),
                     IRNode::Loop { cond: Some(more.clone()), body: vec![IRNode::If { cond: starts, then_branch: vec![IRNode::Break(0)], else_branch: None }, next], step: Vec::new() },
                 ],
                 else_branch: None,
             },
-            set(character, cast(var(&c), Type::Char)),
+            set(character, cast(var(&Name::from(&c)), Type::Char)),
         ];
         self.nonnull.retain(|v| !assigns(body_written, v) && !assigns(step_written, v));
         let known = self.nonnull.clone();
@@ -3042,7 +3042,7 @@ impl Lowering<'_> {
     /// The address of a new temporary struct (or view) of type `t`.
     fn temp_record(&mut self, t: &Ty) -> Expr {
         let area = self.area(t);
-        address_of(Expr::Variable(self.temp(area)))
+        address_of(Expr::Variable(self.temp(area).into()))
     }
 
     fn statements(&mut self, stmts: &[IRNode]) -> Vec<IRNode> {
@@ -3097,7 +3097,7 @@ impl Lowering<'_> {
     }
 
     /// The variables of block `stmts` let go of before its end, each with its last statement (see `last_use`).
-    fn early_ends(&self, stmts: &[IRNode]) -> Vec<(usize, String)> {
+    fn early_ends(&self, stmts: &[IRNode]) -> Vec<(usize, Name)> {
         if super::runtime::is_runtime(&self.func) || super::preprocess::library_code(&self.func) {
             return Vec::new();
         }
@@ -3121,7 +3121,7 @@ impl Lowering<'_> {
         all.extend(lowered);
         // a temporary each run of the statement makes (not in a part that may not run) holds its
         // value when it's cleaned up: it needn't be emptied first, nor after (see `expr`)
-        let sure: HashSet<String> = after.iter().filter_map(emptied).filter(|t| surely_reached(&all, t)).map(str::to_string).collect();
+        let sure: HashSet<Name> = after.iter().filter_map(emptied).filter(|t| surely_reached(&all, t)).map(str::to_string).map(Name::from).collect();
         if !sure.is_empty() {
             after.retain(|s| !emptied(s).is_some_and(|t| sure.contains(t)));
             self.empty_first.retain(|s| !emptied(s).is_some_and(|t| sure.contains(t)));
@@ -3141,7 +3141,7 @@ impl Lowering<'_> {
         }
         let mut out = Vec::with_capacity(nodes.len());
         // the variables checked so far, and not given a value since
-        let mut checked: Vec<String> = Vec::new();
+        let mut checked: Vec<Name> = Vec::new();
         for mut node in nodes {
             // (a check that's a statement already: see a loop's condition)
             if let IRNode::Eval(Expr::Call { name, args }) = &node
@@ -3240,8 +3240,8 @@ impl Lowering<'_> {
                         if self.types.needs_drop(&ty) && !self.borrowed(&local.name) {
                             if self.types.has_destructor(&ty) {
                                 let flag = self.temp(Type::Int);
-                                self.flags.insert(local.name.clone(), flag.clone());
-                                zeroes.push(IRNode::Assign { name: flag, value: int(0) });
+                                self.flags.insert(local.name.clone(), flag.as_str().into());
+                                zeroes.push(IRNode::Assign { name: flag.into(), value: int(0) });
                             }
                             if let Some(scope) = self.drop_scopes.last_mut() {
                                 scope.owned.push((local.name.clone(), ty.clone()));
@@ -3374,9 +3374,9 @@ impl Lowering<'_> {
                         out.push(IRNode::Assign { name: name.clone(), value });
                     } else {
                         let made = self.temp(bytes());
-                        out.push(IRNode::Assign { name: made.clone(), value });
+                        out.push(IRNode::Assign { name: made.as_str().into(), value });
                         out.push(statement(call(STR_RELEASE, vec![Expr::Variable(name.clone())])));
-                        out.push(IRNode::Assign { name: name.clone(), value: Expr::Variable(made) });
+                        out.push(IRNode::Assign { name: name.clone(), value: Expr::Variable(made.into()) });
                     }
                 } else if let Some(made) = self.array_in_place(name, value, &ty) {
                     out.push(statement(made));
@@ -3401,23 +3401,23 @@ impl Lowering<'_> {
                     let owned = flag.is_some() || self.drop_scopes.iter().any(|s| s.owned.iter().any(|(v, _)| v == name));
                     let value = if owned && !fresh {
                         let made = self.temp(bytes());
-                        out.push(IRNode::Assign { name: made.clone(), value: cast(value, bytes()) });
+                        out.push(IRNode::Assign { name: made.as_str().into(), value: cast(value, bytes()) });
                         out.extend(self.clean_up(&[(name.clone(), ty.clone())]));
-                        Expr::Variable(made)
+                        Expr::Variable(made.into())
                     } else if *name == param_var(&self.func, "self") && self.pointer_params.contains(name) && self.types.needs_drop(&ty) {
                         // `*self = ...`: what's in the caller's place is cleaned up, as a store's is
                         let made = self.temp(bytes());
-                        out.push(IRNode::Assign { name: made.clone(), value: cast(value, bytes()) });
+                        out.push(IRNode::Assign { name: made.as_str().into(), value: cast(value, bytes()) });
                         let function = self.drop_function(&ty);
                         out.push(statement(call(&function, vec![cast(self.var_address(name), bytes())])));
-                        Expr::Variable(made)
+                        Expr::Variable(made.into())
                     } else if self.globals.contains(name) && self.types.needs_drop(&ty) && !self.types.has_destructor(&ty) {
                         // a global that holds strings lets go of them (it starts out empty)
                         let made = self.temp(bytes());
-                        out.push(IRNode::Assign { name: made.clone(), value: cast(value, bytes()) });
+                        out.push(IRNode::Assign { name: made.as_str().into(), value: cast(value, bytes()) });
                         let function = self.drop_function(&ty);
                         out.push(statement(call(&function, vec![cast(self.var_address(name), bytes())])));
-                        Expr::Variable(made)
+                        Expr::Variable(made.into())
                     } else {
                         value
                     };
@@ -3453,12 +3453,12 @@ impl Lowering<'_> {
                     let (place, value) = if self.types.needs_drop(&ty) {
                         // the new value is made, the one there is cleaned up, then it's put there
                         let made = self.temp(bytes());
-                        out.push(IRNode::Assign { name: made.clone(), value: cast(value, bytes()) });
+                        out.push(IRNode::Assign { name: made.as_str().into(), value: cast(value, bytes()) });
                         let at = self.temp(bytes());
-                        out.push(IRNode::Assign { name: at.clone(), value: cast(place, bytes()) });
+                        out.push(IRNode::Assign { name: at.as_str().into(), value: cast(place, bytes()) });
                         let function = self.drop_function(&ty);
-                        out.push(statement(call(&function, vec![Expr::Variable(at.clone())])));
-                        (Expr::Variable(at), Expr::Variable(made))
+                        out.push(statement(call(&function, vec![Expr::Variable(at.as_str().into())])));
+                        (Expr::Variable(at.into()), Expr::Variable(made.into()))
                     } else {
                         (place, value)
                     };
@@ -3501,9 +3501,9 @@ impl Lowering<'_> {
                 match destructor {
                     Some(function) => {
                         let at = self.temp(pointer_to(Type::U8));
-                        out.push(IRNode::Assign { name: at.clone(), value: pointer });
-                        out.push(statement(call(&function, vec![Expr::Variable(at.clone())])));
-                        let free = given_back(self, Expr::Variable(at));
+                        out.push(IRNode::Assign { name: at.as_str().into(), value: pointer });
+                        out.push(statement(call(&function, vec![Expr::Variable(at.as_str().into())])));
+                        let free = given_back(self, Expr::Variable(at.into()));
                         out.push(statement(free));
                     }
                     None => {
@@ -3597,10 +3597,10 @@ impl Lowering<'_> {
                     } else {
                         let lowered = if mentions_record(&returns) { self.lower_type(&returns.declared()) } else { returns.resolved().declared() };
                         let result = self.temp(lowered);
-                        out.push(IRNode::Assign { name: result.clone(), value });
+                        out.push(IRNode::Assign { name: result.as_str().into(), value });
                         out.append(&mut self.after);
                         out.extend(cleanup);
-                        out.push(IRNode::Return(Some(Expr::Variable(result))));
+                        out.push(IRNode::Return(Some(Expr::Variable(result.into()))));
                     }
                 }
             },
@@ -3624,9 +3624,9 @@ impl Lowering<'_> {
                 let body = self.scoped(then_branch, false);
                 self.nonnull = known;
                 let key = format!("{}{}", structs::DEFER, self.deferred.len());
-                self.deferred.insert(key.clone(), body);
+                self.deferred.insert(key.as_str().into(), body);
                 if let Some(scope) = self.drop_scopes.last_mut() {
-                    scope.owned.push((key, Ty::Void));
+                    scope.owned.push((key.into(), Ty::Void));
                 }
             }
             IRNode::If { cond: written, then_branch: then_written, else_branch: else_written } => {
@@ -3637,10 +3637,10 @@ impl Lowering<'_> {
                 // n.__mod__(p).is_zero() { return false; }`)
                 if self.after.len() > made {
                     let holds = self.temp(Type::Int);
-                    let worked = vec![IRNode::Assign { name: holds.clone(), value: cond }];
+                    let worked = vec![IRNode::Assign { name: holds.as_str().into(), value: cond }];
                     let mut cleanups: Vec<IRNode> = self.after.drain(made..).collect();
                     // (one the condition surely makes holds its value: see `stmt`)
-                    let sure: HashSet<String> = cleanups.iter().filter_map(emptied).filter(|t| surely_reached(&worked, t)).map(str::to_string).collect();
+                    let sure: HashSet<Name> = cleanups.iter().filter_map(emptied).filter(|t| surely_reached(&worked, t)).map(str::to_string).map(Name::from).collect();
                     if !sure.is_empty() {
                         cleanups.retain(|s| !emptied(s).is_some_and(|t| sure.contains(t)));
                         self.empty_first.retain(|s| !emptied(s).is_some_and(|t| sure.contains(t)));
@@ -3648,7 +3648,7 @@ impl Lowering<'_> {
                     out.extend(self.before.drain(..));
                     out.extend(worked);
                     out.extend(cleanups);
-                    cond = Expr::Variable(holds);
+                    cond = Expr::Variable(holds.into());
                 }
                 // (what the condition surely checked is known from here on)
                 self.nonnull.extend(self.surely_checked(&cond));
@@ -3721,9 +3721,9 @@ impl Lowering<'_> {
                     // round, which they're cleaned up after; the loop ends there if it fails)
                     Some(cond) if !cond_after.is_empty() => {
                         let holds = self.temp(Type::Int);
-                        let mut top = vec![IRNode::Assign { name: holds.clone(), value: cond }];
+                        let mut top = vec![IRNode::Assign { name: holds.as_str().into(), value: cond }];
                         top.extend(cond_after);
-                        top.push(IRNode::If { cond: bin(Expr::Variable(holds), Token::EqualEqual, int(0)), then_branch: vec![IRNode::Break(0)], else_branch: None });
+                        top.push(IRNode::If { cond: bin(Expr::Variable(holds.into()), Token::EqualEqual, int(0)), then_branch: vec![IRNode::Break(0)], else_branch: None });
                         top.extend(body);
                         out.push(IRNode::Loop { cond: None, body: top, step });
                     }
@@ -3736,7 +3736,7 @@ impl Lowering<'_> {
 
     /// The address of variable `var`, a struct or view.
     fn var_address(&self, var: &str) -> Expr {
-        if self.pointer_params.contains(var) { Expr::Variable(var.to_string()) } else { address_of(Expr::Variable(var.to_string())) }
+        if self.pointer_params.contains(var) { Expr::Variable(var.into()) } else { address_of(Expr::Variable(var.into())) }
     }
 
     /// The address of place `place` (a variable, `*p`, `a[i]` or a field) holding a struct.
@@ -3918,7 +3918,7 @@ impl Lowering<'_> {
             }
             // what an optional holds: its `Some`'s value; anything else holds itself
             Expr::Field { base, field } if field == structs::VALUE => match self.types.optional_inner(&self.types.of(base)) {
-                Some(_) => self.expr(&Expr::Field { base: base.clone(), field: structs::variant_field(structs::SOME, "0") }),
+                Some(_) => self.expr(&Expr::Field { base: base.clone(), field: structs::variant_field(structs::SOME, "0").into() }),
                 None => self.expr(base),
             },
             // whether a pointer is something (`?Some`) or nothing; a value that's neither an
@@ -4053,7 +4053,7 @@ impl Lowering<'_> {
 
     /// Pointer `e` (lowered: `pointer`) where it's used, checked not to be null; `at` is where
     /// (the statement, if not said).
-    fn used_pointer(&mut self, e: &Expr, pointer: Expr, at: Option<String>) -> Expr {
+    fn used_pointer(&mut self, e: &Expr, pointer: Expr, at: Option<Name>) -> Expr {
         // (the runtime's own code isn't checked: its pointers are the program's values)
         if super::runtime::is_runtime(&self.func) {
             return pointer;
@@ -4081,7 +4081,7 @@ impl Lowering<'_> {
     }
 
     /// The pointer variables `e` (lowered) surely checks, of those that keep their value.
-    fn surely_checked(&self, e: &Expr) -> Vec<String> {
+    fn surely_checked(&self, e: &Expr) -> Vec<Name> {
         let mut sure = Vec::new();
         sure_checks(e, &mut sure);
         sure.into_iter().map(|(v, _)| v).filter(|v| self.keeps_its_value(v)).collect()
@@ -4090,7 +4090,7 @@ impl Lowering<'_> {
     /// What decides whether pointer `e` is null: a variable (`p`, `p + 1`, `p as *u8`), something
     /// else (`Some(None)`: a call's result, a field), or nothing, when it can't be (`&x`, an
     /// array, `new`, a struct's own address).
-    fn pointer_root(&self, e: &Expr) -> Option<Option<String>> {
+    fn pointer_root(&self, e: &Expr) -> Option<Option<Name>> {
         // (an array is a place in memory, wherever it is: `p.items[i]` checks `p`, where the
         // field is reached)
         if !matches!(e, Expr::At { .. }) && matches!(self.types.of(e), Ty::Array(..)) {
@@ -4114,7 +4114,7 @@ impl Lowering<'_> {
 
     /// The pointer variables that aren't null when condition `cond` is true (or, with `!holds`,
     /// when it's false): `p`, `p != null`, and both sides of `&&` (of `||`, when false).
-    fn not_null_when(&self, cond: &Expr, holds: bool) -> Vec<String> {
+    fn not_null_when(&self, cond: &Expr, holds: bool) -> Vec<Name> {
         let null = |e: &Expr| match e {
             Expr::Literal(Literal::Int(0)) => true,
             Expr::Variant { enum_name, variant, .. } => enum_name == structs::OPTION && variant == structs::NONE,
@@ -4157,8 +4157,8 @@ impl Lowering<'_> {
         let function = format!("__sf_{}{}{name}", if text { 'v' } else { 'e' }, name.len());
         let def = self.defs.enum_def(name).unwrap_or_else(|| panic!("no enum `{name}` reached `lower`")).clone();
         let made = function.clone();
-        self.generate(&made, vec![("v".to_string(), Type::Int)], bytes(), move |l| {
-            let v = Expr::Variable(param_var(&function, "v"));
+        self.generate(&made, vec![(("v").into(), Type::Int)], bytes(), move |l| {
+            let v = Expr::Variable(param_var(&function, "v").into());
             let mut body = Vec::new();
             for variant in &def.variants {
                 let shown = match (&variant.text, text) {
@@ -4168,7 +4168,7 @@ impl Lowering<'_> {
                 };
                 body.push(IRNode::If { cond: bin(v.clone(), Token::EqualEqual, int(variant.value)), then_branch: vec![IRNode::Return(Some(shown))], else_branch: None });
             }
-            let other = if text { cast(int(0), bytes()) } else { Expr::Literal(Literal::String("?".to_string())) };
+            let other = if text { cast(int(0), bytes()) } else { Expr::Literal(Literal::String(("?").into())) };
             body.push(IRNode::Return(Some(other)));
             body
         });
@@ -4203,10 +4203,10 @@ impl Lowering<'_> {
                     return value;
                 }
                 let at = self.temp(Type::Int);
-                self.before.push(IRNode::Assign { name: at.clone(), value });
+                self.before.push(IRNode::Assign { name: at.as_str().into(), value });
                 let mut place = int(0);
                 for (i, v) in def.variants.iter().enumerate().rev() {
-                    place = Expr::Ternary { cond: Part::new(bin(Expr::Variable(at.clone()), Token::EqualEqual, int(v.value))), then: Part::new(int(i as i64)), otherwise: Part::new(place) };
+                    place = Expr::Ternary { cond: Part::new(bin(Expr::Variable(at.as_str().into()), Token::EqualEqual, int(v.value))), then: Part::new(int(i as i64)), otherwise: Part::new(place) };
                 }
                 place
             }
@@ -4227,23 +4227,23 @@ impl Lowering<'_> {
         let function = format!("__sf_f{}{name}", name.len());
         let made = function.clone();
         let owner = name.to_string();
-        self.generate(&made, vec![("n".to_string(), Type::Int), ("at".to_string(), bytes())], Type::Int, move |_| {
-            let n = Expr::Variable(param_var(&function, "n"));
+        self.generate(&made, vec![(("n").into(), Type::Int), (("at").into(), bytes())], Type::Int, move |_| {
+            let n = Expr::Variable(param_var(&function, "n").into());
             let mut body: Vec<IRNode> = def
                 .variants
                 .iter()
                 .map(|v| IRNode::If { cond: bin(n.clone(), Token::EqualEqual, int(v.value)), then_branch: vec![IRNode::Return(Some(n.clone()))], else_branch: None })
                 .collect();
-            let said = vec![n.clone(), Expr::Literal(Literal::String(owner)), Expr::Variable(param_var(&function, "at"))];
+            let said = vec![n.clone(), Expr::Literal(Literal::String(owner.into())), Expr::Variable(param_var(&function, "at").into())];
             body.push(statement(call(super::runtime::ENUM_NO_VALUE, said)));
             body.push(IRNode::Return(Some(n)));
             body
         });
-        call(&made, vec![value, Expr::Literal(Literal::String(at.to_string()))])
+        call(&made, vec![value, Expr::Literal(Literal::String(at.into()))])
     }
 
     /// A value of enum `name`: variant `variant`, with its data `args`.
-    fn variant(&mut self, name: &str, variant: &str, args: &[(Option<String>, Expr)]) -> Expr {
+    fn variant(&mut self, name: &str, variant: &str, args: &[(Option<Name>, Expr)]) -> Expr {
         // nothing (`null`, `None`) by itself: a pointer to nothing
         if name == structs::OPTION && variant == structs::NONE && self.defs.enum_def(name).is_none() {
             return cast(int(0), bytes());
@@ -4251,7 +4251,7 @@ impl Lowering<'_> {
         // `Some(x)`: a value of the optional type of what `x` is (a pointer is its own optional)
         if name == structs::OPTION && variant == structs::SOME && self.defs.enum_def(name).is_none() {
             let Some((_, value)) = args.first() else { return int(0) };
-            let whole = Expr::Variant { enum_name: name.to_string(), variant: variant.to_string(), args: args.to_vec() };
+            let whole = Expr::Variant { enum_name: name.into(), variant: variant.into(), args: args.to_vec() };
             return match self.types.of(&whole) {
                 Ty::Struct(optional) => self.variant(&optional, structs::SOME, args),
                 _ => self.expr(value),
@@ -4290,20 +4290,20 @@ impl Lowering<'_> {
         let t = Ty::Struct(def.name.as_str().into());
         let area = pointer_to(self.area(&t));
         let size = self.size(&t);
-        let mut params = vec![("dst".to_string(), area.clone())];
+        let mut params = vec![("dst".into(), area.clone())];
         for (i, f) in v.fields.iter().enumerate() {
             let ty = Ty::from_declared(&f.ty);
-            params.push((format!("f{i}"), self.param_type(&ty)));
+            params.push((format!("f{i}").into(), self.param_type(&ty)));
         }
         let (made, owner, v) = (name.clone(), def.name.clone(), v.clone());
         self.generate(&made, params, area, move |l| {
-            let dst = Expr::Variable(param_var(&name, "dst"));
+            let dst = Expr::Variable(param_var(&name, "dst").into());
             let mut body = vec![statement(call(ZERO, vec![dst.clone(), int(size)]))];
             body.push(IRNode::Store { dst: deref(cast(dst.clone(), pointer_to(Type::Int))), value: int(v.value) });
             for (i, f) in v.fields.iter().enumerate() {
                 let offset = l.offset(&owner, &structs::variant_field(&v.name, &f.name));
                 let at = l.at_offset(dst.clone(), offset, &f.ty);
-                let put = l.put(at, Expr::Variable(param_var(&name, &format!("f{i}"))), &Ty::from_declared(&f.ty), false);
+                let put = l.put(at, Expr::Variable(param_var(&name, &format!("f{i}")).into()), &Ty::from_declared(&f.ty), false);
                 body.push(put);
             }
             body.push(IRNode::Return(Some(dst)));
@@ -4409,7 +4409,7 @@ impl Lowering<'_> {
     /// that's how they're added (see `Assign`), and every piece is a text, a character or a whole
     /// number, shown as `str` shows it.
     fn pieces_added(&self, value: &Expr, name: &str) -> Option<Expr> {
-        let place = Expr::Variable(name.to_string());
+        let place = Expr::Variable(name.into());
         let formats = |e: &Expr| matches!(unmarked(e), Expr::Call { name, .. } if name == strings::FORMAT);
         // (`s = f"{s}, {n}"` too: what it starts with is `s` itself)
         let rest;
@@ -4418,7 +4418,7 @@ impl Lowering<'_> {
                 let [Expr::Literal(Literal::String(template)), Expr::Variable(first), ..] = &args[..] else { return None };
                 let template = template.strip_prefix("{}").filter(|_| first == name)?;
                 let mut args = args.clone();
-                args[0] = Expr::Literal(Literal::String(template.to_string()));
+                args[0] = Expr::Literal(Literal::String(template.into()));
                 args.remove(1);
                 rest = Expr::Call { name: f.clone(), args };
                 vec![&rest]
@@ -4445,7 +4445,7 @@ impl Lowering<'_> {
             let mut values = args.iter().skip(1);
             for piece in format::parse_braces(template) {
                 match piece {
-                    Piece::Text(text) => add(Expr::Literal(Literal::String(text))),
+                    Piece::Text(text) => add(Expr::Literal(Literal::String(text.into()))),
                     Piece::Hole(hole) => {
                         let value = values.next()?;
                         if hole.percent || !hole.flags.is_empty() || hole.width.is_some() || hole.precision.is_some() || hole.conversion.is_some() {
@@ -4563,7 +4563,7 @@ impl Lowering<'_> {
             && matches!(args.first(), Some(Expr::Literal(Literal::String(f))) if self.defs.moving.contains(f))
             && args.iter().skip(1).any(|v| matches!(v, Expr::Variable(v) if self.takes_shared(v))));
         if moving {
-            let place = deref(bin(cast(address_of(Expr::Variable(self.holds_var())), pointer_to(bytes())), Token::Plus, int(slot as i64)));
+            let place = deref(bin(cast(address_of(Expr::Variable(self.holds_var().into())), pointer_to(bytes())), Token::Plus, int(slot as i64)));
             self.after.push(statement(call(STR_RELEASE, vec![place.clone()])));
             self.after.push(IRNode::Store { dst: place, value: cast(int(0), bytes()) });
         }
@@ -4579,7 +4579,7 @@ impl Lowering<'_> {
     /// `value`, a new string, kept in the function's next hidden place: let go of when another is
     /// kept there, or when the function returns.
     fn held(&mut self, value: Expr) -> Expr {
-        let place = bin(cast(address_of(Expr::Variable(self.holds_var())), pointer_to(bytes())), Token::Plus, int(self.holds as i64));
+        let place = bin(cast(address_of(Expr::Variable(self.holds_var().into())), pointer_to(bytes())), Token::Plus, int(self.holds as i64));
         self.holds += 1;
         call(STR_HOLD, vec![place, value])
     }
@@ -4619,7 +4619,7 @@ impl Lowering<'_> {
     fn c_bytes(&mut self, s: Expr) -> Expr {
         // (and a 0 after it, where C's text ends)
         let place = self.temp(Type::Array(Box::new(bytes()), 2));
-        call(STR_TEXT, vec![s, cast(address_of(Expr::Variable(place)), pointer_to(bytes()))])
+        call(STR_TEXT, vec![s, cast(address_of(Expr::Variable(place.into())), pointer_to(bytes()))])
     }
 
     /// Text written in the code, as a string: data that starts with a string's header (held by
@@ -4636,9 +4636,9 @@ impl Lowering<'_> {
                 Some(name) => name.clone(),
                 None => {
                     let name = format!("__sf_short{}", self.shorts.len());
-                    self.text_data.push(Local { name: name.clone(), ty: bytes(), init: None, data: Some(Data::Bytes(value.to_le_bytes().to_vec())) });
-                    self.shorts.insert(text.to_string(), name.clone());
-                    name
+                    self.text_data.push(Local { name: name.as_str().into(), ty: bytes(), init: None, data: Some(Data::Bytes(value.to_le_bytes().to_vec())) });
+                    self.shorts.insert(text.into(), name.as_str().into());
+                    name.into()
                 }
             };
             return Expr::Variable(name);
@@ -4665,9 +4665,9 @@ impl Lowering<'_> {
                     data.extend([0; 8]);
                     data.extend((chars as i32).to_le_bytes());
                 }
-                self.text_data.push(Local { name: name.clone(), ty: Type::Array(Box::new(Type::U8), data.len()), init: None, data: Some(Data::Bytes(data)) });
-                self.texts.insert(text.to_string(), name.clone());
-                name
+                self.text_data.push(Local { name: name.as_str().into(), ty: Type::Array(Box::new(Type::U8), data.len()), init: None, data: Some(Data::Bytes(data)) });
+                self.texts.insert(text.into(), name.as_str().into());
+                name.into()
             }
         };
         bin(cast(address_of(Expr::Variable(name)), bytes()), Token::Plus, int(STR_HEADER as i64))
@@ -4695,7 +4695,7 @@ impl Lowering<'_> {
         // an array where a list is wanted (`let xs: List<int> = [1, 2, 3];`): a new list of its
         // values (see `lists.sf`)
         if let Some((element, n)) = self.list_of_array(e) {
-            let list = self.list_wanted.take().unwrap_or_else(|| format!("List<{}>", super::types::generic_arg(&element)));
+            let list = self.list_wanted.take().unwrap_or_else(|| format!("List<{}>", super::types::generic_arg(&element)).into());
             // (an empty one: `let xs: List<int> = [];`)
             if n == 0
                 && let Some(new) = self.defs.method(&list, "new").map(|m| m.function.clone())
@@ -4728,11 +4728,11 @@ impl Lowering<'_> {
                         let name = format!("__sf_xl{function}");
                         let made = name.clone();
                         // (it's given where its own address is kept, 16 bytes before the place)
-                        self.generate(&name, vec![("slot".to_string(), bytes())], Type::Void, move |_| {
-                            let place = bin(Expr::Variable(param_var(&made, "slot")), Token::Plus, int(OBJECT_HEADER as i64));
+                        self.generate(&name, vec![(("slot").into(), bytes())], Type::Void, move |_| {
+                            let place = bin(Expr::Variable(param_var(&made, "slot").into()), Token::Plus, int(OBJECT_HEADER as i64));
                             vec![statement(call(&function, vec![place]))]
                         });
-                        call(FN_ADDRESS, vec![Expr::Literal(Literal::String(name))])
+                        call(FN_ADDRESS, vec![Expr::Literal(Literal::String(name.into()))])
                     } else {
                         cast(int(0), bytes())
                     };
@@ -4813,17 +4813,17 @@ impl Lowering<'_> {
     fn function_object(&mut self, name: &str) -> Expr {
         let object = format!("__sf_fn{}{name}", name.len());
         if !self.function_values.iter().any(|f| f == name) {
-            self.function_values.push(name.to_string());
+            self.function_values.push(name.into());
             // (the header says nothing holds it; the code's address is written when it's first used)
             let mut data = Vec::new();
             for part in [0i32, 0, 0, -1, 0, 0] {
                 data.extend(part.to_le_bytes());
             }
             data.extend(vec![0; self.pointer as usize]);
-            self.text_data.push(Local { name: object.clone(), ty: Type::Array(Box::new(Type::U8), data.len()), init: None, data: Some(Data::Bytes(data)) });
+            self.text_data.push(Local { name: object.as_str().into(), ty: Type::Array(Box::new(Type::U8), data.len()), init: None, data: Some(Data::Bytes(data)) });
         }
-        let at = bin(cast(address_of(Expr::Variable(object)), bytes()), Token::Plus, int(OBJECT_HEADER as i64));
-        let code = call(FN_ADDRESS, vec![Expr::Literal(Literal::String(function_wrapper(name)))]);
+        let at = bin(cast(address_of(Expr::Variable(object.into())), bytes()), Token::Plus, int(OBJECT_HEADER as i64));
+        let code = call(FN_ADDRESS, vec![Expr::Literal(Literal::String(function_wrapper(name).into()))]);
         call("__sf_fn_static", vec![at, code])
     }
 
@@ -4841,7 +4841,7 @@ impl Lowering<'_> {
 
     /// Where each of the variables `captured` is in a lambda's object (after the address of its
     /// code): its type and how many bytes in; and the object's size.
-    fn capture_slots(&mut self, captured: &[String]) -> (Vec<(String, Ty, i64)>, i64) {
+    fn capture_slots(&mut self, captured: &[Name]) -> (Vec<(Name, Ty, i64)>, i64) {
         let mut offset = 8;
         let mut slots = Vec::new();
         for var in captured {
@@ -4887,7 +4887,7 @@ impl Lowering<'_> {
     /// the captured variables' values (the address of one kept in memory), and gives the object,
     /// held once. A string or a function in it is held once more; a struct is copied whole.
     /// With it comes the function that lets go of those when the object is freed, if any is.
-    fn closure_maker(&mut self, function: &str, captured: &[String]) -> String {
+    fn closure_maker(&mut self, function: &str, captured: &[Name]) -> String {
         let name = format!("__sf_mk{function}");
         let (slots, size) = self.capture_slots(captured);
         let dropped = slots.iter().any(|(_, ty, _)| self.types.needs_drop(ty));
@@ -4895,8 +4895,8 @@ impl Lowering<'_> {
         if dropped {
             let (made, slots) = (dropper.clone(), slots.clone());
             // (it's given where its own address is kept, 16 bytes before the object: see `__sf_str_release`)
-            self.generate(&dropper, vec![("slot".to_string(), bytes())], Type::Void, move |l| {
-                let object = bin(Expr::Variable(param_var(&made, "slot")), Token::Plus, int(OBJECT_HEADER as i64));
+            self.generate(&dropper, vec![(("slot").into(), bytes())], Type::Void, move |l| {
+                let object = bin(Expr::Variable(param_var(&made, "slot").into()), Token::Plus, int(OBJECT_HEADER as i64));
                 let mut body = Vec::new();
                 for (_, ty, offset) in &slots {
                     if !l.types.needs_drop(ty) {
@@ -4912,23 +4912,23 @@ impl Lowering<'_> {
         let mut params = Vec::new();
         for (i, (_, ty, _)) in slots.iter().enumerate() {
             let lowered = if ty.in_memory() { bytes() } else { self.capture_type(ty) };
-            params.push((format!("c{i}"), lowered));
+            params.push((format!("c{i}").into(), lowered));
         }
         let (made, function, lowered_params) = (name.clone(), function.to_string(), params.clone());
         self.generate(&name, params, bytes(), move |l| {
             let object = param_var(&made, "object");
-            let code = call(FN_ADDRESS, vec![Expr::Literal(Literal::String(function))]);
-            let drop = if dropped { call(FN_ADDRESS, vec![Expr::Literal(Literal::String(dropper))]) } else { cast(int(0), bytes()) };
+            let code = call(FN_ADDRESS, vec![Expr::Literal(Literal::String(function.into()))]);
+            let drop = if dropped { call(FN_ADDRESS, vec![Expr::Literal(Literal::String(dropper.into()))]) } else { cast(int(0), bytes()) };
             let mut body = vec![
-                IRNode::VarDecl(vec![Local { name: object.clone(), ty: bytes(), init: None, data: None }]),
-                IRNode::Assign { name: object.clone(), value: call("__sf_fn_new", vec![int(size), code, drop]) },
+                IRNode::VarDecl(vec![Local { name: object.as_str().into(), ty: bytes(), init: None, data: None }]),
+                IRNode::Assign { name: object.as_str().into(), value: call("__sf_fn_new", vec![int(size), code, drop]) },
             ];
             for (i, (_, ty, offset)) in slots.iter().enumerate() {
-                let value = Expr::Variable(param_var(&made, &format!("c{i}")));
-                let at = bin(Expr::Variable(object.clone()), Token::Plus, int(*offset));
+                let value = Expr::Variable(param_var(&made, &format!("c{i}")).into());
+                let at = bin(Expr::Variable(object.as_str().into()), Token::Plus, int(*offset));
                 if ty.in_memory() {
                     let bytes_in = l.size(ty);
-                    body.push(IRNode::Call { name: COPY.to_string(), args: vec![at.clone(), wide_from(value, ty), int(bytes_in)] });
+                    body.push(IRNode::Call { name: COPY.into(), args: vec![at.clone(), wide_from(value, ty), int(bytes_in)] });
                     if l.types.needs_drop(ty) {
                         let keep = l.keep_function(ty);
                         body.push(statement(call(&keep, vec![at])));
@@ -4939,7 +4939,7 @@ impl Lowering<'_> {
                     body.push(IRNode::Store { dst: deref(cast(at, pointer_to(lowered_params[i].1.clone()))), value });
                 }
             }
-            body.push(IRNode::Return(Some(Expr::Variable(object))));
+            body.push(IRNode::Return(Some(Expr::Variable(object.into()))));
             body
         });
         name
@@ -5017,7 +5017,7 @@ impl Lowering<'_> {
     fn format(&mut self, args: &[Expr]) -> Expr {
         let template = match args.first() {
             Some(Expr::Literal(Literal::String(template))) => template.clone(),
-            _ => String::new(),
+            _ => String::new().into(),
         };
         let pieces = format::parse_braces(&template);
         if let Some(most) = self.most_formatted(&pieces, &args[args.len().min(1)..]) {
@@ -5035,7 +5035,7 @@ impl Lowering<'_> {
             built = match piece {
                 Piece::Text(text) => {
                     let size = crate::backend::common::string_bytes(&text).len();
-                    call("__sf_fmt_bytes", vec![built, Expr::Literal(Literal::String(text)), int(size as i64)])
+                    call("__sf_fmt_bytes", vec![built, Expr::Literal(Literal::String(text.into())), int(size as i64)])
                 }
                 Piece::Hole(hole) => match values.next() {
                     Some(value) => self.format_value(built, value, &hole),
@@ -5082,7 +5082,7 @@ impl Lowering<'_> {
         // (8 bytes before them, which a short string is read with, and room after them for numbers
         // written 8 bytes at a time)
         let place = self.temp(Type::Array(Box::new(Type::U64), most.div_ceil(8) + 3));
-        let start = bin(cast(address_of(Expr::Variable(place)), bytes()), Token::Plus, int(8));
+        let start = bin(cast(address_of(Expr::Variable(place.into())), bytes()), Token::Plus, int(8));
         let (end, ascii) = self.pieces_at(start.clone(), pieces, values);
         call(if ascii { "__sf_pieces_ascii" } else { "__sf_pieces" }, vec![end, start])
     }
@@ -5117,7 +5117,7 @@ impl Lowering<'_> {
     /// makes.
     fn pieces_of(&self, e: &Expr, pieces: &mut Vec<Piece>, values: &mut Vec<Expr>) -> Option<()> {
         match unmarked(e) {
-            Expr::Literal(Literal::String(text)) => pieces.push(Piece::Text(text.clone())),
+            Expr::Literal(Literal::String(text)) => pieces.push(Piece::Text(text.to_string())),
             Expr::Call { name, args } if name == strings::FORMAT => {
                 let Some(Expr::Literal(Literal::String(template))) = args.first() else { return None };
                 pieces.extend(format::parse_braces(template));
@@ -5164,7 +5164,7 @@ impl Lowering<'_> {
                         }
                         end
                     } else {
-                        call("__sf_piece_text", vec![end, Expr::Literal(Literal::String(text.clone())), int(text_bytes.len() as i64)])
+                        call("__sf_piece_text", vec![end, Expr::Literal(Literal::String(text.as_str().into())), int(text_bytes.len() as i64)])
                     }
                 }
                 Piece::Hole(_) => {
@@ -5241,7 +5241,7 @@ impl Lowering<'_> {
 
     /// A method of a string or a character (see `strings.rs`): a call of the runtime's function
     /// for it. `at` is where it's written, for those that can fail.
-    fn text_method(&mut self, receiver: &Expr, m: TextMethod, args: &[Expr], at: Option<&String>) -> Expr {
+    fn text_method(&mut self, receiver: &Expr, m: TextMethod, args: &[Expr], at: Option<&Name>) -> Expr {
         if m.function == strings::TO_STRING {
             let from = self.types.of(receiver);
             return self.as_string(receiver, &from);
@@ -5296,7 +5296,7 @@ impl Lowering<'_> {
                 let Expr::Binary { left, right, .. } = &**expr else { unreachable!() };
                 let (index, at) = match &**right {
                     Expr::Bounds { index, at } => (self.near_index(index, at), at.clone()),
-                    other => (self.index(other), String::new()),
+                    other => (self.index(other), Name::default()),
                 };
                 let text = self.string(left);
                 cast(call("__sf_str_at", vec![text, index, Expr::Literal(Literal::String(at))]), Type::Char)
@@ -5307,7 +5307,7 @@ impl Lowering<'_> {
             {
                 let optional = if is_nothing(right) { left } else { right };
                 let test = if *op == Token::EqualEqual { structs::NONE } else { structs::SOME };
-                self.expr(&Expr::Field { base: optional.clone(), field: structs::variant_test(test) })
+                self.expr(&Expr::Field { base: optional.clone(), field: structs::variant_test(test).into() })
             }
             // an enum of strings compared with one of its strings: with the value it names
             Expr::Binary { left, op: op @ (Token::EqualEqual | Token::BangEqual), right }
@@ -5377,7 +5377,7 @@ impl Lowering<'_> {
             Expr::Cast { expr, ty: Type::Enum(name) } => {
                 let (inner, at) = match &**expr {
                     Expr::At { expr, at } => (&**expr, at.clone()),
-                    other => (other, String::new()),
+                    other => (other, Name::default()),
                 };
                 self.enum_from(inner, name, &at)
             }
@@ -5385,7 +5385,7 @@ impl Lowering<'_> {
             Expr::Cast { expr, ty } if is_string(self, expr) && *ty != Type::String => {
                 let (inner, at) = match &**expr {
                     Expr::At { expr, at } => (&**expr, at.clone()),
-                    other => (other, String::new()),
+                    other => (other, Name::default()),
                 };
                 let at = Expr::Literal(Literal::String(at));
                 match Ty::from_declared(ty) {
@@ -5433,10 +5433,10 @@ impl Lowering<'_> {
             return if result.counted() { self.string_owned(&body) } else { self.expr(&body) };
         }
         let ty = self.types.of(value);
-        let variable = Expr::Variable(name.to_string());
+        let variable = Expr::Variable(name.into());
         let kept = if ty.in_memory() {
             let area = self.area(&ty);
-            self.temps.push(Local { name: name.to_string(), ty: area, init: None, data: None });
+            self.temps.push(Local { name: name.into(), ty: area, init: None, data: None });
             let size = self.size(&ty);
             let from = self.expr(value);
             bin(call(COPY, vec![cast(address_of(variable), bytes()), from, int(size)]), Token::BangEqual, int(0))
@@ -5445,7 +5445,7 @@ impl Lowering<'_> {
                 Ty::Unknown | Ty::Void => Type::Int,
                 t => self.lower_type(&t.declared()),
             };
-            self.temps.push(Local { name: name.to_string(), ty: declared, init: None, data: None });
+            self.temps.push(Local { name: name.into(), ty: declared, init: None, data: None });
             // the function that keeps a value of this size, and the type it takes
             let (keep, takes) = match ty.resolved() {
                 Ty::Float => (KEEP_FLOAT, Type::Float),
@@ -5678,11 +5678,11 @@ impl Lowering<'_> {
     }
 
     /// The struct `e` is (or points to), if a view of it is made from it.
-    fn viewed(&self, e: &Expr) -> Option<String> {
+    fn viewed(&self, e: &Expr) -> Option<Name> {
         match self.types.of(e) {
-            Ty::Struct(s) => Some(s.to_string()),
+            Ty::Struct(s) => Some(s.as_str().into()),
             Ty::Ptr(inner) => match *inner {
-                Ty::Struct(s) => Some(s.to_string()),
+                Ty::Struct(s) => Some(s.as_str().into()),
                 _ => None,
             },
             _ => None,
@@ -5859,7 +5859,7 @@ impl Lowering<'_> {
 
     /// The variable whose struct field `e` is (`v.a`, `v.a.b`), if each struct it's a field of
     /// is in that variable's own place, not reached through an address.
-    fn field_root(&self, e: &Expr) -> Option<String> {
+    fn field_root(&self, e: &Expr) -> Option<Name> {
         let Expr::Field { base, .. } = e else { return None };
         let mut base: &Expr = base;
         while let Expr::At { expr, .. } = base {
@@ -5899,7 +5899,7 @@ impl Lowering<'_> {
             let ty = self.types.of(value);
             let whole = self.types.list_element(&ty).is_some() || self.types.map_types(&ty).is_some() || self.types.set_element(&ty).is_some();
             if whole || matches!(ty, Ty::Fn(..)) || (ty.is_record() && self.newtype(&ty).is_none()) {
-                return self.string(&Expr::Literal(Literal::String(ty.name())));
+                return self.string(&Expr::Literal(Literal::String(ty.name().into())));
             }
             if ty == Ty::Str {
                 return self.string(value);
@@ -5935,8 +5935,8 @@ impl Lowering<'_> {
             let at = self.expr(place);
             let helper = format!("__sf_fresh{new}");
             let made = helper.clone();
-            self.generate(&helper, vec![("slot".to_string(), bytes())], Type::Void, move |_| {
-                let slot = Expr::Variable(param_var(&made, "slot"));
+            self.generate(&helper, vec![(("slot").into(), bytes())], Type::Void, move |_| {
+                let slot = Expr::Variable(param_var(&made, "slot").into());
                 vec![IRNode::Store { dst: deref(cast(slot, pointer_to(bytes()))), value: call(&new, Vec::new()) }]
             });
             return call(&helper, vec![cast(at, bytes())]);
@@ -6025,7 +6025,7 @@ impl Lowering<'_> {
             && let [to, room, format, values @ ..] = args
         {
             let list = self.temp(Type::Array(Box::new(Type::Int), values.len() * 2 + 2));
-            let list = cast(address_of(Expr::Variable(list)), bytes());
+            let list = cast(address_of(Expr::Variable(list.into())), bytes());
             let mut given = Vec::new();
             for a in [to, format] {
                 self.c_argument(name, a, &mut given);
@@ -6108,7 +6108,7 @@ impl Lowering<'_> {
                     let function = self.class_dispatcher(&strukt, method);
                     let lowered = self.expr(receiver);
                     let this = if matches!(ty, Ty::View(_)) { self.view_data(lowered) } else { cast(lowered, bytes()) };
-                    (function, this, params.get(1..).unwrap_or_default().to_vec(), returns)
+                    (function.into(), this, params.get(1..).unwrap_or_default().to_vec(), returns)
                 } else {
                     let this = match &ty {
                         Ty::View(_) => {
@@ -6130,7 +6130,7 @@ impl Lowering<'_> {
                 let function = self.dispatcher(&interface.name, &sig.name);
                 let view = self.expr(receiver);
                 let params = sig.params.iter().map(|(_, t)| Ty::from_declared(t)).collect();
-                (function, view, params, Ty::from_declared(&sig.returns))
+                (function.into(), view, params, Ty::from_declared(&sig.returns))
             }
             MethodTarget::Float => return self.expr(&super::runtime::float_method(receiver.clone(), method, args.to_vec())),
             MethodTarget::Len => return int(ty.array().map_or(0, |(_, n)| n as i64)),
@@ -6154,7 +6154,7 @@ impl Lowering<'_> {
             }
             // a field that holds a function, called
             MethodTarget::Field(..) => {
-                let field = Expr::Field { base: Part::new(receiver.clone()), field: method.to_string() };
+                let field = Expr::Field { base: Part::new(receiver.clone()), field: method.into() };
                 return self.call_value(&field, args);
             }
             // `super()` for a class made from one without a constructor: nothing to run
@@ -6204,10 +6204,10 @@ impl Lowering<'_> {
     }
 
     /// Struct `strukt` made by `new` from `fields`, on the heap, right where it stays: a pointer to it.
-    fn heap(&mut self, strukt: &str, fields: &[(Option<String>, Expr)], call_form: bool) -> Expr {
+    fn heap(&mut self, strukt: &str, fields: &[(Option<Name>, Expr)], call_form: bool) -> Expr {
         let size = self.size(&Ty::Struct(strukt.into()));
         let area = pointer_to(self.area(&Ty::Struct(strukt.into())));
-        let ty = self.lower_type(&Type::Pointer(Box::new(Type::Struct(strukt.to_string()))));
+        let ty = self.lower_type(&Type::Pointer(Box::new(Type::Struct(strukt.into()))));
         // (a class others are made from, or made from one, is given back through a pointer that
         // may not say how big it is)
         crate::ready::varies(&self.func);
@@ -6219,7 +6219,7 @@ impl Lowering<'_> {
     }
 
     /// Struct `strukt` made from `fields` (see `Expr::StructLit`), in a temporary area.
-    fn literal(&mut self, strukt: &str, fields: &[(Option<String>, Expr)], call_form: bool) -> Expr {
+    fn literal(&mut self, strukt: &str, fields: &[(Option<Name>, Expr)], call_form: bool) -> Expr {
         let target = self.temp_record(&Ty::Struct(strukt.into()));
         let value = self.literal_in(target.clone(), strukt, fields, call_form);
         self.last_temp = Some(target);
@@ -6254,7 +6254,7 @@ impl Lowering<'_> {
             return None;
         }
         let area = pointer_to(self.area(&element));
-        let place = self.expr(&Expr::Method { receiver: receiver.clone(), method: "__next__sf".to_string(), args: Vec::new() });
+        let place = self.expr(&Expr::Method { receiver: receiver.clone(), method: ("__next__sf").into(), args: Vec::new() });
         Some(self.literal_in(cast(place, area), strukt, fields, false))
     }
 
@@ -6269,14 +6269,14 @@ impl Lowering<'_> {
         }
         let Ty::Struct(name) = ty else { return None };
         let holds = self.defs.strukt(name)?.fields.iter().any(|f| self.empty_value(&Ty::from_declared(&f.ty)).is_some());
-        holds.then(|| Expr::StructLit { name: Some(name.to_string()), fields: Vec::new(), call: false, at: 0, heap: super::Heap::No })
+        holds.then(|| Expr::StructLit { name: Some(name.as_str().into()), fields: Vec::new(), call: false, at: 0, heap: super::Heap::No })
     }
 
     /// Struct `strukt` made from `fields` at `target`.
-    fn literal_in(&mut self, target: Expr, strukt: &str, fields: &[(Option<String>, Expr)], call_form: bool) -> Expr {
+    fn literal_in(&mut self, target: Expr, strukt: &str, fields: &[(Option<Name>, Expr)], call_form: bool) -> Expr {
         if call_form && let Some(m) = self.defs.method(strukt, CONSTRUCTOR).cloned() {
             // the constructor's parameters, by position or name
-            let names: Vec<String> = self.types.params_of(&m.function).iter().skip(1).cloned().collect();
+            let names: Vec<Name> = self.types.params_of(&m.function).iter().skip(1).cloned().collect();
             let mut ordered: Vec<Option<&Expr>> = vec![None; names.len()];
             let mut next = 0;
             for (name, value) in fields {
@@ -6349,18 +6349,18 @@ impl Lowering<'_> {
     // ---------------------------------------------------------------- generated functions
 
     /// A generated function, unless it's made already; `body` makes its body.
-    fn generate(&mut self, name: &str, params: Vec<(String, Type)>, return_type: Type, body: impl FnOnce(&mut Self) -> Vec<IRNode>) {
-        if !self.made.insert(name.to_string()) {
+    fn generate(&mut self, name: &str, params: Vec<(Name, Type)>, return_type: Type, body: impl FnOnce(&mut Self) -> Vec<IRNode>) {
+        if !self.made.insert(name.into()) {
             return;
         }
         // (there's the code of this one)
         if crate::ready::library(name).is_some() {
-            let body = vec![IRNode::Call { name: format!("{}{}", super::generics::UNWRITTEN, super::generics::AHEAD), args: Vec::new() }];
-            self.generated.push(IRNode::Function { name: name.to_string(), params, return_type, body });
+            let body = vec![IRNode::Call { name: format!("{}{}", super::generics::UNWRITTEN, super::generics::AHEAD).into(), args: Vec::new() }];
+            self.generated.push(IRNode::Function { name: name.into(), params, return_type, body });
             return;
         }
         let body = body(self);
-        self.generated.push(IRNode::Function { name: name.to_string(), params, return_type, body });
+        self.generated.push(IRNode::Function { name: name.into(), params, return_type, body });
     }
 
     /// The function making struct `strukt` from the fields at `indices` (in that order): it zeroes
@@ -6368,14 +6368,14 @@ impl Lowering<'_> {
     /// string or a list is held once more by the struct, but those at `taken`, which are given to
     /// it (just made: see `literal_in`).
     fn literal_function(&mut self, strukt: &str, indices: &[usize], taken: &[usize]) -> String {
-        let key = (strukt.to_string(), indices.to_vec(), taken.to_vec());
+        let key = (Name::from(strukt), indices.to_vec(), taken.to_vec());
         if let Some(name) = self.literals.get(&key) {
-            return name.clone();
+            return name.to_string();
         }
         // (named by what it sets: the same in every program)
-        let set: Vec<String> = indices.iter().map(|i| if taken.contains(i) { format!("{i}t") } else { i.to_string() }).collect();
+        let set: Vec<Name> = indices.iter().map(|i| if taken.contains(i) { format!("{i}t") } else { i.to_string() }).map(Name::from).collect();
         let name = format!("__sf_l{}{strukt}_{}", strukt.len(), set.join("_"));
-        self.literals.insert(key, name.clone());
+        self.literals.insert(key, name.as_str().into());
         let def = self.defs.strukt(strukt).unwrap().clone();
         let t = Ty::Struct(strukt.into());
         let area = pointer_to(self.area(&t));
@@ -6384,18 +6384,18 @@ impl Lowering<'_> {
             let ty = Ty::from_declared(&def.fields[i].ty);
             !ty.in_memory() && !ty.counted()
         }) {
-            self.by_value.insert(name.clone());
+            self.by_value.insert(name.as_str().into());
         }
-        let mut params = vec![("dst".to_string(), area.clone())];
+        let mut params = vec![("dst".into(), area.clone())];
         for &i in indices {
             let ty = Ty::from_declared(&def.fields[i].ty);
             let lowered = if ty.in_memory() { pointer_to(self.area(&ty)) } else { self.lower_type(&def.fields[i].ty) };
-            params.push((format!("f{i}"), lowered));
+            params.push((format!("f{i}").into(), lowered));
         }
         let (indices, taken) = (indices.to_vec(), taken.to_vec());
         let made = name.clone();
         self.generate(&made, params, area, move |l| {
-            let dst = Expr::Variable(param_var(&name, "dst"));
+            let dst = Expr::Variable(param_var(&name, "dst").into());
             // (an unsigned field of 1 or 2 bytes with nothing after it to the next 4: written with
             // those bytes as 4 (0s after it), so that the struct read back 4 bytes at a time is
             // read as written, see `lir`'s copies)
@@ -6427,7 +6427,7 @@ impl Lowering<'_> {
             }
             for i in indices {
                 let field = &def.fields[i];
-                let value = Expr::Variable(param_var(&name, &format!("f{i}")));
+                let value = Expr::Variable(param_var(&name, &format!("f{i}")).into());
                 let offset = l.offset(&def.name, &field.name);
                 let ty = Ty::from_declared(&field.ty);
                 if widened(i) {
@@ -6438,7 +6438,7 @@ impl Lowering<'_> {
                 let at = l.at_offset(dst.clone(), offset, &field.ty);
                 if ty.in_memory() {
                     let size = l.size(&ty);
-                    body.push(IRNode::Call { name: COPY.to_string(), args: vec![at, wide_from(value, &ty), int(size)] });
+                    body.push(IRNode::Call { name: COPY.into(), args: vec![at, wide_from(value, &ty), int(size)] });
                 } else if ty.counted() && taken.contains(&i) {
                     body.push(IRNode::Store { dst: deref(at), value });
                 } else if ty.counted() {
@@ -6463,19 +6463,19 @@ impl Lowering<'_> {
         let area = pointer_to(self.area(&t));
         let size = self.size(&t);
         let wanted = self.types.param_types(function).unwrap_or_default();
-        let mut params = vec![("dst".to_string(), area.clone())];
+        let mut params = vec![("dst".into(), area.clone())];
         for (i, ty) in wanted.iter().enumerate().skip(1) {
             let lowered = if ty.in_memory() { pointer_to(self.area(ty)) } else { self.lower_type(&ty.declared()) };
-            params.push((format!("a{i}"), lowered));
+            params.push((format!("a{i}").into(), lowered));
         }
         let count = wanted.len();
         let (made, function) = (name.clone(), function.to_string());
         self.generate(&made, params, area, move |l| {
-            let dst = Expr::Variable(param_var(&name, "dst"));
+            let dst = Expr::Variable(param_var(&name, "dst").into());
             let mut args = vec![dst.clone()];
-            args.extend((1..count).map(|i| Expr::Variable(param_var(&name, &format!("a{i}")))));
+            args.extend((1..count).map(|i| Expr::Variable(param_var(&name, &format!("a{i}")).into())));
             let zeroed = call(ZERO, vec![dst.clone(), int(size)]);
-            vec![statement(l.stamped(zeroed, &t)), IRNode::Call { name: function, args }, IRNode::Return(Some(dst))]
+            vec![statement(l.stamped(zeroed, &t)), IRNode::Call { name: function.into(), args }, IRNode::Return(Some(dst))]
         });
         made
     }
@@ -6484,22 +6484,22 @@ impl Lowering<'_> {
     /// (its first argument) sees: that struct's method, or the trait's default one.
     fn dispatcher(&mut self, interface: &str, method: &str) -> String {
         let name = structs::dispatch_function(interface, method);
-        if self.made.contains(&name) {
+        if self.made.contains(name.as_str()) {
             return name;
         }
         let t = self.defs.trait_def(interface).expect("a trait").clone();
         let sig = t.methods.iter().find(|m| m.name == method).expect("a trait's method").clone();
         let view_area = pointer_to(self.area(&Ty::View(interface.into())));
         let returns = Ty::from_declared(&sig.returns);
-        let mut params = vec![("self".to_string(), view_area)];
+        let mut params = vec![("self".into(), view_area)];
         for (i, (_, ty)) in sig.params.iter().enumerate() {
             let ty = Ty::from_declared(ty);
             let lowered = if ty.in_memory() { pointer_to(self.area(&ty)) } else { self.lower_type(&ty.declared()) };
-            params.push((format!("a{i}"), lowered));
+            params.push((format!("a{i}").into(), lowered));
         }
         let return_type = if returns.in_memory() {
             let area = pointer_to(self.area(&returns));
-            params.push(("__sf_ret".to_string(), area.clone()));
+            params.push(("__sf_ret".into(), area.clone()));
             area
         } else {
             sig.returns.clone()
@@ -6507,9 +6507,9 @@ impl Lowering<'_> {
         let structs = self.fitting(interface);
         let made = name.clone();
         self.generate(&made, params, return_type, move |l| {
-            let view = Expr::Variable(param_var(&name, "self"));
-            let others: Vec<Expr> = (0..sig.params.len()).map(|i| Expr::Variable(param_var(&name, &format!("a{i}")))).collect();
-            let ret = returns.in_memory().then(|| Expr::Variable(param_var(&name, "__sf_ret")));
+            let view = Expr::Variable(param_var(&name, "self").into());
+            let others: Vec<Expr> = (0..sig.params.len()).map(|i| Expr::Variable(param_var(&name, &format!("a{i}")).into())).collect();
+            let ret = returns.in_memory().then(|| Expr::Variable(param_var(&name, "__sf_ret").into()));
             let mut body = Vec::new();
             for strukt in structs {
                 let (function, first) = match l.defs.method(&strukt, method) {
@@ -6543,24 +6543,24 @@ impl Lowering<'_> {
     /// version, or that of the nearest class it's made from).
     fn class_dispatcher(&mut self, class: &str, method: &str) -> String {
         let name = format!("__sf_c{}{class}_{method}", class.len());
-        if self.made.contains(&name) {
+        if self.made.contains(name.as_str()) {
             return name;
         }
-        let classes: Vec<String> = std::iter::once(class.to_string()).chain(self.defs.subclasses(class)).collect();
-        let versions: Vec<(String, Option<structs::Method>)> = classes.iter().map(|c| (c.clone(), self.defs.method(c, method).cloned())).collect();
+        let classes: Vec<Name> = std::iter::once(Name::from(class)).chain(self.defs.subclasses(class)).collect();
+        let versions: Vec<(Name, Option<structs::Method>)> = classes.iter().map(|c| (c.clone(), self.defs.method(c, method).cloned())).collect();
         // the parameters and result are those of `class`'s version (or, for a destructor only
         // classes made from it have, of the first of those)
         let sig = versions.iter().find_map(|(_, m)| m.clone()).expect("some class has the method").function;
         let wanted = self.types.param_types(&sig).unwrap_or_default();
         let returns = self.types.returns(&sig);
-        let mut params = vec![("self".to_string(), bytes())];
+        let mut params = vec![("self".into(), bytes())];
         for (i, ty) in wanted.iter().enumerate().skip(1) {
             let lowered = if ty.in_memory() { pointer_to(self.area(ty)) } else { self.lower_type(&ty.declared()) };
-            params.push((format!("a{i}"), lowered));
+            params.push((format!("a{i}").into(), lowered));
         }
         let return_type = if returns.in_memory() {
             let area = pointer_to(self.area(&returns));
-            params.push(("__sf_ret".to_string(), area.clone()));
+            params.push(("__sf_ret".into(), area.clone()));
             area
         } else if mentions_record(&returns) {
             self.lower_type(&returns.declared())
@@ -6571,9 +6571,9 @@ impl Lowering<'_> {
         let made = name.clone();
         let fallback = versions[0].1.clone();
         self.generate(&made, params, return_type, move |l| {
-            let me = Expr::Variable(param_var(&name, "self"));
-            let others: Vec<Expr> = (1..count).map(|i| Expr::Variable(param_var(&name, &format!("a{i}")))).collect();
-            let ret = returns.in_memory().then(|| Expr::Variable(param_var(&name, "__sf_ret")));
+            let me = Expr::Variable(param_var(&name, "self").into());
+            let others: Vec<Expr> = (1..count).map(|i| Expr::Variable(param_var(&name, &format!("a{i}")).into())).collect();
+            let ret = returns.in_memory().then(|| Expr::Variable(param_var(&name, "__sf_ret").into()));
             let run = |l: &mut Lowering, owner: &str, function: &str| {
                 let area = pointer_to(l.area(&Ty::Struct(owner.into())));
                 let mut args = vec![cast(me.clone(), area)];
@@ -6589,7 +6589,7 @@ impl Lowering<'_> {
                 if fallback.as_ref().is_some_and(|f| f.function == m.function) {
                     continue; // the same as `class`'s
                 }
-                let owner = l.defs.method_owner(c, method).unwrap_or_else(|| c.clone());
+                let owner = l.defs.method_owner(c, method).unwrap_or_else(|| c.clone().into());
                 let then_branch = run(l, &owner, &m.function);
                 let cond = bin(which.clone(), Token::EqualEqual, int(l.defs.struct_id(c)));
                 body.push(IRNode::If { cond, then_branch, else_branch: None });
@@ -6621,18 +6621,18 @@ impl Lowering<'_> {
             Ty::Struct(s) => format!("__sf_x{}{s}", s.len()),
             _ => {
                 let key = format!("drop {t:?}");
-                if let Some(name) = self.array_functions.get(&key) {
-                    return name.clone();
+                if let Some(name) = self.array_functions.get(key.as_str()) {
+                    return name.to_string();
                 }
                 // (`__sf_drop_`: what lets an array's values go, see `x64::lir::static_texts`)
                 let name = named_for(DROP_PREFIX, &key);
-                self.array_functions.insert(key, name.clone());
+                self.array_functions.insert(key.into(), name.as_str().into());
                 name
             }
         };
         let (made, t) = (name.clone(), t.clone());
-        self.generate(&made, vec![("at".to_string(), bytes())], Type::Void, move |l| {
-            let at = Expr::Variable(param_var(&name, "at"));
+        self.generate(&made, vec![(("at").into(), bytes())], Type::Void, move |l| {
+            let at = Expr::Variable(param_var(&name, "at").into());
             let mut body = Vec::new();
             match &t {
                 // an enum's value: what its variant carries
@@ -6652,9 +6652,9 @@ impl Lowering<'_> {
                     });
                 }
                 Ty::Struct(s) => {
-                    let line: Vec<String> = l.defs.lineage(s).into_iter().map(str::to_string).collect();
+                    let line: Vec<Name> = l.defs.lineage(s).into_iter().map(str::to_string).map(Name::from).collect();
                     for class in line {
-                        if let Some(m) = l.defs.methods.get(&(class.clone(), DESTRUCTOR.to_string())).cloned() {
+                        if let Some(m) = l.defs.methods.get(&(class.clone(), DESTRUCTOR.into())).cloned() {
                             let area = pointer_to(l.area(&Ty::Struct(class.into())));
                             body.push(statement(call(&m.function, vec![cast(at.clone(), area)])));
                         }
@@ -6674,12 +6674,12 @@ impl Lowering<'_> {
                     let function = l.drop_function(elem);
                     let k = param_var(&name, "k");
                     let lowered = l.lower_type(&elem.declared());
-                    let value = cast(bin(cast(at.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.clone())), bytes());
-                    body.push(IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]));
+                    let value = cast(bin(cast(at.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.as_str().into())), bytes());
+                    body.push(IRNode::VarDecl(vec![Local { name: k.as_str().into(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]));
                     body.push(IRNode::Loop {
-                        cond: Some(bin(Expr::Variable(k.clone()), Token::Less, int(*len as i64))),
+                        cond: Some(bin(Expr::Variable(k.as_str().into()), Token::Less, int(*len as i64))),
                         body: vec![statement(call(&function, vec![value]))],
-                        step: vec![IRNode::Assign { name: k.clone(), value: bin(Expr::Variable(k), Token::Plus, int(1)) }],
+                        step: vec![IRNode::Assign { name: k.as_str().into(), value: bin(Expr::Variable(k.into()), Token::Plus, int(1)) }],
                     });
                 }
                 _ => {}
@@ -6699,17 +6699,17 @@ impl Lowering<'_> {
             Ty::Struct(s) => format!("__sf_k{}{s}", s.len()),
             _ => {
                 let key = format!("keep {t:?}");
-                if let Some(name) = self.array_functions.get(&key) {
-                    return name.clone();
+                if let Some(name) = self.array_functions.get(key.as_str()) {
+                    return name.to_string();
                 }
                 let name = named_for("__sf_a", &key);
-                self.array_functions.insert(key, name.clone());
+                self.array_functions.insert(key.into(), name.as_str().into());
                 name
             }
         };
         let (made, t) = (name.clone(), t.clone());
-        self.generate(&made, vec![("at".to_string(), bytes())], bytes(), move |l| {
-            let at = Expr::Variable(param_var(&name, "at"));
+        self.generate(&made, vec![(("at").into(), bytes())], bytes(), move |l| {
+            let at = Expr::Variable(param_var(&name, "at").into());
             let mut body = Vec::new();
             match &t {
                 Ty::Struct(s) if l.defs.enum_def(s).is_some() => {
@@ -6743,12 +6743,12 @@ impl Lowering<'_> {
                     let function = l.keep_function(elem);
                     let k = param_var(&name, "k");
                     let lowered = l.lower_type(&elem.declared());
-                    let value = cast(bin(cast(at.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.clone())), bytes());
-                    body.push(IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]));
+                    let value = cast(bin(cast(at.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.as_str().into())), bytes());
+                    body.push(IRNode::VarDecl(vec![Local { name: k.as_str().into(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]));
                     body.push(IRNode::Loop {
-                        cond: Some(bin(Expr::Variable(k.clone()), Token::Less, int(*len as i64))),
+                        cond: Some(bin(Expr::Variable(k.as_str().into()), Token::Less, int(*len as i64))),
                         body: vec![statement(call(&function, vec![value]))],
-                        step: vec![IRNode::Assign { name: k.clone(), value: bin(Expr::Variable(k), Token::Plus, int(1)) }],
+                        step: vec![IRNode::Assign { name: k.as_str().into(), value: bin(Expr::Variable(k.into()), Token::Plus, int(1)) }],
                     });
                 }
                 _ => {}
@@ -6763,10 +6763,10 @@ impl Lowering<'_> {
     /// argument: that of the class it says it is (`delete` through a pointer to a `Base`).
     fn drop_dispatcher(&mut self, class: &str) -> String {
         let name = format!("__sf_y{}{class}", class.len());
-        let classes: Vec<String> = self.defs.subclasses(class).into_iter().chain(std::iter::once(class.to_string())).collect();
+        let classes: Vec<Name> = self.defs.subclasses(class).into_iter().chain(std::iter::once(Name::from(class))).collect();
         let made = name.clone();
-        self.generate(&made, vec![("at".to_string(), bytes())], Type::Void, move |l| {
-            let at = Expr::Variable(param_var(&name, "at"));
+        self.generate(&made, vec![(("at").into(), bytes())], Type::Void, move |l| {
+            let at = Expr::Variable(param_var(&name, "at").into());
             let which = deref(cast(at.clone(), pointer_to(Type::Int)));
             let mut body = Vec::new();
             let last = classes.len() - 1;
@@ -6797,8 +6797,8 @@ impl Lowering<'_> {
         let structs = self.fitting(interface);
         let made = name.clone();
         let field = field.to_string();
-        self.generate(&made, vec![("self".to_string(), view_area)], bytes(), move |l| {
-            let view = Expr::Variable(param_var(&name, "self"));
+        self.generate(&made, vec![(("self").into(), view_area)], bytes(), move |l| {
+            let view = Expr::Variable(param_var(&name, "self").into());
             let mut body = Vec::new();
             for strukt in structs {
                 let offset = l.offset(&strukt, &field);
@@ -6921,31 +6921,31 @@ impl Lowering<'_> {
     /// rest 0), at its first argument.
     fn array_function(&mut self, elem: &Ty, len: usize, count: usize) -> String {
         let key = format!("array {elem:?} {len} {count}");
-        if let Some(name) = self.array_functions.get(&key) {
-            return name.clone();
+        if let Some(name) = self.array_functions.get(key.as_str()) {
+            return name.to_string();
         }
         let name = named_for("__sf_a", &key);
-        self.array_functions.insert(key, name.clone());
+        self.array_functions.insert(key.into(), name.as_str().into());
         if !elem.in_memory() && !elem.counted() {
-            self.by_value.insert(name.clone());
+            self.by_value.insert(name.as_str().into());
         }
         let array = Ty::Array(kept(elem.clone()), len);
         let area = pointer_to(self.area(&array));
         let size = self.size(&array);
         // (each byte written by a value: nothing cleared first)
         let whole = count == len && size == len as i64 * self.size(elem);
-        let mut params = vec![("dst".to_string(), area.clone())];
+        let mut params = vec![("dst".into(), area.clone())];
         for i in 0..count {
-            params.push((format!("v{i}"), self.param_type(elem)));
+            params.push((format!("v{i}").into(), self.param_type(elem)));
         }
         let (made, elem) = (name.clone(), elem.clone());
         self.generate(&made, params, area, move |l| {
-            let dst = Expr::Variable(param_var(&name, "dst"));
+            let dst = Expr::Variable(param_var(&name, "dst").into());
             let lowered = l.lower_type(&elem.declared());
-            let mut body = if whole { Vec::new() } else { vec![IRNode::Call { name: ZERO.to_string(), args: vec![dst.clone(), int(size)] }] };
+            let mut body = if whole { Vec::new() } else { vec![IRNode::Call { name: ZERO.into(), args: vec![dst.clone(), int(size)] }] };
             for i in 0..count {
                 let at = bin(cast(dst.clone(), pointer_to(lowered.clone())), Token::Plus, int(i as i64));
-                let put = l.put(at, Expr::Variable(param_var(&name, &format!("v{i}"))), &elem, false);
+                let put = l.put(at, Expr::Variable(param_var(&name, &format!("v{i}")).into()), &elem, false);
                 body.push(put);
             }
             body.push(IRNode::Return(Some(dst)));
@@ -6958,36 +6958,36 @@ impl Lowering<'_> {
     /// with one value (its second): Rust's `[value; len]`.
     fn fill_function(&mut self, elem: &Ty, len: usize) -> String {
         let key = format!("fill {elem:?} {len}");
-        if let Some(name) = self.array_functions.get(&key) {
-            return name.clone();
+        if let Some(name) = self.array_functions.get(key.as_str()) {
+            return name.to_string();
         }
         let name = named_for("__sf_a", &key);
-        self.array_functions.insert(key, name.clone());
+        self.array_functions.insert(key.into(), name.as_str().into());
         if !elem.in_memory() && !elem.counted() {
-            self.by_value.insert(name.clone());
+            self.by_value.insert(name.as_str().into());
         }
         let array = Ty::Array(kept(elem.clone()), len);
         let area = pointer_to(self.area(&array));
-        let params = vec![("dst".to_string(), area.clone()), ("v".to_string(), self.param_type(elem))];
+        let params = vec![("dst".into(), area.clone()), ("v".into(), self.param_type(elem))];
         let (made, elem) = (name.clone(), elem.clone());
         self.generate(&made, params, area, move |l| {
-            let dst = Expr::Variable(param_var(&name, "dst"));
+            let dst = Expr::Variable(param_var(&name, "dst").into());
             let k = param_var(&name, "k");
             let lowered = l.lower_type(&elem.declared());
-            let at = bin(cast(dst.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.clone()));
-            let put = l.put(at, Expr::Variable(param_var(&name, "v")), &elem, true);
+            let at = bin(cast(dst.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.as_str().into()));
+            let put = l.put(at, Expr::Variable(param_var(&name, "v").into()), &elem, true);
             let mut body = vec![
-                IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]),
+                IRNode::VarDecl(vec![Local { name: k.as_str().into(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]),
                 IRNode::Loop {
-                    cond: Some(bin(Expr::Variable(k.clone()), Token::Less, int(len as i64))),
+                    cond: Some(bin(Expr::Variable(k.as_str().into()), Token::Less, int(len as i64))),
                     body: vec![put],
-                    step: vec![IRNode::Assign { name: k.clone(), value: bin(Expr::Variable(k), Token::Plus, int(1)) }],
+                    step: vec![IRNode::Assign { name: k.as_str().into(), value: bin(Expr::Variable(k.into()), Token::Plus, int(1)) }],
                 },
             ];
             // (the value that was copied is let go of: each copy holds its strings)
             if elem.in_memory() && l.types.needs_drop(&elem) {
                 let function = l.drop_function(&elem);
-                body.push(statement(call(&function, vec![cast(Expr::Variable(param_var(&name, "v")), bytes())])));
+                body.push(statement(call(&function, vec![cast(Expr::Variable(param_var(&name, "v").into()), bytes())])));
             }
             body.push(IRNode::Return(Some(dst)));
             body
@@ -7159,26 +7159,26 @@ impl Lowering<'_> {
 
     /// The function of a list's, a set's or a map's (type `t`) named `method`, which compares or
     /// hashes it as a key (see `__key_eq__` in `lists.sf`), if it's one of those.
-    fn key_method(&self, t: &Ty, method: &str) -> Option<String> {
+    fn key_method(&self, t: &Ty, method: &str) -> Option<Name> {
         let shared = shared_name(t).filter(|s| s.starts_with("List<") || s.starts_with("Set<") || s.starts_with("Map<"))?;
         self.defs.method(&shared, method).map(|m| m.function.clone())
     }
 
     /// Struct `s`'s own equality, which a map's keys of it are compared by: Python's `__eq__`,
     /// Java's `equals`, C#'s `Equals`, or Rust's `eq` in an `impl PartialEq`.
-    fn own_equal(&self, s: &str) -> Option<String> {
+    fn own_equal(&self, s: &str) -> Option<Name> {
         let has = |m: &str| self.defs.method(s, m).is_some_and(|m| m.receiver);
         if let Some(m) = ["__eq__", "equals", "Equals"].into_iter().find(|m| has(m)) {
-            return Some(m.to_string());
+            return Some(m.into());
         }
         let implements = self.defs.lineage(s).into_iter().any(|class| self.defs.impls.iter().any(|(c, t, _)| c == class && t == "PartialEq"));
-        (has("eq") && implements).then(|| "eq".to_string())
+        ((has("eq") && implements).then(|| "eq".to_string())).map(Name::from)
     }
 
     /// Struct `s`'s own hash, which a map's keys of it are hashed by: Python's `__hash__`,
     /// Java's `hashCode`, C#'s `GetHashCode`.
-    fn own_hash(&self, s: &str) -> Option<String> {
-        ["__hash__", "hashCode", "GetHashCode"].into_iter().find(|m| self.defs.method(s, m).is_some_and(|m| m.receiver)).map(str::to_string)
+    fn own_hash(&self, s: &str) -> Option<Name> {
+        (["__hash__", "hashCode", "GetHashCode"].into_iter().find(|m| self.defs.method(s, m).is_some_and(|m| m.receiver)).map(str::to_string)).map(Name::from)
     }
 
     /// The function calling struct `s`'s own equality (`equal`: 1 if the values at its two
@@ -7189,21 +7189,21 @@ impl Lowering<'_> {
     fn own_function(&mut self, s: &str, equal: bool) -> String {
         let method = if equal { self.own_equal(s) } else { self.own_hash(s) }.expect("a struct with its own equality or hash");
         let key = format!("own {s} {method}");
-        if let Some(name) = self.array_functions.get(&key) {
-            return name.clone();
+        if let Some(name) = self.array_functions.get(key.as_str()) {
+            return name.to_string();
         }
         let name = named_for("__sf_a", &key);
-        self.array_functions.insert(key, name.clone());
+        self.array_functions.insert(key.into(), name.as_str().into());
         let function = self.defs.method(s, &method).expect("found above").function.clone();
-        let params: Vec<(String, Type)> = if equal { vec![("a".to_string(), bytes()), ("b".to_string(), bytes())] } else { vec![("a".to_string(), bytes())] };
+        let params: Vec<(Name, Type)> = if equal { vec![(("a").into(), bytes()), (("b").into(), bytes())] } else { vec![(("a").into(), bytes())] };
         let t = Ty::Struct(s.into());
         let made = name.clone();
         self.generate(&made, params, Type::Int, move |l| {
             let area = pointer_to(l.area(&t));
             let mut body = Vec::new();
-            let mut args = vec![cast(Expr::Variable(param_var(&name, "a")), area.clone())];
+            let mut args = vec![cast(Expr::Variable(param_var(&name, "a").into()), area.clone())];
             if equal {
-                let b = Expr::Variable(param_var(&name, "b"));
+                let b = Expr::Variable(param_var(&name, "b").into());
                 let other = l.types.param_types(&function).and_then(|p| p.get(1).cloned()).unwrap_or_else(|| t.clone());
                 let lent = l.lends.get(&function).and_then(|lent| lent.get(1).copied()).unwrap_or(false);
                 args.push(if other.in_memory() && !lent {
@@ -7211,8 +7211,8 @@ impl Lowering<'_> {
                     let copy = param_var(&name, "copy");
                     let size = l.size(&other);
                     let keep = l.keep_function(&other);
-                    body.push(IRNode::VarDecl(vec![Local { name: copy.clone(), ty: l.area(&other), init: None, data: None }]));
-                    let at = address_of(Expr::Variable(copy));
+                    body.push(IRNode::VarDecl(vec![Local { name: copy.as_str().into(), ty: l.area(&other), init: None, data: None }]));
+                    let at = address_of(Expr::Variable(copy.into()));
                     body.push(statement(call(COPY, vec![at.clone(), b, int(size)])));
                     body.push(statement(call(&keep, vec![at.clone()])));
                     cast(at, area)
@@ -7239,7 +7239,7 @@ impl Lowering<'_> {
     ///
     /// The last values are the number's low half, those before them its high half, with the sign of the first. All but
     /// that one are counted from the least they can be, so that none takes anything from the ones above.
-    fn tuples_as_numbers(&mut self, tuple: &str, op: &Token) -> Option<String> {
+    fn tuples_as_numbers(&mut self, tuple: &str, op: &Token) -> Option<Name> {
         let def = self.defs.strukt(tuple)?;
         let whole = |t: &Type| match t {
             // (a character is its number, an int)
@@ -7250,8 +7250,8 @@ impl Lowering<'_> {
             Type::U8 | Type::Bool => Some((8, false)),
             _ => None,
         };
-        let fields: Vec<(String, Type, u32, bool)> = def.fields.iter().map(|f| whole(&f.ty).map(|(bits, signed)| (f.name.clone(), f.ty.clone(), bits, signed))).collect::<Option<_>>()?;
-        let bits = |fields: &[(String, Type, u32, bool)]| fields.iter().map(|f| f.2).sum::<u32>();
+        let fields: Vec<(Name, Type, u32, bool)> = def.fields.iter().map(|f| whole(&f.ty).map(|(bits, signed)| (f.name.clone(), f.ty.clone(), bits, signed))).collect::<Option<_>>()?;
+        let bits = |fields: &[(Name, Type, u32, bool)]| fields.iter().map(|f| f.2).sum::<u32>();
         if self.pointer != 8 || self.small || fields.len() < 2 {
             return None;
         }
@@ -7261,13 +7261,13 @@ impl Lowering<'_> {
             return None;
         }
         let key = format!("{op:?} {tuple}");
-        if let Some(name) = self.array_functions.get(&key) {
+        if let Some(name) = self.array_functions.get(key.as_str()) {
             return Some(name.clone());
         }
         let name = named_for("__sf_a", &key);
-        self.array_functions.insert(key, name.clone());
+        self.array_functions.insert(key.into(), name.as_str().into());
         let (made, tuple, op) = (name.clone(), tuple.to_string(), op.clone());
-        self.generate(&made, vec![("a".to_string(), bytes()), ("b".to_string(), bytes())], Type::Int, move |l| {
+        self.generate(&made, vec![(("a").into(), bytes()), (("b").into(), bytes())], Type::Int, move |l| {
             // (some of a tuple's values as one int: a signed one's order if they're the first, else an unsigned one's)
             let mut half = |of: &str, first: bool| {
                 let part = if first { &fields[..split] } else { &fields[split..] };
@@ -7275,7 +7275,7 @@ impl Lowering<'_> {
                 for (field, ty, size, signed) in part {
                     let offset = l.offset(&tuple, field);
                     let lowered = l.lower_type(ty);
-                    let value = deref(cast(l.at_offset(Expr::Variable(param_var(&name, of)), offset, ty), pointer_to(lowered)));
+                    let value = deref(cast(l.at_offset(Expr::Variable(param_var(&name, of).into()), offset, ty), pointer_to(lowered)));
                     let least = if *signed { -(1i64 << (size - 1)) } else { 0 };
                     let counted = |value: Expr| match (least, size) {
                         (0, _) => value,
@@ -7298,13 +7298,13 @@ impl Lowering<'_> {
             }
             let (low_a, low_b) = (half("a", false), half("b", false));
             let area = l.area(&Ty::I64);
-            let places = ["x", "y"].map(|n| param_var(&name, n));
-            let at = |n: usize| Some(address_of(Expr::Variable(places[n].clone())));
+            let places = ["x", "y"].map(|n| Name::from(param_var(&name, n)));
+            let at = |n: usize| Some(address_of(Expr::Variable(places[n])));
             let (a, b) = (l.wide_set(low_a, a, at(0)), l.wide_set(low_b, b, at(1)));
             let holds = bin(l.wide("cmp", &Ty::I64, vec![a, b, int(1)]), op, int(0));
-            vec![IRNode::VarDecl(places.map(|name| Local { name, ty: area.clone(), init: None, data: None }).to_vec()), IRNode::Return(Some(holds))]
+            vec![IRNode::VarDecl(places.map(|name| Local { name: name.into(), ty: area.clone(), init: None, data: None }).to_vec()), IRNode::Return(Some(holds))]
         });
-        Some(made)
+        Some(made.into())
     }
 
     /// The function ordering two tuples of struct `tuple` (at its arguments, addresses), as
@@ -7314,15 +7314,15 @@ impl Lowering<'_> {
     /// tuples in turn by theirs (see `typecheck`'s `orderable`).
     fn tuple_order(&mut self, tuple: &str) -> String {
         let key = format!("order {tuple}");
-        if let Some(name) = self.array_functions.get(&key) {
-            return name.clone();
+        if let Some(name) = self.array_functions.get(key.as_str()) {
+            return name.to_string();
         }
         let name = named_for("__sf_a", &key);
-        self.array_functions.insert(key, name.clone());
+        self.array_functions.insert(key.into(), name.as_str().into());
         let def = self.defs.strukt(tuple).expect("a tuple's struct").clone();
         let (made, tuple) = (name.clone(), tuple.to_string());
-        self.generate(&made, vec![("a".to_string(), bytes()), ("b".to_string(), bytes())], Type::Int, move |l| {
-            let (a, b) = (Expr::Variable(param_var(&name, "a")), Expr::Variable(param_var(&name, "b")));
+        self.generate(&made, vec![(("a").into(), bytes()), (("b").into(), bytes())], Type::Int, move |l| {
+            let (a, b) = (Expr::Variable(param_var(&name, "a").into()), Expr::Variable(param_var(&name, "b").into()));
             let mut body = Vec::new();
             let ret = |n: i64| vec![IRNode::Return(Some(int(n)))];
             for f in &def.fields {
@@ -7340,9 +7340,9 @@ impl Lowering<'_> {
                 match order {
                     Some(order) => {
                         let c = param_var(&name, &format!("c{offset}"));
-                        body.push(IRNode::VarDecl(vec![Local { name: c.clone(), ty: Type::Int, init: None, data: None }]));
-                        body.push(IRNode::Assign { name: c.clone(), value: order });
-                        body.push(IRNode::If { cond: bin(Expr::Variable(c.clone()), Token::BangEqual, int(0)), then_branch: vec![IRNode::Return(Some(Expr::Variable(c)))], else_branch: None });
+                        body.push(IRNode::VarDecl(vec![Local { name: c.as_str().into(), ty: Type::Int, init: None, data: None }]));
+                        body.push(IRNode::Assign { name: c.as_str().into(), value: order });
+                        body.push(IRNode::If { cond: bin(Expr::Variable(c.as_str().into()), Token::BangEqual, int(0)), then_branch: vec![IRNode::Return(Some(Expr::Variable(c.into())))], else_branch: None });
                     }
                     None => {
                         let lowered = l.lower_type(&ty.declared());
@@ -7364,14 +7364,14 @@ impl Lowering<'_> {
     /// fields'.
     fn hash_function(&mut self, t: &Ty) -> String {
         let key = format!("hash {t:?}");
-        if let Some(name) = self.array_functions.get(&key) {
-            return name.clone();
+        if let Some(name) = self.array_functions.get(key.as_str()) {
+            return name.to_string();
         }
         let name = named_for("__sf_a", &key);
-        self.array_functions.insert(key, name.clone());
+        self.array_functions.insert(key.into(), name.as_str().into());
         let (made, t) = (name.clone(), t.clone());
-        self.generate(&made, vec![("at".to_string(), bytes())], Type::U32, move |l| {
-            let at = Expr::Variable(param_var(&name, "at"));
+        self.generate(&made, vec![(("at").into(), bytes())], Type::U32, move |l| {
+            let at = Expr::Variable(param_var(&name, "at").into());
             let h = param_var(&name, "h");
             let fold = |l: &mut Self, place: Expr, ty: &Ty| -> IRNode {
                 // (a number of 32 bits or fewer: its value, which equal ones have alike)
@@ -7382,14 +7382,14 @@ impl Lowering<'_> {
                     }
                     _ => l.hash_at(place, ty),
                 };
-                IRNode::Assign { name: h.clone(), value: call("__sf_hash_word", vec![bin(Expr::Variable(h.clone()), Token::Caret, value)]) }
+                IRNode::Assign { name: h.as_str().into(), value: call("__sf_hash_word", vec![bin(Expr::Variable(h.as_str().into()), Token::Caret, value)]) }
             };
-            let mut body = vec![IRNode::VarDecl(vec![Local { name: h.clone(), ty: Type::U32, init: Some(Literal::Int(0)), data: None }])];
+            let mut body = vec![IRNode::VarDecl(vec![Local { name: h.as_str().into(), ty: Type::U32, init: Some(Literal::Int(0)), data: None }])];
             match &t {
                 Ty::Struct(s) if l.defs.enum_def(s).is_some() => {
                     let def = l.defs.enum_def(s).expect("checked").clone();
                     let tag = l.enum_tag(at.clone());
-                    body.push(IRNode::Assign { name: h.clone(), value: call("__sf_hash_word", vec![cast(tag, Type::U32)]) });
+                    body.push(IRNode::Assign { name: h.as_str().into(), value: call("__sf_hash_word", vec![cast(tag, Type::U32)]) });
                     let each = l.by_variant(&def, &at, |l, v| {
                         let mut each = Vec::new();
                         for f in &v.fields {
@@ -7412,18 +7412,18 @@ impl Lowering<'_> {
                 Ty::Array(elem, len) => {
                     let k = param_var(&name, "k");
                     let lowered = l.lower_type(&elem.declared());
-                    let value = cast(bin(cast(at.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.clone())), bytes());
+                    let value = cast(bin(cast(at.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.as_str().into())), bytes());
                     let step = fold(l, value, elem);
-                    body.push(IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]));
+                    body.push(IRNode::VarDecl(vec![Local { name: k.as_str().into(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]));
                     body.push(IRNode::Loop {
-                        cond: Some(bin(Expr::Variable(k.clone()), Token::Less, int(*len as i64))),
+                        cond: Some(bin(Expr::Variable(k.as_str().into()), Token::Less, int(*len as i64))),
                         body: vec![step],
-                        step: vec![IRNode::Assign { name: k.clone(), value: bin(Expr::Variable(k), Token::Plus, int(1)) }],
+                        step: vec![IRNode::Assign { name: k.as_str().into(), value: bin(Expr::Variable(k.into()), Token::Plus, int(1)) }],
                     });
                 }
                 _ => {}
             }
-            body.push(IRNode::Return(Some(Expr::Variable(h))));
+            body.push(IRNode::Return(Some(Expr::Variable(h.into()))));
             body
         });
         made
@@ -7433,24 +7433,24 @@ impl Lowering<'_> {
     /// by value: 1 if all are equal.
     fn array_equal_function(&mut self, elem: &Ty, len: usize) -> String {
         let key = format!("equal {elem:?} {len}");
-        if let Some(name) = self.array_functions.get(&key) {
-            return name.clone();
+        if let Some(name) = self.array_functions.get(key.as_str()) {
+            return name.to_string();
         }
         let name = named_for("__sf_a", &key);
-        self.array_functions.insert(key, name.clone());
+        self.array_functions.insert(key.into(), name.as_str().into());
         let area = pointer_to(self.area(&Ty::Array(kept(elem.clone()), len)));
         let (made, elem) = (name.clone(), elem.clone());
-        self.generate(&made, vec![("a".to_string(), area.clone()), ("b".to_string(), area)], Type::Int, move |l| {
+        self.generate(&made, vec![(("a").into(), area.clone()), (("b").into(), area)], Type::Int, move |l| {
             let k = param_var(&name, "k");
             let lowered = l.lower_type(&elem.declared());
-            let at = |side: &str| bin(cast(Expr::Variable(param_var(&name, side)), pointer_to(lowered.clone())), Token::Plus, Expr::Variable(k.clone()));
+            let at = |side: &str| bin(cast(Expr::Variable(param_var(&name, side).into()), pointer_to(lowered.clone())), Token::Plus, Expr::Variable(k.as_str().into()));
             let differ = l.differ(at("a"), at("b"), &elem);
             vec![
-                IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]),
+                IRNode::VarDecl(vec![Local { name: k.as_str().into(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]),
                 IRNode::Loop {
-                    cond: Some(bin(Expr::Variable(k.clone()), Token::Less, int(len as i64))),
+                    cond: Some(bin(Expr::Variable(k.as_str().into()), Token::Less, int(len as i64))),
                     body: vec![IRNode::If { cond: differ, then_branch: vec![IRNode::Return(Some(int(0)))], else_branch: None }],
-                    step: vec![IRNode::Assign { name: k.clone(), value: bin(Expr::Variable(k), Token::Plus, int(1)) }],
+                    step: vec![IRNode::Assign { name: k.as_str().into(), value: bin(Expr::Variable(k.into()), Token::Plus, int(1)) }],
                 },
                 IRNode::Return(Some(int(1))),
             ]
@@ -7465,8 +7465,8 @@ impl Lowering<'_> {
         // two values of an enum: the same variant, carrying the same
         if let Some(def) = self.defs.enum_def(strukt).cloned() {
             let made = name.clone();
-            self.generate(&made, vec![("a".to_string(), area.clone()), ("b".to_string(), area)], Type::Int, move |l| {
-                let (a, b) = (Expr::Variable(param_var(&name, "a")), Expr::Variable(param_var(&name, "b")));
+            self.generate(&made, vec![(("a").into(), area.clone()), (("b").into(), area)], Type::Int, move |l| {
+                let (a, b) = (Expr::Variable(param_var(&name, "a").into()), Expr::Variable(param_var(&name, "b").into()));
                 let mut body = vec![IRNode::If { cond: bin(l.enum_tag(a.clone()), Token::BangEqual, l.enum_tag(b.clone())), then_branch: vec![IRNode::Return(Some(int(0)))], else_branch: None }];
                 body.extend(l.by_variant(&def, &a, |l, v| {
                     let mut each = Vec::new();
@@ -7485,8 +7485,8 @@ impl Lowering<'_> {
         }
         let def = self.defs.strukt(strukt).unwrap().clone();
         let made = name.clone();
-        self.generate(&made, vec![("a".to_string(), area.clone()), ("b".to_string(), area)], Type::Int, move |l| {
-            let (a, b) = (Expr::Variable(param_var(&name, "a")), Expr::Variable(param_var(&name, "b")));
+        self.generate(&made, vec![(("a").into(), area.clone()), (("b").into(), area)], Type::Int, move |l| {
+            let (a, b) = (Expr::Variable(param_var(&name, "a").into()), Expr::Variable(param_var(&name, "b").into()));
             let mut body = Vec::new();
             for f in &def.fields {
                 let offset = l.offset(&def.name, &f.name);
@@ -7532,7 +7532,7 @@ impl Lowering<'_> {
             PrintArg::Variable(v) => Expr::Variable(v.clone()),
             PrintArg::Expr(e) => e.clone(),
         };
-        let (template, values): (Option<String>, Vec<Expr>) = match args.first() {
+        let (template, values): (Option<Name>, Vec<Expr>) = match args.first() {
             Some(PrintArg::Literal(Literal::String(t))) => (Some(t.clone()), args[1..].iter().map(as_expr).collect()),
             _ => (None, args.iter().map(as_expr).collect()),
         };
@@ -7600,7 +7600,7 @@ impl Lowering<'_> {
                 })
                 .collect();
             if long {
-                lowered[0] = PrintArg::Literal(Literal::String(spelled));
+                lowered[0] = PrintArg::Literal(Literal::String(spelled.into()));
             }
             out.push(IRNode::Print { args: lowered, newline });
             return;
@@ -7610,8 +7610,8 @@ impl Lowering<'_> {
         for (value, ty) in values.iter().zip(&types) {
             let var_ty = if ty.in_memory() { pointer_to(self.area(ty)) } else { self.lower_type(&ty.declared()) };
             let var = self.temp(var_ty);
-            out.push(IRNode::Assign { name: var.clone(), value: self.expr(value) });
-            kept.push(Expr::Variable(var));
+            out.push(IRNode::Assign { name: var.as_str().into(), value: self.expr(value) });
+            kept.push(Expr::Variable(var.into()));
         }
         let mut segs = Vec::new();
         let mut next = 0;
@@ -7643,14 +7643,14 @@ impl Lowering<'_> {
         let value = if *ty == Ty::Str { self.c_bytes(value) } else { value };
         if let (Ty::Enum(name), false) = (ty, hole.is_some_and(|h| h.percent)) {
             let shown = self.enum_name(name, value);
-            segs.push(Seg::Hole("{}".to_string(), shown));
+            segs.push(Seg::Hole(("{}").into(), shown));
             return;
         }
         if ty.is_wide() || (*ty == Ty::U32 && !hole.is_some_and(|h| h.percent)) {
             let plain = hole.filter(|h| h.conversion != Some('?'));
             let decimals = plain.is_some_and(|h| h.precision.is_some() || h.conversion == Some('f'));
             let shown = self.number_text(value, ty, plain);
-            segs.push(Seg::Hole(if decimals { hole_text(plain.unwrap()) } else { "{}".to_string() }, shown));
+            segs.push(Seg::Hole(if decimals { hole_text(plain.unwrap()).into() } else { ("{}").into() }, shown));
             return;
         }
         if let Some(elem) = self.types.list_element(ty) {
@@ -7677,15 +7677,15 @@ impl Lowering<'_> {
         }
         match ty {
             Ty::Struct(s) => self.show_struct(s, value, segs),
-            Ty::View(t) => segs.push(Seg::View(value, t.to_string())),
+            Ty::View(t) => segs.push(Seg::View(value, t.as_str().into())),
             Ty::Array(elem, len) => {
                 let hole = hole.filter(|h| h.width.is_some() || h.precision.is_some()).cloned();
                 segs.push(Seg::Array { at: value, elem: (**elem).clone(), len: *len, hole });
             }
             _ => match hole {
                 Some(h) if h.conversion == Some('?') => self.show_debug(value, ty, segs),
-                Some(h) => segs.push(Seg::Hole(hole_text(h), value)),
-                None => segs.push(Seg::Hole("{}".to_string(), value)),
+                Some(h) => segs.push(Seg::Hole(hole_text(h).into(), value)),
+                None => segs.push(Seg::Hole(("{}").into(), value)),
             },
         }
     }
@@ -7699,14 +7699,14 @@ impl Lowering<'_> {
             _ => "",
         };
         segs.push(Seg::Text(quote.to_string()));
-        segs.push(Seg::Hole("{}".to_string(), value));
+        segs.push(Seg::Hole(("{}").into(), value));
         segs.push(Seg::Text(quote.to_string()));
     }
 
     /// The struct `strukt` at `at`, as `Point { x: 1, y: 2 }`.
     fn show_struct(&mut self, strukt: &str, at: Expr, segs: &mut Vec<Seg>) {
         if self.defs.enum_def(strukt).is_some() {
-            segs.push(Seg::Enum(at, strukt.to_string()));
+            segs.push(Seg::Enum(at, strukt.into()));
             return;
         }
         if let Some(elem) = self.types.queue_element(&Ty::Struct(strukt.into())) {
@@ -7778,7 +7778,7 @@ impl Lowering<'_> {
         }
         match ty {
             Ty::Struct(s) => self.show_struct(s, at, segs),
-            Ty::View(t) => segs.push(Seg::View(at, t.to_string())),
+            Ty::View(t) => segs.push(Seg::View(at, t.as_str().into())),
             Ty::Array(elem, len) => segs.push(Seg::Array { at, elem: (**elem).clone(), len: *len, hole: hole.cloned() }),
             _ => {
                 let lowered = self.lower_type(&ty.declared());
@@ -7797,17 +7797,17 @@ impl Lowering<'_> {
         // (an enum's value in a struct or an array: its name)
         if let Ty::Enum(name) = ty {
             let shown = self.enum_name(name, value);
-            segs.push(Seg::Hole("{}".to_string(), shown));
+            segs.push(Seg::Hole(("{}").into(), shown));
             return;
         }
         if ty.beyond_int() {
             let decimals = hole.is_some_and(|h| h.precision.is_some() || h.conversion == Some('f'));
             let shown = self.number_text(value, ty, hole);
-            segs.push(Seg::Hole(if decimals { hole_text(hole.unwrap()) } else { "{}".to_string() }, shown));
+            segs.push(Seg::Hole(if decimals { hole_text(hole.unwrap()).into() } else { ("{}").into() }, shown));
             return;
         }
         match hole {
-            Some(h) if h.width.is_some() || h.precision.is_some() => segs.push(Seg::Hole(hole_text(h), value)),
+            Some(h) if h.width.is_some() || h.precision.is_some() => segs.push(Seg::Hole(hole_text(h).into(), value)),
             _ => self.show_debug(value, ty, segs),
         }
     }
@@ -7818,15 +7818,15 @@ impl Lowering<'_> {
     /// (`Set(2) { 'a', 2 }`). The holes are passed over (values taken out, see `sets.sf`).
     fn set_shown(&mut self, kept: &str, owner: &str, elem: &Ty, way: i64) -> Vec<IRNode> {
         let layout = self.layout(owner);
-        let field = |name: &str, ty: Type| deref(cast(bin(Expr::Variable(kept.to_string()), Token::Plus, int(layout.offsets[name])), pointer_to(ty)));
+        let field = |name: &str, ty: Type| deref(cast(bin(Expr::Variable(kept.into()), Token::Plus, int(layout.offsets[name])), pointer_to(ty)));
         let count = field("used", Type::Int);
         let holes = field("holes", Type::Int);
         let made = field("made", Type::Int);
         let size = if elem.in_memory() { self.size(elem) } else { self.size_align(&elem.declared()).0 };
         let k = self.temp(Type::Int);
-        let at_k = Expr::Variable(k.clone());
+        let at_k = Expr::Variable(k.as_str().into());
         let shown_count = self.temp(Type::Int);
-        let mut nodes = vec![IRNode::Assign { name: k.clone(), value: int(0) }, IRNode::Assign { name: shown_count.clone(), value: int(0) }];
+        let mut nodes = vec![IRNode::Assign { name: k.as_str().into(), value: int(0) }, IRNode::Assign { name: shown_count.as_str().into(), value: int(0) }];
         let place = bin(field("items", bytes()), Token::Plus, bin(at_k.clone(), Token::Star, int(size)));
         let mut shown = Vec::new();
         let plain = matches!(way, 2 | 3) && !elem.in_memory();
@@ -7845,9 +7845,9 @@ impl Lowering<'_> {
             };
             if elem.beyond_int() {
                 let text = self.number_text(value, elem, None);
-                shown.push(Seg::Hole("{}".to_string(), text));
+                shown.push(Seg::Hole(("{}").into(), text));
             } else {
-                shown.push(Seg::Hole("{}".to_string(), value));
+                shown.push(Seg::Hole(("{}").into(), value));
             }
             if quote {
                 shown.push(Seg::Text("'".to_string()));
@@ -7860,7 +7860,7 @@ impl Lowering<'_> {
             2 => (vec![Seg::Text("[".to_string())], ", ", "]", "[]"),
             // (Python's set as another's value or a map's key: a `frozenset`)
             4 => (vec![Seg::Text("frozenset({".to_string())], ", ", "})", "frozenset()"),
-            3 => (vec![Seg::Text("Set(".to_string()), Seg::Hole("{}".to_string(), bin(count.clone(), Token::Minus, holes.clone())), Seg::Text(") { ".to_string())], ", ", " }", "Set(0) {}"),
+            3 => (vec![Seg::Text("Set(".to_string()), Seg::Hole(("{}").into(), bin(count.clone(), Token::Minus, holes.clone())), Seg::Text(") { ".to_string())], ", ", " }", "Set(0) {}"),
             _ => (vec![Seg::Text("{".to_string())], ", ", "}", "set()"),
         };
         let open = self.expand(open, false);
@@ -7872,11 +7872,11 @@ impl Lowering<'_> {
         };
         let mut body = vec![
             IRNode::If { cond: gone, then_branch: vec![IRNode::Continue(0)], else_branch: None },
-            IRNode::If { cond: bin(Expr::Variable(shown_count.clone()), Token::Greater, int(0)), then_branch: separator, else_branch: Some(open) },
-            IRNode::Assign { name: shown_count.clone(), value: bin(Expr::Variable(shown_count), Token::Plus, int(1)) },
+            IRNode::If { cond: bin(Expr::Variable(shown_count.as_str().into()), Token::Greater, int(0)), then_branch: separator, else_branch: Some(open) },
+            IRNode::Assign { name: shown_count.as_str().into(), value: bin(Expr::Variable(shown_count.into()), Token::Plus, int(1)) },
         ];
         body.extend(self.expand(shown, false));
-        nodes.push(IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count.clone())), body, step: vec![IRNode::Assign { name: k, value: bin(at_k, Token::Plus, int(1)) }] });
+        nodes.push(IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count.clone())), body, step: vec![IRNode::Assign { name: k.into(), value: bin(at_k, Token::Plus, int(1)) }] });
         let mut empty_text = self.expand(vec![Seg::Text(empty.to_string())], false);
         if way == 1 {
             // (Rust's empty set: `{}`)
@@ -7898,8 +7898,8 @@ impl Lowering<'_> {
             if let Seg::Set { set, owner, elem, frozen } = segs[i].clone() {
                 let mut nodes = self.expand(segs[..i].to_vec(), false);
                 let kept = self.temp(bytes());
-                nodes.push(IRNode::Assign { name: kept.clone(), value: set });
-                let made = deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(self.layout(&owner).offsets["made"])), pointer_to(Type::Int)));
+                nodes.push(IRNode::Assign { name: kept.as_str().into(), value: set });
+                let made = deref(cast(bin(Expr::Variable(kept.as_str().into()), Token::Plus, int(self.layout(&owner).offsets["made"])), pointer_to(Type::Int)));
                 crate::ready::varies(&self.func);
                 let [_, rust, java, js] = self.set_ways;
                 let mut shown = self.set_shown(&kept, &owner, &elem, if rust { 1 } else { 0 });
@@ -7928,13 +7928,13 @@ impl Lowering<'_> {
                 }
                 let mut nodes = self.expand(before, false);
                 let kept = self.temp(bytes());
-                nodes.push(IRNode::Assign { name: kept.clone(), value: map });
+                nodes.push(IRNode::Assign { name: kept.as_str().into(), value: map });
                 // (its entries, each a key, its value and its hash: see `maps.sf`)
                 let layout = self.layout(&owner);
                 let entry = format!("MapEntry{}", &owner["Map".len()..]);
                 let entry_layout = self.layout(&entry);
-                let entries = deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(layout.offsets["entries"])), pointer_to(bytes())));
-                let field = |name: &str, ty: Type| deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(layout.offsets[name])), pointer_to(ty)));
+                let entries = deref(cast(bin(Expr::Variable(kept.as_str().into()), Token::Plus, int(layout.offsets["entries"])), pointer_to(bytes())));
+                let field = |name: &str, ty: Type| deref(cast(bin(Expr::Variable(kept.as_str().into()), Token::Plus, int(layout.offsets[name])), pointer_to(ty)));
                 let count = field("used", Type::Int);
                 let live = bin(count.clone(), Token::Minus, field("holes", Type::Int));
                 let place = |at: &Expr, part: &str| bin(bin(entries.clone(), Token::Plus, bin(at.clone(), Token::Star, int(entry_layout.size))), Token::Plus, int(entry_layout.offsets[part]));
@@ -7945,7 +7945,7 @@ impl Lowering<'_> {
                     right: Part::new(bin(deref(bin(field("hole", bytes()), Token::Plus, at.clone())), Token::BangEqual, int(0))),
                 };
                 let k = self.temp(Type::Int);
-                let at_k = Expr::Variable(k.clone());
+                let at_k = Expr::Variable(k.as_str().into());
                 // (how many it's shown, for the `, ` before the others)
                 let shown_count = self.temp(Type::Int);
                 // the entry at `at`, shown (`key: value`, after `, ` if it isn't the first)
@@ -7957,8 +7957,8 @@ impl Lowering<'_> {
                     l.show_at(place(at, "second"), &value, None, &mut shown);
                     let separator = l.expand(vec![Seg::Text(", ".to_string())], false);
                     let mut body = vec![
-                        IRNode::If { cond: bin(Expr::Variable(shown_count.clone()), Token::Greater, int(0)), then_branch: separator, else_branch: None },
-                        IRNode::Assign { name: shown_count.clone(), value: bin(Expr::Variable(shown_count.clone()), Token::Plus, int(1)) },
+                        IRNode::If { cond: bin(Expr::Variable(shown_count.as_str().into()), Token::Greater, int(0)), then_branch: separator, else_branch: None },
+                        IRNode::Assign { name: shown_count.as_str().into(), value: bin(Expr::Variable(shown_count.as_str().into()), Token::Plus, int(1)) },
                     ];
                     body.extend(l.expand(shown, false));
                     body
@@ -7966,17 +7966,17 @@ impl Lowering<'_> {
                 // each entry in order
                 let mut body = vec![IRNode::If { cond: gone(&at_k), then_branch: vec![IRNode::Continue(0)], else_branch: None }];
                 body.extend(entry_shown(self, &at_k));
-                let in_order_loop = IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count.clone())), body, step: vec![IRNode::Assign { name: k.clone(), value: bin(at_k.clone(), Token::Plus, int(1)) }] };
+                let in_order_loop = IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count.clone())), body, step: vec![IRNode::Assign { name: k.as_str().into(), value: bin(at_k.clone(), Token::Plus, int(1)) }] };
                 if !collecting {
-                    nodes.push(IRNode::Assign { name: k, value: int(0) });
-                    nodes.push(IRNode::Assign { name: shown_count, value: int(0) });
+                    nodes.push(IRNode::Assign { name: k.into(), value: int(0) });
+                    nodes.push(IRNode::Assign { name: shown_count.into(), value: int(0) });
                     nodes.push(in_order_loop);
                     let mut after = vec![Seg::Text("}".to_string())];
                     after.extend(segs[i + 1..].iter().cloned());
                     nodes.extend(self.expand(after, newline));
                     return nodes;
                 }
-                let in_order = vec![IRNode::Assign { name: k.clone(), value: int(0) }, in_order_loop];
+                let in_order = vec![IRNode::Assign { name: k.as_str().into(), value: int(0) }, in_order_loop];
                 // (Python's `collections`, by `made`: `Counter({...})`, most common first, and
                 // `Counter()`; `defaultdict(<class 'int'>, {...})`; `OrderedDict({...})`, and
                 // `OrderedDict()`; see `maps.sf`)
@@ -8002,8 +8002,8 @@ impl Lowering<'_> {
                         // counted: the greatest not yet shown, again and again, marked once shown)
                         let ordered = if matches!(value, Ty::Int) {
                             let (marks, r, e, best) = (self.temp(bytes()), self.temp(Type::Int), self.temp(Type::Int), self.temp(Type::Int));
-                            let (at_e, at_best) = (Expr::Variable(e.clone()), Expr::Variable(best.clone()));
-                            let mark = |at: &Expr| deref(bin(Expr::Variable(marks.clone()), Token::Plus, at.clone()));
+                            let (at_e, at_best) = (Expr::Variable(e.as_str().into()), Expr::Variable(best.as_str().into()));
+                            let mark = |at: &Expr| deref(bin(Expr::Variable(marks.as_str().into()), Token::Plus, at.clone()));
                             let count_at = |at: &Expr| deref(cast(place(at, "second"), pointer_to(Type::Int)));
                             let better = Expr::Binary {
                                 left: Part::new(Expr::Binary { left: Part::new(Expr::Unary { op: Token::Bang, expr: Part::new(gone(&at_e)) }), op: Token::AndAnd, right: Part::new(bin(mark(&at_e), Token::EqualEqual, int(0))) }),
@@ -8011,26 +8011,26 @@ impl Lowering<'_> {
                                 right: Part::new(Expr::Binary { left: Part::new(bin(at_best.clone(), Token::Less, int(0))), op: Token::OrOr, right: Part::new(bin(count_at(&at_e), Token::Greater, count_at(&at_best))) }),
                             };
                             let mut round = vec![
-                                IRNode::Assign { name: best.clone(), value: int(-1) },
-                                IRNode::Assign { name: e.clone(), value: int(0) },
+                                IRNode::Assign { name: best.as_str().into(), value: int(-1) },
+                                IRNode::Assign { name: e.as_str().into(), value: int(0) },
                                 IRNode::Loop {
                                     cond: Some(bin(at_e.clone(), Token::Less, count.clone())),
-                                    body: vec![IRNode::If { cond: better, then_branch: vec![IRNode::Assign { name: best.clone(), value: at_e.clone() }], else_branch: None }],
-                                    step: vec![IRNode::Assign { name: e.clone(), value: bin(at_e.clone(), Token::Plus, int(1)) }],
+                                    body: vec![IRNode::If { cond: better, then_branch: vec![IRNode::Assign { name: best.as_str().into(), value: at_e.clone() }], else_branch: None }],
+                                    step: vec![IRNode::Assign { name: e.as_str().into(), value: bin(at_e.clone(), Token::Plus, int(1)) }],
                                 },
                                 IRNode::Store { dst: mark(&at_best), value: int(1) },
                             ];
                             round.extend(entry_shown(self, &at_best));
                             Some(vec![
-                                IRNode::Assign { name: marks.clone(), value: call("malloc", vec![bin(count.clone(), Token::Plus, int(1))]) },
-                                statement(call("memset", vec![Expr::Variable(marks.clone()), int(0), bin(count.clone(), Token::Plus, int(1))])),
-                                IRNode::Assign { name: r.clone(), value: int(0) },
+                                IRNode::Assign { name: marks.as_str().into(), value: call("malloc", vec![bin(count.clone(), Token::Plus, int(1))]) },
+                                statement(call("memset", vec![Expr::Variable(marks.as_str().into()), int(0), bin(count.clone(), Token::Plus, int(1))])),
+                                IRNode::Assign { name: r.as_str().into(), value: int(0) },
                                 IRNode::Loop {
-                                    cond: Some(bin(Expr::Variable(r.clone()), Token::Less, live.clone())),
+                                    cond: Some(bin(Expr::Variable(r.as_str().into()), Token::Less, live.clone())),
                                     body: round,
-                                    step: vec![IRNode::Assign { name: r.clone(), value: bin(Expr::Variable(r.clone()), Token::Plus, int(1)) }],
+                                    step: vec![IRNode::Assign { name: r.as_str().into(), value: bin(Expr::Variable(r.as_str().into()), Token::Plus, int(1)) }],
                                 },
-                                statement(call("free", vec![Expr::Variable(marks)])),
+                                statement(call("free", vec![Expr::Variable(marks.into())])),
                             ])
                         } else {
                             None
@@ -8063,7 +8063,7 @@ impl Lowering<'_> {
                         }]
                     }
                 };
-                nodes.push(IRNode::Assign { name: shown_count, value: int(0) });
+                nodes.push(IRNode::Assign { name: shown_count.into(), value: int(0) });
                 nodes.extend(shown);
                 nodes.extend(self.expand(segs[i + 1..].to_vec(), newline));
                 return nodes;
@@ -8075,12 +8075,12 @@ impl Lowering<'_> {
                 let mut nodes = self.expand(before, false);
                 // (the list is looked at once; it starts with where its values are, then how many)
                 let kept = self.temp(bytes());
-                nodes.push(IRNode::Assign { name: kept.clone(), value: list });
-                let items = deref(cast(Expr::Variable(kept.clone()), pointer_to(bytes())));
-                let count = deref(cast(bin(Expr::Variable(kept), Token::Plus, int(self.pointer)), pointer_to(Type::Int)));
+                nodes.push(IRNode::Assign { name: kept.as_str().into(), value: list });
+                let items = deref(cast(Expr::Variable(kept.as_str().into()), pointer_to(bytes())));
+                let count = deref(cast(bin(Expr::Variable(kept.into()), Token::Plus, int(self.pointer)), pointer_to(Type::Int)));
                 let k = self.temp(Type::Int);
-                let at_k = Expr::Variable(k.clone());
-                nodes.push(IRNode::Assign { name: k.clone(), value: int(0) });
+                let at_k = Expr::Variable(k.as_str().into());
+                nodes.push(IRNode::Assign { name: k.as_str().into(), value: int(0) });
                 let lowered = if elem.in_memory() { self.area(&elem) } else { self.capture_type(&elem) };
                 let item = bin(cast(items, pointer_to(lowered)), Token::Plus, at_k.clone());
                 let mut shown = Vec::new();
@@ -8088,7 +8088,7 @@ impl Lowering<'_> {
                 let separator = self.expand(vec![Seg::Text(", ".to_string())], false);
                 let mut body = vec![IRNode::If { cond: bin(at_k.clone(), Token::Greater, int(0)), then_branch: separator, else_branch: None }];
                 body.extend(self.expand(shown, false));
-                nodes.push(IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count)), body, step: vec![IRNode::Assign { name: k, value: bin(at_k, Token::Plus, int(1)) }] });
+                nodes.push(IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count)), body, step: vec![IRNode::Assign { name: k.into(), value: bin(at_k, Token::Plus, int(1)) }] });
                 let mut after = vec![Seg::Text("]".to_string())];
                 after.extend(segs[i + 1..].iter().cloned());
                 nodes.extend(self.expand(after, newline));
@@ -8107,15 +8107,15 @@ impl Lowering<'_> {
                 before.push(Seg::Text(if python { "deque([" } else { "[" }.to_string()));
                 let mut nodes = self.expand(before, false);
                 let (whole, held, k) = (self.temp(bytes()), self.temp(bytes()), self.temp(Type::Int));
-                nodes.push(IRNode::Assign { name: whole.clone(), value: queue });
+                nodes.push(IRNode::Assign { name: whole.as_str().into(), value: queue });
                 // (the ring's in the queue, a stack's list a place of its own)
                 let place = match &ring {
-                    Some(_) => bin(Expr::Variable(whole.clone()), Token::Plus, int(self.offset(&owner, "ring"))),
-                    None => at(Expr::Variable(whole.clone()), self.offset(&owner, "xs"), bytes()),
+                    Some(_) => bin(Expr::Variable(whole.as_str().into()), Token::Plus, int(self.offset(&owner, "ring"))),
+                    None => at(Expr::Variable(whole.as_str().into()), self.offset(&owner, "xs"), bytes()),
                 };
-                nodes.push(IRNode::Assign { name: held.clone(), value: place });
-                nodes.push(IRNode::Assign { name: k.clone(), value: int(0) });
-                let (held, at_k) = (Expr::Variable(held), Expr::Variable(k.clone()));
+                nodes.push(IRNode::Assign { name: held.as_str().into(), value: place });
+                nodes.push(IRNode::Assign { name: k.as_str().into(), value: int(0) });
+                let (held, at_k) = (Expr::Variable(held.into()), Expr::Variable(k.as_str().into()));
                 let items = deref(cast(held.clone(), pointer_to(bytes())));
                 let (count, place) = match &ring {
                     Some(ring) => {
@@ -8135,11 +8135,11 @@ impl Lowering<'_> {
                 let separator = self.expand(vec![Seg::Text(", ".to_string())], false);
                 let mut body = vec![IRNode::If { cond: bin(at_k.clone(), Token::Greater, int(0)), then_branch: separator, else_branch: None }];
                 body.extend(self.expand(shown, false));
-                nodes.push(IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count)), body, step: vec![IRNode::Assign { name: k, value: bin(at_k, Token::Plus, int(1)) }] });
+                nodes.push(IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count)), body, step: vec![IRNode::Assign { name: k.into(), value: bin(at_k, Token::Plus, int(1)) }] });
                 nodes.extend(self.expand(vec![Seg::Text("]".to_string())], false));
                 if python {
-                    let most = at(Expr::Variable(whole), self.offset(&owner, "maxlen"), Type::Int);
-                    let said = self.expand(vec![Seg::Text(", maxlen=".to_string()), Seg::Hole("{}".to_string(), most.clone())], false);
+                    let most = at(Expr::Variable(whole.into()), self.offset(&owner, "maxlen"), Type::Int);
+                    let said = self.expand(vec![Seg::Text(", maxlen=".to_string()), Seg::Hole(("{}").into(), most.clone())], false);
                     nodes.push(IRNode::If { cond: bin(most, Token::GreaterEqual, int(0)), then_branch: said, else_branch: None });
                 }
                 let mut after = vec![Seg::Text(if python { ")" } else { "" }.to_string())];
@@ -8201,8 +8201,8 @@ impl Lowering<'_> {
             before.push(Seg::Text("[".to_string()));
             let mut nodes = self.expand(before, false);
             let k = self.temp(Type::Int);
-            let at_k = Expr::Variable(k.clone());
-            nodes.push(IRNode::Assign { name: k.clone(), value: int(0) });
+            let at_k = Expr::Variable(k.as_str().into());
+            nodes.push(IRNode::Assign { name: k.as_str().into(), value: int(0) });
             let lowered = self.lower_type(&elem.declared());
             let item = bin(cast(at, pointer_to(lowered)), Token::Plus, at_k.clone());
             let mut shown = Vec::new();
@@ -8213,7 +8213,7 @@ impl Lowering<'_> {
             nodes.push(IRNode::Loop {
                 cond: Some(bin(at_k.clone(), Token::Less, int(len as i64))),
                 body,
-                step: vec![IRNode::Assign { name: k, value: bin(at_k, Token::Plus, int(1)) }],
+                step: vec![IRNode::Assign { name: k.into(), value: bin(at_k, Token::Plus, int(1)) }],
             });
             let mut after = vec![Seg::Text("]".to_string())];
             after.extend(segs[i + 1..].iter().cloned());
@@ -8238,9 +8238,9 @@ impl Lowering<'_> {
                 return Vec::new();
             }
             template.push_str("{}");
-            values.push(PrintArg::Expr(Expr::Literal(Literal::String(String::new()))));
+            values.push(PrintArg::Expr(Expr::Literal(Literal::String(String::new().into()))));
         }
-        let mut args = vec![PrintArg::Literal(Literal::String(template))];
+        let mut args = vec![PrintArg::Literal(Literal::String(template.into()))];
         args.extend(values);
         vec![IRNode::Print { args, newline }]
     }
@@ -8293,7 +8293,7 @@ fn writes(stmts: &[IRNode], var: &str) -> bool {
 /// A matrix or a vector (a variable in `shared`, see `matrices::Brackets::shared`) given another
 /// variable or a function is that same matrix: what can change it while the loop runs is only a
 /// write to the variable itself, so only its address taken, or a lambda's use of it, stops that.
-fn loop_views(mut nodes: Vec<IRNode>, shared: &HashSet<String>) -> Vec<IRNode> {
+fn loop_views(mut nodes: Vec<IRNode>, shared: &HashSet<Name>) -> Vec<IRNode> {
     // (whether a function has a loop's copy at all)
     let copies = |body: &[IRNode]| {
         let mut found = false;
@@ -8321,7 +8321,7 @@ fn loop_views(mut nodes: Vec<IRNode>, shared: &HashSet<String>) -> Vec<IRNode> {
 /// `loop_views` in statements `stmts` (and those in them), of a function whose statements are
 /// `whole`: each loop's copy that's left out, and the variable it was a copy of, added to
 /// `renames`.
-fn views_in(stmts: &mut [IRNode], whole: &[IRNode], renames: &mut Vec<(String, String)>, shared: &HashSet<String>) {
+fn views_in(stmts: &mut [IRNode], whole: &[IRNode], renames: &mut Vec<(Name, Name)>, shared: &HashSet<Name>) {
     for s in stmts.iter_mut() {
         match s {
             IRNode::If { then_branch, else_branch, .. } => {
@@ -8454,12 +8454,12 @@ fn constant_arrays(mut out: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
         }
     }
     let hoisted = crate::fast::parts_mut(&mut out, |part| {
-        let mut hoisted: Vec<(String, Expr)> = Vec::new();
+        let mut hoisted: Vec<(Name, Expr)> = Vec::new();
         for node in part {
             if let IRNode::Function { name, body, .. } = node
                 && name != GLOBALS_FUNCTION
             {
-                let mut renames: Vec<(String, String)> = Vec::new();
+                let mut renames: Vec<(Name, Name)> = Vec::new();
                 let mut i = 0;
                 while i + 1 < body.len() {
                     let found = match (&body[i], &body[i + 1]) {
@@ -8475,8 +8475,8 @@ fn constant_arrays(mut out: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
                         let IRNode::Assign { value, .. } = body.remove(i + 1) else { unreachable!("matched above") };
                         body.remove(i);
                         let global = format!("{}{name}__{var}", super::parser::GLOBAL_PREFIX);
-                        hoisted.push((global.clone(), value));
-                        renames.push((var, global));
+                        hoisted.push((global.as_str().into(), value));
+                        renames.push((var, global.into()));
                         continue;
                     }
                     i += 1;
@@ -8488,7 +8488,7 @@ fn constant_arrays(mut out: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
         }
         hoisted
     });
-    let hoisted: Vec<(String, Expr)> = hoisted.into_iter().flatten().collect();
+    let hoisted: Vec<(Name, Expr)> = hoisted.into_iter().flatten().collect();
     if hoisted.is_empty() {
         return out;
     }
@@ -8498,7 +8498,7 @@ fn constant_arrays(mut out: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     let sets: Vec<IRNode> = hoisted.into_iter().map(|(g, value)| IRNode::Assign { name: g, value }).collect();
     match out.iter_mut().find(|n| matches!(n, IRNode::Function { name, .. } if name == GLOBALS_FUNCTION)) {
         Some(IRNode::Function { body, .. }) => body.extend(sets),
-        _ => out.push(IRNode::Function { name: GLOBALS_FUNCTION.to_string(), params: Vec::new(), return_type: Type::Void, body: sets }),
+        _ => out.push(IRNode::Function { name: GLOBALS_FUNCTION.into(), params: Vec::new(), return_type: Type::Void, body: sets }),
     }
     out
 }
@@ -8509,7 +8509,7 @@ fn rename_var(stmts: &mut [IRNode], from: &str, to: &str) {
         if let Expr::Variable(v) = e
             && v == from
         {
-            *v = to.to_string();
+            *v = to.into();
         }
         for c in super::optimize::children_mut(e) {
             expr(c, from, to);
@@ -8528,7 +8528,7 @@ fn printed(stmts: &mut [IRNode], from: &str, to: &str) {
                     if let PrintArg::Variable(v) = a
                         && v == from
                     {
-                        *v = to.to_string();
+                        *v = to.into();
                     }
                 }
             }
@@ -8601,7 +8601,7 @@ fn int_constant(e: &Expr) -> Option<i64> {
 /// a character or a float set to a number, or an array of numbers (ints of any size, characters, bytes,
 /// floats) set to a list of numbers (the elements left out are 0). They're the program's data, as
 /// C's are.
-fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMap<String, Data> {
+fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMap<Name, Data> {
     let number = |e: &Expr| int_constant(e).or(bits_literal(e).map(|n| i64::from(n as i32))).or(match e {
         Expr::Literal(Literal::Char(c)) => Some(i64::from(*c)),
         _ => None,
@@ -8661,7 +8661,7 @@ fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMa
             (Ty::Array(element, len), Expr::ArrayLit { elems, repeat: false, .. }) if elems.len() == len && l.plain_fields(&element).is_some() => {
                 let fields = l.plain_fields(&element).expect("checked");
                 let Ty::Struct(strukt) = &*element else { unreachable!("a struct's fields") };
-                let names: Vec<String> = l.defs.strukt(strukt).map(|d| d.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
+                let names: Vec<Name> = l.defs.strukt(strukt).map(|d| d.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
                 let size = l.size(&element) as usize;
                 let mut bytes = Vec::with_capacity(size * len);
                 let mut ok = true;
@@ -8714,10 +8714,10 @@ fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMa
                 .map(|e| {
                     let Expr::Literal(Literal::String(text)) = e else { unreachable!() };
                     if let Some(value) = l.short_value(text) {
-                        return (String::new(), value);
+                        return (Name::default(), value);
                     }
                     l.string_literal(text);
-                    (l.texts[text.as_str()].clone(), STR_HEADER as i64)
+                    (l.texts[text.as_str()].as_str().into(), STR_HEADER as i64)
                 })
                 .collect();
             constants.insert(name.clone(), Data::Addresses(at));
@@ -8728,11 +8728,11 @@ fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMa
 
 /// Those of the globals `constants` that something may write to after they have their first values: all but the
 /// ones only read, an array's elements one by one (or its length). An array whose address gets anywhere counts as written.
-fn written_globals(nodes: &[IRNode], constants: &HashMap<String, Data>, types: &Types) -> HashSet<String> {
+fn written_globals(nodes: &[IRNode], constants: &HashMap<Name, Data>, types: &Types) -> HashSet<Name> {
     struct Reads<'a> {
         /// whether each is an array
         globals: HashMap<&'a str, bool>,
-        written: HashSet<String>,
+        written: HashSet<Name>,
     }
     impl Reads<'_> {
         fn is_array(&self, e: &Expr) -> bool {

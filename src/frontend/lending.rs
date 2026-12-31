@@ -11,6 +11,7 @@
 //! name: one also called through a function value, a trait's or a class's dispatch, or a
 //! constructor's maker is given its arguments by code that passes on what it got, as its own.
 
+use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
 
 use super::ast::{Expr, PrintArg, Type};
@@ -27,8 +28,8 @@ fn param_var(func: &str, param: &str) -> String {
 /// For each function lent some of its parameters: which ones (by position, `self` first if it
 /// has one); and the methods that only read `self`. `captured` is what each lambda captures (a
 /// parameter a lambda captures isn't lent).
-pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<String, Vec<String>>) -> (HashMap<String, Vec<bool>>, HashSet<String>) {
-    let functions: HashMap<&str, (&[(String, Type)], &[IRNode])> = nodes
+pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Name, Vec<Name>>) -> (HashMap<Name, Vec<bool>>, HashSet<Name>) {
+    let functions: HashMap<&str, (&[(Name, Type)], &[IRNode])> = nodes
         .iter()
         .filter_map(|n| match n {
             IRNode::Function { name, params, body, .. } => Some((name.as_str(), (&params[..], &body[..]))),
@@ -37,7 +38,7 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
         .collect();
     // functions called with what other code was given, as it was: function values (and
     // lambdas), traits' default methods
-    let mut forwarded: HashSet<String> = crate::fast::parts(nodes, |part| {
+    let mut forwarded: HashSet<Name> = crate::fast::parts(nodes, |part| {
         let mut found = HashSet::default();
         values(part, &mut found);
         found
@@ -60,18 +61,18 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
                     || defs.bases.contains_key(owner)
             })
     };
-    let captured: HashSet<&String> = captured.values().flatten().collect();
+    let captured: HashSet<Name> = captured.values().flatten().copied().collect();
 
     // the methods that only read `self` (each is assumed to, until it's seen not to)
-    let mut readers: HashSet<String> =
-        functions.iter().filter(|(_, (params, _))| params.first().is_some_and(|(p, _)| p == "self")).map(|(name, _)| name.to_string()).collect();
+    let mut readers: HashSet<Name> =
+        functions.iter().filter(|(_, (params, _))| params.first().is_some_and(|(p, _)| p == "self")).map(|(name, _)| name.to_string()).map(Name::from).collect();
     // (one without its body here: as it's known to be)
     readers.retain(|f| crate::incremental::stub_is("self readers", f) != Some(false));
     let ready = |f: &str| functions.get(f).and_then(|(_, body)| crate::ready::left_out(f, body));
     readers.retain(|f| ready(f).is_none_or(|ready| ready.reads_self()));
     loop {
         let check = Check { types, defs, readers: &readers };
-        let changing: Vec<String> = readers.iter().filter(|f| !check.stmts(functions[f.as_str()].1, &param_var(f, "self"))).cloned().collect();
+        let changing: Vec<Name> = readers.iter().filter(|f| !check.stmts(functions[f.as_str()].1, &param_var(f, "self"))).cloned().collect();
         if changing.is_empty() {
             break;
         }
@@ -86,7 +87,7 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
         if let Some(ready) = ready(name) {
             if let Some(mut lent) = ready.lent() {
                 lent.resize(params.len(), false);
-                lends.insert(name.to_string(), lent);
+                lends.insert(Name::from(*name), lent);
             }
             continue;
         }
@@ -104,12 +105,12 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
                     && matches!(&ty, Ty::Struct(s) if !defs.is_polymorphic(s))
                     && ty.in_memory()
                     && !types.has_destructor(&ty)
-                    && !captured.contains(&var)
+                    && !captured.contains(var.as_str())
                     && check.stmts(body, &var)
             })
             .collect();
         if flags.contains(&true) {
-            lends.insert(name.to_string(), flags);
+            lends.insert(Name::from(*name), flags);
         }
     }
     (lends, readers)
@@ -118,7 +119,7 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
 /// The functions that only work out a value: one `return`, of what reads places and works out numbers, and calls only
 /// functions that do no more. Nothing changes while one runs, so a struct it's lent may be any place at all (`a[i]`, a
 /// field of what a pointer sees), not only a variable no one else can change.
-pub fn still(nodes: &[IRNode], types: &Types, defs: &Defs) -> HashSet<String> {
+pub fn still(nodes: &[IRNode], types: &Types, defs: &Defs) -> HashSet<Name> {
     let given: HashMap<&str, &Expr> = nodes
         .iter()
         .filter_map(|n| match n {
@@ -133,9 +134,9 @@ pub fn still(nodes: &[IRNode], types: &Types, defs: &Defs) -> HashSet<String> {
             _ => None,
         })
         .collect();
-    let mut still: HashSet<String> = given.keys().filter(|f| crate::incremental::stub_is("still", f) != Some(false)).map(|f| f.to_string()).collect();
+    let mut still: HashSet<Name> = given.keys().filter(|f| crate::incremental::stub_is("still", f) != Some(false)).map(|f| f.to_string()).map(Name::from).collect();
     // (the runtime's left without their bodies: as they're known to be)
-    let known: HashSet<String> = nodes
+    let known: HashSet<Name> = nodes
         .iter()
         .filter_map(|n| match n {
             IRNode::Function { name, body, .. } if super::runtime::stub(name, body).map(|fact| fact.still).or_else(|| crate::ready::left_out(name, body).map(|ready| ready.still())) == Some(true) => Some(name.clone()),
@@ -144,7 +145,7 @@ pub fn still(nodes: &[IRNode], types: &Types, defs: &Defs) -> HashSet<String> {
         .collect();
     still.extend(known.iter().cloned());
     loop {
-        let loud: Vec<String> = still.iter().filter(|f| !known.contains(*f) && crate::incremental::stub_is("still", f).is_none() && !only_reads(given[f.as_str()], types, defs, &still)).cloned().collect();
+        let loud: Vec<Name> = still.iter().filter(|f| !known.contains(*f) && crate::incremental::stub_is("still", f).is_none() && !only_reads(given[f.as_str()], types, defs, &still)).cloned().collect();
         if loud.is_empty() {
             return still;
         }
@@ -155,7 +156,7 @@ pub fn still(nodes: &[IRNode], types: &Types, defs: &Defs) -> HashSet<String> {
 }
 
 /// Whether working out `e` only reads places, and calls none but functions of `still`.
-fn only_reads(e: &Expr, types: &Types, defs: &Defs, still: &HashSet<String>) -> bool {
+fn only_reads(e: &Expr, types: &Types, defs: &Defs, still: &HashSet<Name>) -> bool {
     let plain = |e: &Expr| {
         let ty = types.of(e);
         ty.is_number() || matches!(ty, Ty::Bool | Ty::Char | Ty::Ptr(_))
@@ -205,7 +206,7 @@ pub fn calls_nothing(e: &Expr) -> bool {
 }
 
 /// The functions `nodes` use as values (`#function`, `#closure`), added to `found`.
-fn values(nodes: &[IRNode], found: &mut HashSet<String>) {
+fn values(nodes: &[IRNode], found: &mut HashSet<Name>) {
     super::operators::each_expr(nodes, &mut |e| {
         if let Expr::Call { name, args } = e
             && (name == structs::FUNCTION || name == structs::CLOSURE)
@@ -234,7 +235,7 @@ struct Check<'a> {
     types: &'a Types,
     defs: &'a Defs,
     /// the methods that only read `self`
-    readers: &'a HashSet<String>,
+    readers: &'a HashSet<Name>,
 }
 
 impl Check<'_> {

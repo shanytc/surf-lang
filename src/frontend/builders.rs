@@ -8,6 +8,7 @@
 //! that isn't known (`s` is short, or not only held here). A piece that doesn't fit, or isn't ASCII,
 //! is added as anywhere else, `s` made whole first, and `at` and `end` worked out again.
 
+use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
 
 use super::optimize::visit;
@@ -21,7 +22,7 @@ fn bytes() -> Type {
 }
 
 fn var(name: &str) -> Expr {
-    Expr::Variable(name.to_string())
+    Expr::Variable(name.into())
 }
 
 fn int(n: i64) -> Expr {
@@ -29,7 +30,7 @@ fn int(n: i64) -> Expr {
 }
 
 fn call(name: &str, args: Vec<Expr>) -> Expr {
-    Expr::Call { name: name.to_string(), args }
+    Expr::Call { name: name.into(), args }
 }
 
 fn bin(left: Expr, op: Token, right: Expr) -> Expr {
@@ -45,7 +46,7 @@ fn nothing() -> Expr {
 }
 
 fn assign(name: &str, value: Expr) -> IRNode {
-    IRNode::Assign { name: name.to_string(), value }
+    IRNode::Assign { name: name.into(), value }
 }
 
 fn when(cond: Expr, then_branch: Vec<IRNode>, else_branch: Option<Vec<IRNode>>) -> IRNode {
@@ -53,7 +54,7 @@ fn when(cond: Expr, then_branch: Vec<IRNode>, else_branch: Option<Vec<IRNode>>) 
 }
 
 /// The string variable a statement adds to, if that's what it does.
-fn adds(node: &IRNode) -> Option<&String> {
+fn adds(node: &IRNode) -> Option<&Name> {
     let IRNode::Assign { name, value: Expr::Call { name: way, args } } = node else { return None };
     (ADDS.contains(&way.as_str()) && matches!(args.first(), Some(Expr::Variable(v)) if v == name)).then_some(name)
 }
@@ -83,7 +84,7 @@ pub fn builders(nodes: &mut [IRNode], small: bool) {
 
 /// `stmts` with each loop that builds texts made so, but for those in `done` (whose loop around has
 /// it already).
-fn loops(stmts: Vec<IRNode>, function: &str, done: &HashSet<String>, made: &mut usize, small: bool) -> Vec<IRNode> {
+fn loops(stmts: Vec<IRNode>, function: &str, done: &HashSet<Name>, made: &mut usize, small: bool) -> Vec<IRNode> {
     let mut out = Vec::with_capacity(stmts.len());
     for stmt in stmts {
         match stmt {
@@ -93,20 +94,20 @@ fn loops(stmts: Vec<IRNode>, function: &str, done: &HashSet<String>, made: &mut 
                 out.push(IRNode::If { cond, then_branch, else_branch });
             }
             IRNode::Loop { .. } => {
-                let mut built: Vec<String> = built_in(&stmt).into_iter().filter(|s| !done.contains(s)).collect();
+                let mut built: Vec<Name> = built_in(&stmt).into_iter().filter(|s| !done.contains(s)).collect();
                 if small && !runs_long(&stmt) {
                     built.clear();
                 }
                 built.sort();
                 let IRNode::Loop { cond, body, step } = stmt else { unreachable!() };
-                let mut places: HashMap<String, (String, String)> = HashMap::default();
+                let mut places: HashMap<Name, (Name, Name)> = HashMap::default();
                 for s in &built {
                     *made += 1;
                     let (at, end) = (format!("{function}_.w{made}_var"), format!("{function}_.e{made}_var"));
-                    out.push(IRNode::VarDecl([&at, &end].into_iter().map(|name| Local { name: name.clone(), ty: bytes(), init: None, data: None }).collect()));
+                    out.push(IRNode::VarDecl([&at, &end].into_iter().map(|name| Local { name: name.as_str().into(), ty: bytes(), init: None, data: None }).collect()));
                     out.push(assign(&at, nothing()));
                     out.push(assign(&end, nothing()));
-                    places.insert(s.clone(), (at, end));
+                    places.insert(s.clone(), (at.into(), end.into()));
                 }
                 let mut done = done.clone();
                 done.extend(built.iter().cloned());
@@ -125,10 +126,10 @@ fn loops(stmts: Vec<IRNode>, function: &str, done: &HashSet<String>, made: &mut 
 
 /// The string variables loop `node` does nothing with but add to them. (None if it goes on from
 /// inside another loop around it, past what follows it.)
-fn built_in(node: &IRNode) -> Vec<String> {
-    let mut names: HashMap<String, usize> = HashMap::default();
-    let mut other: HashSet<String> = HashSet::default();
-    let mut mentions: HashMap<String, usize> = HashMap::default();
+fn built_in(node: &IRNode) -> Vec<Name> {
+    let mut names: HashMap<Name, usize> = HashMap::default();
+    let mut other: HashSet<Name> = HashSet::default();
+    let mut mentions: HashMap<Name, usize> = HashMap::default();
     visit(
         std::slice::from_ref(node),
         &mut |n| match n {
@@ -166,11 +167,11 @@ fn leaves(nodes: &[IRNode], depth: usize) -> bool {
 
 /// String `s` made whole: its sizes and the 0 after it, if `at` is where its next byte would go.
 fn close(s: &str, at: &str) -> IRNode {
-    when(bin(var(at), Token::BangEqual, nothing()), vec![IRNode::Call { name: "__sf_str_close".to_string(), args: vec![var(s), var(at)] }], None)
+    when(bin(var(at), Token::BangEqual, nothing()), vec![IRNode::Call { name: ("__sf_str_close").into(), args: vec![var(s), var(at)] }], None)
 }
 
 /// `stmts` with each piece added to a string of `places` written where its next byte goes.
-fn added(stmts: Vec<IRNode>, places: &HashMap<String, (String, String)>, function: &str, made: &mut usize) -> Vec<IRNode> {
+fn added(stmts: Vec<IRNode>, places: &HashMap<Name, (Name, Name)>, function: &str, made: &mut usize) -> Vec<IRNode> {
     let mut out = Vec::with_capacity(stmts.len());
     for stmt in stmts {
         match stmt {
@@ -251,7 +252,7 @@ fn piece(stmt: IRNode, at: &str, end: &str, function: &str, made: &mut usize, ou
     let ascii = way == "__sf_str_append_char" && range(&args[1]).is_some_and(|(least, most)| least >= 0 && most < 128);
     let simple = matches!(args[1], Expr::Literal(_)) || way == "__sf_str_append_wide";
     if !simple {
-        out.push(IRNode::VarDecl(vec![Local { name: what.clone(), ty, init: None, data: None }]));
+        out.push(IRNode::VarDecl(vec![Local { name: what.as_str().into(), ty, init: None, data: None }]));
         out.push(assign(&what, std::mem::replace(&mut args[1], var(&what))));
     }
     let given = args[1].clone();
@@ -266,7 +267,7 @@ fn piece(stmt: IRNode, at: &str, end: &str, function: &str, made: &mut usize, ou
     // (one function for each kind of piece, not put in place of its calls: a loop comes to it when the room is full)
     args.insert(1, var(at));
     let otherwise = vec![
-        IRNode::Assign { name: s.clone(), value: Expr::Call { name: format!("{}_slow", way.replace("__sf_str_append", "__sf_str_built")), args } },
+        IRNode::Assign { name: s.clone(), value: Expr::Call { name: format!("{}_slow", way.replace("__sf_str_append", "__sf_str_built")).into(), args } },
         assign(at, call("__sf_str_open", vec![var(&s)])),
         assign(end, call("__sf_str_open_end", vec![var(&s), var(at)])),
     ];
@@ -277,7 +278,7 @@ fn piece(stmt: IRNode, at: &str, end: &str, function: &str, made: &mut usize, ou
         out.push(when(fits, write, Some(otherwise)));
         return;
     }
-    out.push(IRNode::VarDecl(vec![Local { name: next.clone(), ty: bytes(), init: None, data: None }]));
+    out.push(IRNode::VarDecl(vec![Local { name: next.as_str().into(), ty: bytes(), init: None, data: None }]));
     out.push(assign(&next, written));
     out.push(when(bin(var(&next), Token::BangEqual, nothing()), vec![assign(at, var(&next))], Some(otherwise)));
 }

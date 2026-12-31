@@ -13,6 +13,7 @@
 //! made empty, a text is put at its end, one is read by its number, in order in a loop or outside any, it's gone
 //! through, or its length is asked for. What's read is a text of its own: nothing can tell it from the one put in.
 
+use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
 
 use super::layout::{element, in_order, counters, item, written, each_local, APPEND};
@@ -33,9 +34,9 @@ pub const ADD_BUILT: &str = "__sf_m10__sf_Texts_add_built";
 
 /// One list in one function.
 struct List {
-    name: String,
+    name: Name,
     /// the variables that stand for it in the loops that go through it
-    also: HashSet<String>,
+    also: HashSet<Name>,
     /// whether it's declared with no value
     bare: bool,
     /// how many loops deep it's made, texts are put in it at most, and are read
@@ -51,13 +52,13 @@ pub fn together(nodes: &mut [IRNode], defs: &mut Defs) {
         return;
     }
     let mut any = false;
-    let mut once: Option<HashSet<String>> = None;
+    let mut once: Option<HashSet<Name>> = None;
     for at in 0..nodes.len() {
         if !written(&nodes[at]) {
             continue;
         }
         let IRNode::Function { name, body, .. } = &nodes[at] else { continue };
-        let mut names: Vec<String> = Vec::new();
+        let mut names: Vec<Name> = Vec::new();
         each_local(body, &mut |l| if element(&l.ty) == Some("string") && l.init.is_none() && l.data.is_none() { names.push(l.name.clone()) });
         names.sort();
         names.dedup();
@@ -84,20 +85,20 @@ pub fn together(nodes: &mut [IRNode], defs: &mut Defs) {
 
 /// The functions of the program that run once at most: `main`, and those only called outside loops by one that does, in
 /// one place.
-fn run_once(nodes: &[IRNode]) -> HashSet<String> {
+fn run_once(nodes: &[IRNode]) -> HashSet<Name> {
     let mut calls: HashMap<&str, Vec<(&str, bool)>> = HashMap::default();
     for n in nodes {
         if let IRNode::Function { name, body, .. } = n {
             calls_of(body, false, &mut |called, in_loop| calls.entry(called).or_default().push((name, in_loop)));
         }
     }
-    let mut once: HashSet<String> = HashSet::from_iter(["main".to_string()]);
+    let mut once: HashSet<Name> = HashSet::from_iter([Name::from("main")]);
     loop {
         let more: Vec<&str> = calls.iter().filter(|(f, by)| !once.contains(**f) && matches!(&by[..], [(caller, false)] if once.contains(*caller))).map(|(f, _)| *f).collect();
         if more.is_empty() {
             return once;
         }
-        once.extend(more.into_iter().map(str::to_string));
+        once.extend(more.into_iter().map(str::to_string).map(Name::from));
     }
 }
 
@@ -172,13 +173,13 @@ fn mentions(body: &[IRNode], list: &List) -> bool {
 
 /// List `name` of function body `body`, if each of its uses is one that can be, and it's worth it.
 fn uses(name: &str, body: &[IRNode]) -> Option<List> {
-    let mut list = List { name: name.to_string(), also: HashSet::default(), bare: false, made: usize::MAX, added: 0, read: 0 };
+    let mut list = List { name: name.into(), also: HashSet::default(), bare: false, made: usize::MAX, added: 0, read: 0 };
     // (the copies of it that the loops through it have)
-    let mut given: HashMap<String, usize> = HashMap::default();
+    let mut given: HashMap<Name, usize> = HashMap::default();
     super::layout::each_assign(body, &mut |to, value| {
-        *given.entry(to.to_string()).or_default() += 1;
+        *given.entry(to.into()).or_default() += 1;
         if matches!(value, Expr::Variable(v) if v == name) {
-            list.also.insert(to.to_string());
+            list.also.insert(to.into());
         }
     });
     // (`std::vector<std::string> v;`: empty from where it's declared)
@@ -196,7 +197,7 @@ impl List {
         v == self.name || self.also.contains(v)
     }
 
-    fn block(&mut self, nodes: &[IRNode], loops: &mut Vec<HashSet<String>>) -> Option<()> {
+    fn block(&mut self, nodes: &[IRNode], loops: &mut Vec<HashSet<Name>>) -> Option<()> {
         for n in nodes {
             match n {
                 IRNode::VarDecl(locals) => {
@@ -260,7 +261,7 @@ impl List {
         Some(())
     }
 
-    fn expr(&mut self, e: &Expr, loops: &[HashSet<String>]) -> Option<()> {
+    fn expr(&mut self, e: &Expr, loops: &[HashSet<Name>]) -> Option<()> {
         match e {
             Expr::Variable(v) if self.ours(v) => None,
             Expr::Call { name, args } if name == "len" && matches!(&args[..], [Expr::Variable(v)] if self.ours(v)) => Some(()),
@@ -288,7 +289,7 @@ impl List {
 struct Row<'a> {
     list: &'a List,
     /// the variables given a text read from it
-    given: &'a mut HashSet<String>,
+    given: &'a mut HashSet<Name>,
 }
 
 impl Row<'_> {
@@ -306,10 +307,10 @@ impl Row<'_> {
                 IRNode::VarDecl(locals) => {
                     locals.retain(|l| !list.also.contains(&l.name));
                     for l in locals.iter_mut().filter(|l| l.name == list.name) {
-                        l.ty = Type::Struct(TEXTS.to_string());
+                        l.ty = Type::Struct(TEXTS.into());
                     }
                 }
-                IRNode::Assign { name, value } if *name == list.name => *value = Expr::Call { name: NEW.to_string(), args: Vec::new() },
+                IRNode::Assign { name, value } if *name == list.name => *value = Expr::Call { name: NEW.into(), args: Vec::new() },
                 IRNode::Assign { name, value } => {
                     if read(value).is_some_and(|(v, _)| list.ours(v)) {
                         self.given.insert(name.clone());
@@ -317,7 +318,7 @@ impl Row<'_> {
                     self.expr(value);
                 }
                 IRNode::Eval(Expr::Method { receiver, method, args }) if matches!(&**receiver, Expr::Variable(v) if *v == list.name) => {
-                    *method = "add".to_string();
+                    *method = ("add").into();
                     args.iter_mut().for_each(|a| self.expr(a));
                 }
                 IRNode::Eval(value) | IRNode::Return(Some(value)) => self.expr(value),
@@ -352,7 +353,7 @@ impl Row<'_> {
             && name == "len"
             && matches!(&args[..], [Expr::Variable(v)] if self.list.ours(v))
         {
-            *e = Expr::Field { base: Part::new(list()), field: "count".to_string() };
+            *e = Expr::Field { base: Part::new(list()), field: ("count").into() };
             return;
         }
         if let Some((v, index)) = read(e)
@@ -362,7 +363,7 @@ impl Row<'_> {
                 Expr::Bounds { index, at } => ("at_index", vec![(**index).clone(), Expr::Literal(Literal::String(at.clone()))]),
                 index => ("get", vec![index.clone()]),
             };
-            *e = Expr::Method { receiver: Part::new(list()), method: method.to_string(), args };
+            *e = Expr::Method { receiver: Part::new(list()), method: method.into(), args };
             if let Expr::Method { args, .. } = e {
                 self.expr(&mut args[0]);
             }

@@ -10,6 +10,7 @@
 //! ```
 //!
 //! Which of the two it is is data, which no processor can tell beforehand: chosen without a jump.
+use crate::frontend::names::Name;
 use super::ast::Part;
 use super::list_loops::{assigned, param};
 use super::optimize::children;
@@ -52,18 +53,18 @@ pub fn streaks(nodes: &mut [IRNode]) {
 #[derive(Default)]
 struct Given {
     /// those given `v + 1`
-    steps: HashSet<String>,
+    steps: HashSet<Name>,
     /// the least number each is given, if it's given numbers, `v + 1` and what's greater than it only
-    least: HashMap<String, Option<i64>>,
+    least: HashMap<Name, Option<i64>>,
 }
 
 impl Given {
     fn other(&mut self, name: &str) {
-        self.least.insert(name.to_string(), None);
+        self.least.insert(name.into(), None);
     }
 
     fn number(&mut self, name: &str, n: i64) {
-        let least = self.least.entry(name.to_string()).or_insert(Some(n));
+        let least = self.least.entry(name.into()).or_insert(Some(n));
         *least = least.map(|l| l.min(n));
     }
 
@@ -77,7 +78,7 @@ impl Given {
             Expr::Variable(v) if v == name => {}
             Expr::At { expr, .. } => self.value(name, expr),
             e if is_next(e, name) => {
-                self.steps.insert(name.to_string());
+                self.steps.insert(name.into());
             }
             _ => self.other(name),
         }
@@ -129,7 +130,7 @@ fn is_next(e: &Expr, name: &str) -> bool {
 }
 
 /// The variable `s` where `node` makes `m` the greater of the two: `if s > m { m = s }`, `m = max(m, s)`, `m = s > m ? s : m`.
-fn greatest<'n>(node: &'n IRNode, m: &str) -> Option<&'n String> {
+fn greatest<'n>(node: &'n IRNode, m: &str) -> Option<&'n Name> {
     let named = |e: &'n Expr| if let Expr::Variable(v) = e { Some(v) } else { None };
     // (the greater and the other one of a comparison)
     let sides = |cond: &'n Expr| match cond {
@@ -157,16 +158,16 @@ fn greatest<'n>(node: &'n IRNode, m: &str) -> Option<&'n String> {
 }
 
 struct Function {
-    name: String,
+    name: Name,
     /// the variables whose address is taken: written through it too
-    taken: HashSet<String>,
+    taken: HashSet<Name>,
     given: Given,
     declared: Vec<Local>,
 }
 
 /// A count in a loop's body: while `cond` holds one more each round, and `again` where it doesn't.
 struct Streak {
-    s: String,
+    s: Name,
     /// whether it goes on where `cond` holds, or where it doesn't
     on: bool,
     again: i64,
@@ -217,15 +218,15 @@ impl Function {
         for at in 0..body.len() {
             if let Some((streak, cond, rest)) = self.streak(&body[at..], &changed) {
                 let from = format!("{}{FROM}{}{VAR_NAME_EXTENSION}", self.name, self.declared.len());
-                self.declared.push(Local { name: from.clone(), ty: Type::Int, init: None, data: None });
-                let variable = |v: &str| Expr::Variable(v.to_string());
+                self.declared.push(Local { name: from.as_str().into(), ty: Type::Int, init: None, data: None });
+                let variable = |v: &str| Expr::Variable(v.into());
                 let next = || sum(variable(counter), Token::Plus, 1);
                 let (stays, again) = (variable(&from), sum(variable(counter), Token::Plus, 1 - streak.again));
                 let (then, otherwise) = if streak.on { (stays, again) } else { (again, stays) };
-                let place = IRNode::Assign { name: from.clone(), value: Expr::Ternary { cond: Part::new(cond), then: Part::new(then), otherwise: Part::new(otherwise) } };
+                let place = IRNode::Assign { name: from.as_str().into(), value: Expr::Ternary { cond: Part::new(cond), then: Part::new(then), otherwise: Part::new(otherwise) } };
                 let count = IRNode::Assign { name: streak.s.clone(), value: Expr::Binary { left: Part::new(next()), op: Token::Minus, right: Part::new(variable(&from)) } };
                 let apart = |a: &str, b: &str| Expr::Binary { left: Part::new(variable(a)), op: Token::Minus, right: Part::new(variable(b)) };
-                let first = IRNode::Assign { name: from.clone(), value: apart(counter, &streak.s) };
+                let first = IRNode::Assign { name: from.as_str().into(), value: apart(counter, &streak.s) };
                 body.truncate(at);
                 // (a round's count is the round's own, where nothing reads the last one's and no round is left halfway:
                 // after the loop it's how far the counter is from where it began)
@@ -239,7 +240,7 @@ impl Function {
                 let mut after = vec![count];
                 after.extend(rest);
                 super::list_loops::rename(&mut after, &streak.s, &round);
-                body.push(IRNode::VarDecl(vec![Local { name: round, ty: Type::Int, init: None, data: None }]));
+                body.push(IRNode::VarDecl(vec![Local { name: round.into(), ty: Type::Int, init: None, data: None }]));
                 body.push(place);
                 body.extend(after);
                 return Some((first, Some(IRNode::Assign { name: streak.s, value: apart(counter, &from) })));
@@ -252,9 +253,9 @@ impl Function {
     }
 
     /// The count at the start of `nodes`, the rest of a round's work, what it goes on by, and what comes after it.
-    fn streak(&self, nodes: &[IRNode], changed: &[String]) -> Option<(Streak, Expr, Vec<IRNode>)> {
+    fn streak(&self, nodes: &[IRNode], changed: &[Name]) -> Option<(Streak, Expr, Vec<IRNode>)> {
         let counts = |s: &str| self.given.steps.contains(s) && self.given.least.get(s).is_some_and(|l| l.is_some()) && !self.taken.contains(s) && changed.iter().filter(|c| *c == s).count() <= 2;
-        let made = |cond: &Expr, s: &String, then: &Expr, otherwise: &Expr| {
+        let made = |cond: &Expr, s: &Name, then: &Expr, otherwise: &Expr| {
             let (on, again) = match (then, otherwise) {
                 (e, Expr::Literal(Literal::Int(n))) if is_next(e, s) => (true, *n),
                 (Expr::Literal(Literal::Int(n)), e) if is_next(e, s) => (false, *n),

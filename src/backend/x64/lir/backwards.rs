@@ -14,6 +14,7 @@
 //! AVX2's `vpermq` and `vpermd` put parts anywhere in 32 bytes in one instruction, but AMD's processors before Zen 4 do that as two
 //! steps that take the same unit in turns; `vperm2i128`, which only moves halves, is one, and it and a `vpshufd` go side by side:
 //! 120 ints turned round in 17.1 cycles, not 31.2 (`vpermq`, `vpshufd`) or 24.6 (`vpermd`); 120 of 64 bits in 27.4, not 46.6.
+use crate::frontend::names::Name;
 use super::*;
 
 impl Plan<'_> {
@@ -127,7 +128,7 @@ impl Plan<'_> {
 
 impl Lower<'_, '_> {
     /// Index `i` as an int the loop leaves alone, less the counter, and a number more: `n - 1 - i`, `n - i - 1`.
-    pub(super) fn less_counter<'e>(&self, i: &'e Expr, counter: &str, changed: &HashSet<String>) -> Option<(i64, &'e Expr)> {
+    pub(super) fn less_counter<'e>(&self, i: &'e Expr, counter: &str, changed: &HashSet<Name>) -> Option<(i64, &'e Expr)> {
         match i {
             Expr::At { expr, .. } => self.less_counter(expr, counter, changed),
             Expr::Binary { left, op: Token::Minus, right } if matches!(&**right, Expr::Variable(v) if v == counter) => (self.invariant(left, changed) && !self.is_ptr(left)).then_some((0, left)),

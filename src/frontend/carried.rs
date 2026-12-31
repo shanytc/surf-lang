@@ -10,6 +10,7 @@
 //!
 //! What's written is written as before, and nothing's read that the program may not read: the value before the loop only where
 //! there's a round that reads it, or where it's known to be one of a list's or an array's.
+use crate::frontend::names::Name;
 use super::ast::Part;
 use super::list_loops::{INDEX_OF, assigned, known, param, whole_list};
 use super::lower::{COPY, INDEX, NONNULL, ZERO};
@@ -38,7 +39,7 @@ pub fn carried(nodes: &mut [IRNode]) {
                 && !name.starts_with("__sf_")
                 && body.iter().any(has_loop)
             {
-                let mut types: HashMap<String, Type> = params.iter().map(|(p, ty)| (param(name, p), ty.clone())).collect();
+                let mut types: HashMap<Name, Type> = params.iter().map(|(p, ty)| (param(name, p).into(), ty.clone())).collect();
                 all_types(body, &mut types);
                 let mut function = Function { taken: crate::backend::common::pointed(body), types, name: name.clone(), declared: Vec::new() };
                 function.nodes(body);
@@ -58,7 +59,7 @@ fn has_loop(node: &IRNode) -> bool {
     }
 }
 
-fn all_types(nodes: &[IRNode], types: &mut HashMap<String, Type>) {
+fn all_types(nodes: &[IRNode], types: &mut HashMap<Name, Type>) {
     for node in nodes {
         match node {
             IRNode::VarDecl(locals) => types.extend(locals.iter().map(|l| (l.name.clone(), l.ty.clone()))),
@@ -73,10 +74,10 @@ fn all_types(nodes: &[IRNode], types: &mut HashMap<String, Type>) {
 }
 
 struct Function {
-    name: String,
+    name: Name,
     /// the variables whose address is taken: written through it too
-    taken: HashSet<String>,
-    types: HashMap<String, Type>,
+    taken: HashSet<Name>,
+    types: HashMap<Name, Type>,
     declared: Vec<Local>,
 }
 
@@ -84,8 +85,8 @@ struct Function {
 /// the same all through the loop (each how many times), and `plus`.
 #[derive(PartialEq)]
 struct Spot {
-    base: String,
-    others: BTreeMap<String, i64>,
+    base: Name,
+    others: BTreeMap<Name, i64>,
     by: i64,
     plus: i64,
 }
@@ -96,8 +97,8 @@ struct Rounds<'a> {
     /// what the counter goes up by: 1 or -1
     step: i64,
     /// what the body gives values to
-    changed: HashSet<String>,
-    taken: &'a HashSet<String>,
+    changed: HashSet<Name>,
+    taken: &'a HashSet<Name>,
 }
 
 /// What `scan` has found on the way to a statement.
@@ -155,7 +156,7 @@ impl Function {
         }
         let mut changed = Vec::new();
         assigned(body, &mut changed);
-        let changed: HashSet<String> = changed.into_iter().collect();
+        let changed: HashSet<Name> = changed.into_iter().collect();
         if changed.contains(counter) {
             return None;
         }
@@ -207,11 +208,11 @@ impl Function {
         }
         // one variable for each round back, and the round's own if what it writes can't go in the first at once
         let own = found.back > 1 || found.after;
-        let mut names: Vec<String> = Vec::new();
+        let mut names: Vec<Name> = Vec::new();
         for _ in 0..found.back + i64::from(own) {
             let name = format!("{}{KEPT}{}{VAR_NAME_EXTENSION}", self.name, self.declared.len());
-            self.declared.push(Local { name: name.clone(), ty: ty.clone(), init: None, data: None });
-            names.push(name);
+            self.declared.push(Local { name: name.as_str().into(), ty: ty.clone(), init: None, data: None });
+            names.push(name.into());
         }
         let is_wide = ty == wide();
         for back in 1..=found.back {
@@ -259,7 +260,7 @@ fn wide() -> Type {
 }
 
 fn address(name: &str) -> Expr {
-    Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(name.to_string())) }
+    Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(name.into())) }
 }
 
 fn cast(e: Expr) -> Expr {
@@ -267,7 +268,7 @@ fn cast(e: Expr) -> Expr {
 }
 
 fn copy(to: Expr, from: Expr) -> IRNode {
-    IRNode::Call { name: COPY.to_string(), args: vec![to, from, Expr::Literal(Literal::Int(8))] }
+    IRNode::Call { name: COPY.into(), args: vec![to, from, Expr::Literal(Literal::Int(8))] }
 }
 
 fn mentions(e: &Expr, name: &str) -> bool {
@@ -403,7 +404,7 @@ impl Rounds<'_> {
         match e {
             Expr::At { expr, .. } => self.spot(expr),
             Expr::Binary { left, op: Token::Plus, right } if self.stays(left) => {
-                let mut spot = Spot { base: format!("{left:?}"), others: BTreeMap::new(), by: 0, plus: 0 };
+                let mut spot = Spot { base: format!("{left:?}").into(), others: BTreeMap::new(), by: 0, plus: 0 };
                 self.add(right, 1, &mut spot)?;
                 spot.others.retain(|_, times| *times != 0);
                 Some(spot)
@@ -441,7 +442,7 @@ impl Rounds<'_> {
             }
             // (`y * w`)
             Expr::Binary { left, op: Token::Star, right } if self.same(left) && self.same(right) => {
-                *spot.others.entry(format!("{e:?}")).or_default() += times;
+                *spot.others.entry(format!("{e:?}").into()).or_default() += times;
                 Some(())
             }
             _ => None,
@@ -571,7 +572,7 @@ impl Found {
 struct Rewrite<'a> {
     rounds: &'a Rounds<'a>,
     spot: &'a Spot,
-    names: &'a [String],
+    names: &'a [Name],
     given: &'a str,
     wide: bool,
     of_ints: bool,
@@ -586,8 +587,8 @@ impl Rewrite<'_> {
                 IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => self.expr(value),
                 IRNode::Store { value, .. } => {
                     self.expr(value);
-                    let value = std::mem::replace(value, Expr::Variable(self.given.to_string()));
-                    first = Some(IRNode::Assign { name: self.given.to_string(), value: self.sum(value) });
+                    let value = std::mem::replace(value, Expr::Variable(self.given.into()));
+                    first = Some(IRNode::Assign { name: self.given.into(), value: self.sum(value) });
                 }
                 IRNode::Call { name, args } => {
                     let place = name == COPY && self.rounds.spot(&args[0]).as_ref() == Some(self.spot);
@@ -636,7 +637,7 @@ impl Rewrite<'_> {
             && let Expr::Unary { op: Token::Star, expr } = e
             && let Some(back) = self.rounds.back(expr, self.spot)
         {
-            *e = Expr::Variable(self.names[back as usize - 1].clone());
+            *e = Expr::Variable(self.names[back as usize - 1]);
             return;
         }
         if let Expr::Call { name, args } = e
@@ -667,7 +668,7 @@ impl Rewrite<'_> {
             return;
         }
         let (sum, mask) = ((**sum).clone(), (**mask).clone());
-        *written = Expr::Binary { left: Part::new(Expr::Variable(self.given.to_string())), op: Token::Ampersand, right: Part::new(mask) };
+        *written = Expr::Binary { left: Part::new(Expr::Variable(self.given.into())), op: Token::Ampersand, right: Part::new(mask) };
         *value = self.sum(sum);
     }
 
@@ -708,7 +709,7 @@ impl Rewrite<'_> {
             None
         }
         match without(&e, &is_last) {
-            Some(rest) if self.of_ints && !mentions(&rest, last) => Expr::Binary { left: Part::new(Expr::Variable(last.clone())), op: Token::Plus, right: Part::new(rest) },
+            Some(rest) if self.of_ints && !mentions(&rest, last) => Expr::Binary { left: Part::new(Expr::Variable(last.as_str().into())), op: Token::Plus, right: Part::new(rest) },
             _ => e,
         }
     }

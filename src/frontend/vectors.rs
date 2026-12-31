@@ -18,6 +18,7 @@
 //! it, which works out each lane in turn as the same operation on that lane's type would. So
 //! every target and level gives the same results, the same as one lane at a time does.
 
+use crate::frontend::names::Name;
 use super::structs::Defs;
 use super::types::{Ty, Types};
 use super::PrintArg;
@@ -282,7 +283,7 @@ pub fn check_method(t: &Ty, method: &str, args: &[(Expr, Span)], span: Span, cal
 // what the program does with vectors, as what it does with arrays
 
 /// The functions of the program by name: what each takes and gives (see `lower::Functions`).
-type Functions = HashMap<String, (Vec<(String, Type)>, Type)>;
+type Functions = HashMap<Name, (Vec<(Name, Type)>, Type)>;
 
 /// `ty` with every vector in it an array of its lanes.
 fn arrays(ty: &Type) -> Type {
@@ -301,7 +302,7 @@ fn int(n: i64) -> Expr {
 }
 
 fn var(name: &str) -> Expr {
-    Expr::Variable(name.to_string())
+    Expr::Variable(name.into())
 }
 
 fn bin(left: Expr, op: Token, right: Expr) -> Expr {
@@ -313,7 +314,7 @@ fn cast(e: Expr, ty: &Type) -> Expr {
 }
 
 fn call(name: &str, args: Vec<Expr>) -> Expr {
-    Expr::Call { name: name.to_string(), args }
+    Expr::Call { name: name.into(), args }
 }
 
 /// Element `k` of array (or pointer) `a`, unchecked: `*(a + k)`.
@@ -506,11 +507,11 @@ impl Expand<'_> {
         if self.functions.contains_key(name) {
             return;
         }
-        let params: Vec<(String, Type)> = params.iter().map(|(p, t)| (p.to_string(), arrays(t))).collect();
-        self.functions.insert(name.to_string(), (params.clone(), arrays(&result)));
+        let params: Vec<(Name, Type)> = params.iter().map(|(p, t)| ((*p).into(), arrays(t))).collect();
+        self.functions.insert(name.into(), (params.clone(), arrays(&result)));
         let scoped = |v: &str| format!("{name}_{v}{VAR_NAME_EXTENSION}");
         let body = body(&scoped);
-        self.made.push(IRNode::Function { name: name.to_string(), params, return_type: arrays(&result), body });
+        self.made.push(IRNode::Function { name: name.into(), params, return_type: arrays(&result), body });
     }
 
     /// A function `name` taking vectors (`params`, each with its type) that gives a vector of `n`
@@ -552,7 +553,7 @@ impl Expand<'_> {
 
     /// `left op right`, at least one a vector (a number on the other side stands for a vector
     /// of it); `at` is where a division is written.
-    fn operator(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&String>) -> Expr {
+    fn operator(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&Name>) -> Expr {
         let (lt, rt) = (self.types.of(left), self.types.of(right));
         let v = if matches!(lt, Ty::Vector(..)) { lt.clone() } else { rt.clone() };
         let (lane, n) = parts(&v);
@@ -648,13 +649,13 @@ impl Expand<'_> {
             let (r, k, p, i) = (scoped("r"), scoped("k"), scoped("p"), scoped("i"));
             let index = bin(var(&i), Token::Plus, var(&k));
             let place = match len {
-                Some(len) => element(var(&p), call(super::lower::INDEX, vec![index, int(len as i64), Expr::Literal(Literal::String(at.clone()))])),
-                None => Expr::Unary { op: Token::Star, expr: Part::new(bin(var(&p), Token::Plus, Expr::Bounds { index: Part::new(index), at: at.clone() })) },
+                Some(len) => element(var(&p), call(super::lower::INDEX, vec![index, int(len as i64), Expr::Literal(Literal::String(at.as_str().into()))])),
+                None => Expr::Unary { op: Token::Star, expr: Part::new(bin(var(&p), Token::Plus, Expr::Bounds { index: Part::new(index), at: at.as_str().into() })) },
             };
             let mut body = vec![IRNode::VarDecl(vec![local(&r, Type::Array(Box::new(lane.clone()), n)), local_int(&k)])];
             // (a pointer: checked not to be null, as `p[i]` is)
             if len.is_none() {
-                body.push(IRNode::Eval(call(super::lower::NONNULL, vec![var(&p), Expr::Literal(Literal::String(at.clone()))])));
+                body.push(IRNode::Eval(call(super::lower::NONNULL, vec![var(&p), Expr::Literal(Literal::String(at.as_str().into()))])));
             }
             body.push(counting(&k, n, vec![IRNode::Store { dst: element(var(&r), var(&k)), value: place }]));
             body.push(IRNode::Return(Some(var(&r))));
@@ -681,12 +682,12 @@ impl Expand<'_> {
             let (k, v, p, i) = (scoped("k"), scoped("v"), scoped("p"), scoped("i"));
             let index = bin(var(&i), Token::Plus, var(&k));
             let place = match len {
-                Some(len) => element(var(&p), call(super::lower::INDEX, vec![index, int(len as i64), Expr::Literal(Literal::String(at.clone()))])),
-                None => Expr::Unary { op: Token::Star, expr: Part::new(bin(var(&p), Token::Plus, Expr::Bounds { index: Part::new(index), at: at.clone() })) },
+                Some(len) => element(var(&p), call(super::lower::INDEX, vec![index, int(len as i64), Expr::Literal(Literal::String(at.as_str().into()))])),
+                None => Expr::Unary { op: Token::Star, expr: Part::new(bin(var(&p), Token::Plus, Expr::Bounds { index: Part::new(index), at: at.as_str().into() })) },
             };
             let mut body = vec![IRNode::VarDecl(vec![local_int(&k)])];
             if len.is_none() {
-                body.push(IRNode::Eval(call(super::lower::NONNULL, vec![var(&p), Expr::Literal(Literal::String(at.clone()))])));
+                body.push(IRNode::Eval(call(super::lower::NONNULL, vec![var(&p), Expr::Literal(Literal::String(at.as_str().into()))])));
             }
             body.push(counting(&k, n, vec![IRNode::Store { dst: place, value: element(var(&v), var(&k)) }]));
             body
@@ -701,7 +702,7 @@ impl Expand<'_> {
         let v = self.types.of(&args[0]);
         let (lane, n) = parts(&v);
         let fname = format!("__sf_vf_{name}_{}", v.name());
-        let params: Vec<(String, Ty)> = (0..args.len()).map(|i| (format!("x{i}"), v.clone())).collect();
+        let params: Vec<(Name, Ty)> = (0..args.len()).map(|i| (format!("x{i}").into(), v.clone())).collect();
         let borrowed: Vec<(&str, &Ty)> = params.iter().map(|(p, t)| (p.as_str(), t)).collect();
         let function = name.to_string();
         let count = args.len();
@@ -732,20 +733,20 @@ impl Expand<'_> {
                     let (s, k, a) = (scoped("s"), scoped("k"), scoped("a"));
                     let next = element(var(&a), var(&k));
                     let step = match how.as_str() {
-                        "sum" => IRNode::Assign { name: s.clone(), value: cast(bin(var(&s), Token::Plus, next), &l) },
+                        "sum" => IRNode::Assign { name: s.as_str().into(), value: cast(bin(var(&s), Token::Plus, next), &l) },
                         _ => {
                             let op = if how == "max" { Token::Greater } else { Token::Less };
-                            IRNode::If { cond: bin(next.clone(), op, var(&s)), then_branch: vec![IRNode::Assign { name: s.clone(), value: next }], else_branch: None }
+                            IRNode::If { cond: bin(next.clone(), op, var(&s)), then_branch: vec![IRNode::Assign { name: s.as_str().into(), value: next }], else_branch: None }
                         }
                     };
                     vec![
                         IRNode::VarDecl(vec![local(&s, l.clone()), local_int(&k)]),
-                        IRNode::Assign { name: s.clone(), value: element(var(&a), int(0)) },
-                        IRNode::Assign { name: k.clone(), value: int(1) },
+                        IRNode::Assign { name: s.as_str().into(), value: element(var(&a), int(0)) },
+                        IRNode::Assign { name: k.as_str().into(), value: int(1) },
                         IRNode::Loop {
                             cond: Some(bin(var(&k), Token::Less, int(n as i64))),
                             body: vec![step],
-                            step: vec![IRNode::Assign { name: k.clone(), value: bin(var(&k), Token::Plus, int(1)) }],
+                            step: vec![IRNode::Assign { name: k.as_str().into(), value: bin(var(&k), Token::Plus, int(1)) }],
                         },
                         IRNode::Return(Some(var(&s))),
                     ]
@@ -856,12 +857,12 @@ impl Expand<'_> {
 
 /// A local variable of type `ty`, nothing in it.
 fn local(name: &str, ty: Type) -> crate::frontend::ir::Local {
-    crate::frontend::ir::Local { name: name.to_string(), ty, init: None, data: None }
+    crate::frontend::ir::Local { name: name.into(), ty, init: None, data: None }
 }
 
 /// An int local variable that starts at 0.
 fn local_int(name: &str) -> crate::frontend::ir::Local {
-    crate::frontend::ir::Local { name: name.to_string(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }
+    crate::frontend::ir::Local { name: name.into(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }
 }
 
 /// `for (k = 0; k < n; k++) body`.
@@ -869,12 +870,12 @@ fn counting(k: &str, n: usize, body: Vec<IRNode>) -> IRNode {
     IRNode::Loop {
         cond: Some(bin(var(k), Token::Less, int(n as i64))),
         body: {
-            let mut b = vec![IRNode::Assign { name: k.to_string(), value: var(k) }];
+            let mut b = vec![IRNode::Assign { name: k.into(), value: var(k) }];
             b.clear();
             b.extend(body);
             b
         },
-        step: vec![IRNode::Assign { name: k.to_string(), value: bin(var(k), Token::Plus, int(1)) }],
+        step: vec![IRNode::Assign { name: k.into(), value: bin(var(k), Token::Plus, int(1)) }],
     }
 }
 
@@ -884,7 +885,7 @@ fn rename_vars(e: Expr, names: &[&str], scoped: &dyn Fn(&str) -> String) -> Expr
     if let Expr::Variable(v) = &e
         && names.contains(&v.as_str())
     {
-        return Expr::Variable(scoped(v));
+        return Expr::Variable(scoped(v).into());
     }
     for child in super::optimize::children_mut(&mut e) {
         let taken = std::mem::replace(child, int(0));

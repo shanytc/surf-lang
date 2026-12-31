@@ -195,7 +195,7 @@ impl Lower<'_, '_> {
         let mut variable = |what: &str| {
             let name = format!("{name}{what}{}", self.f.wide.len());
             let register = self.variable(false);
-            self.vars.insert(name.clone(), (Place::Reg(register), Ty::Int));
+            self.vars.insert(name.as_str().into(), (Place::Reg(register), Ty::Int));
             self.cg.types.made_var(&name, Ty::Int);
             name
         };
@@ -204,14 +204,14 @@ impl Lower<'_, '_> {
             Behind::By(n) => (int(*n), None),
             Behind::Told(e) => {
                 let long = variable(".long");
-                (Expr::Variable(long.clone()), Some(IRNode::Assign { name: long, value: e.clone() }))
+                (Expr::Variable(long.as_str().into()), Some(IRNode::Assign { name: long.into(), value: e.clone() }))
             }
         };
         let left = made((**limit).clone(), Token::Minus, i());
         let least_left = if *op == Token::Less { long.clone() } else { made(long.clone(), Token::Minus, int(1)) };
         let more = made(made(i(), op.clone(), (**limit).clone()), Token::AndAnd, made(left, Token::GreaterEqual, least_left));
-        let block = IRNode::Loop { cond: Some(made(i(), Token::Less, Expr::Variable(stop.clone()))), body: body.to_vec(), step: step.to_vec() };
-        let blocks = IRNode::Loop { cond: Some(more), body: vec![IRNode::Assign { name: stop, value: made(i(), Token::Plus, long.clone()) }, block], step: Vec::new() };
+        let block = IRNode::Loop { cond: Some(made(i(), Token::Less, Expr::Variable(stop.as_str().into()))), body: body.to_vec(), step: step.to_vec() };
+        let blocks = IRNode::Loop { cond: Some(more), body: vec![IRNode::Assign { name: stop.into(), value: made(i(), Token::Plus, long.clone()) }, block], step: Vec::new() };
         match set {
             None => self.stmt(&blocks),
             Some(set) => {

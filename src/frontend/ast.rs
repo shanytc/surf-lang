@@ -1,3 +1,4 @@
+use super::names::Name;
 use super::token::Token;
 use std::sync::Arc;
 
@@ -52,7 +53,7 @@ impl<T: Clone> std::ops::DerefMut for Part<T> {
 pub enum Literal {
     Int(i64),
     Float(f64),
-    String(String),
+    String(Name),
     /// `'a'`: a Unicode character, as its number (code point)
     Char(u32),
 }
@@ -72,7 +73,7 @@ pub enum Heap {
 #[derive(Debug, Clone)]
 pub enum Expr {
     Literal(Literal),           //  5 or 3.14 or "abc"
-    Variable(String),           //  x
+    Variable(Name),           //  x
     Binary {                    //  x + 4 or 7 + y or a + b
         left: Part<Expr>,
         op: Token,              // Token::Plus, Token::Minus, etc.
@@ -83,7 +84,7 @@ pub enum Expr {
         expr: Part<Expr>,        // the expression to apply the unary operator to
     },
     Call {
-        name: String,           // function name
+        name: Name,             // function name
         args: Vec<Expr>,        // arguments to the function
     },
     Sizeof(Type),               // e.g. sizeof(int)
@@ -91,7 +92,7 @@ pub enum Expr {
     /// when it divides by zero while the program runs.
     At {
         expr: Part<Expr>,
-        at: String,
+        at: Name,
     },
     /// `x as u8` (Rust), `(char)x` (C), `char(x)` (Go, Python), `chr(x)`, `ord(c)` (Python):
     /// the value as type `ty`
@@ -102,12 +103,12 @@ pub enum Expr {
     /// `p.x`, `p->x` (C), `pp.x` (through a pointer, as Rust and Go do)
     Field {
         base: Part<Expr>,
-        field: String,
+        field: Name,
     },
     /// `p.area(args)`: a struct's method, or a trait's (found while the program runs)
     Method {
         receiver: Part<Expr>,
-        method: String,
+        method: Name,
         args: Vec<Expr>,
     },
     /// A struct made from its fields: `Point { x: 1 }` (Rust), `Point(1, 2)` or `Point(x=1)`
@@ -116,8 +117,8 @@ pub enum Expr {
     /// position. `call` is the `Point(...)` form, which runs the struct's constructor if it has one.
     /// `at` is where it starts in the source. `heap` says whether `new` made it.
     StructLit {
-        name: Option<String>,
-        fields: Vec<(Option<String>, Expr)>,
+        name: Option<Name>,
+        fields: Vec<(Option<Name>, Expr)>,
         call: bool,
         at: usize,
         heap: Heap,
@@ -136,7 +137,7 @@ pub enum Expr {
     /// the program runs when `a` is an array (see `lower`).
     Bounds {
         index: Part<Expr>,
-        at: String,
+        at: Name,
     },
     /// `cond ? then : otherwise` (C)
     Ternary {
@@ -155,7 +156,7 @@ pub enum Expr {
     /// (which reads `name` where `_` was written) is the result. `lower` turns it into what the
     /// code generators know.
     Bind {
-        name: String,
+        name: Name,
         value: Part<Expr>,
         body: Part<Expr>,
     },
@@ -164,16 +165,16 @@ pub enum Expr {
     /// if written). The enum may be declared further down the file, so `lower` (which knows
     /// every enum) makes it a number, or a call of the function that makes the value.
     Variant {
-        enum_name: String,
-        variant: String,
-        args: Vec<(Option<String>, Expr)>,
+        enum_name: Name,
+        variant: Name,
+        args: Vec<(Option<Name>, Expr)>,
     },
 }
 
 #[derive(Debug, Clone)]
 pub enum PrintArg {
     Literal(Literal),
-    Variable(String),
+    Variable(Name),
     Expr(Expr),
 }
 
@@ -215,10 +216,10 @@ pub enum Type {
     /// `auto x = ...` (C++): the type of the initial value, fixed from then on
     Auto,
     /// a struct, by name
-    Struct(String),
+    Struct(Name),
     /// an enum whose values carry no data, by name: one of a few named numbers (an enum with data
     /// is a `Struct`, see `structs::EnumDef`)
-    Enum(String),
+    Enum(Name),
     /// a function as a value (`fn(int, int) -> int`): what it takes, and what it gives
     Function(Vec<Type>, Box<Type>),
     /// a variable shared by a function and the lambdas in it: the address of a counted place
@@ -226,7 +227,7 @@ pub enum Type {
     Cell(Box<Type>),
     /// a view of any struct that fits this trait (as Rust's `&dyn Shape`): where the struct is,
     /// and which struct it is
-    Trait(String),
+    Trait(Name),
     /// `n` values of a type, one after another (made by `lower`: a struct's bytes on the stack)
     Array(Box<Type>, usize),
     /// a vector of `n` numbers of a type, worked on lane by lane (`i32x4`, `Simd<f32, 8>`): an
@@ -257,12 +258,12 @@ impl Type {
             Type::Pointer(inner) => format!("*{}", inner.name()),
             Type::Infer => "_".to_string(),
             Type::Auto => "auto".to_string(),
-            Type::Struct(name) | Type::Trait(name) | Type::Enum(name) => name.clone(),
+            Type::Struct(name) | Type::Trait(name) | Type::Enum(name) => name.to_string(),
             Type::Array(inner, n) => format!("[{}; {n}]", inner.name()),
             Type::Vector(inner, n) => super::vectors::type_name(inner, *n),
             Type::Cell(inner) => inner.name(),
             Type::Function(params, result) => {
-                let params: Vec<String> = params.iter().map(Type::name).collect();
+                let params: Vec<Name> = params.iter().map(Type::name).map(Name::from).collect();
                 match **result {
                     Type::Void => format!("fn({})", params.join(", ")),
                     _ => format!("fn({}) -> {}", params.join(", "), result.name()),

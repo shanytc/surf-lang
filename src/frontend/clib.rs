@@ -4,6 +4,7 @@
 //! (`cannot find function`), on every target alike: it isn't left for the linker, or the
 //! system loading the program, to find missing.
 
+use crate::frontend::names::Name;
 use super::lower::{CALL, FN_ADDRESS};
 use super::{Expr, IRNode, PrintArg};
 use crate::fast::HashMap;
@@ -125,8 +126,8 @@ const CALLED: &[&str] = &[
 pub const OWN: char = '\u{E000}';
 
 /// The name a program's own function `name` has here, if it's another (see `OWN`).
-pub fn own(name: &str) -> Option<String> {
-    CALLED.contains(&name).then(|| format!("{name}{OWN}"))
+pub fn own(name: &str) -> Option<Name> {
+    CALLED.contains(&name).then(|| format!("{name}{OWN}")).map(Name::from)
 }
 
 /// Whether `name` is a function of the C library a program may call without declaring it.
@@ -153,21 +154,21 @@ pub fn missing_on_windows(name: &str) -> bool {
 }
 
 /// The functions program `nodes` (lowered) calls that Windows' C library lacks (see `missing_on_windows`).
-pub fn missing(nodes: &[IRNode], functions: &HashMap<String, (Vec<(String, super::Type)>, super::Type)>) -> Vec<String> {
+pub fn missing(nodes: &[IRNode], functions: &HashMap<Name, (Vec<(Name, super::Type)>, super::Type)>) -> Vec<Name> {
     called(nodes, &|name| !name.starts_with("__sf_") && !functions.contains_key(name) && missing_on_windows(name))
 }
 
 /// The functions lowered program `nodes` calls that are neither among `functions` (its own and
 /// Surf's) nor the C library's (see `known`), each once, in the order they're first called.
-pub fn unknown(nodes: &[IRNode], functions: &HashMap<String, (Vec<(String, super::Type)>, super::Type)>) -> Vec<String> {
+pub fn unknown(nodes: &[IRNode], functions: &HashMap<Name, (Vec<(Name, super::Type)>, super::Type)>) -> Vec<Name> {
     called(nodes, &|name| {
         name != CALL && name != FN_ADDRESS && !name.starts_with("__sf_") && !functions.contains_key(name) && !super::runtime::typed_builtin(name) && !known(name)
     })
 }
 
 /// The functions program `nodes` calls whose name `wanted` holds of, each once, in the order they're first called.
-fn called(nodes: &[IRNode], wanted: &(dyn Fn(&str) -> bool + Sync)) -> Vec<String> {
-    fn expr(e: &Expr, functions: &dyn Fn(&str) -> bool, found: &mut Vec<String>) {
+fn called(nodes: &[IRNode], wanted: &(dyn Fn(&str) -> bool + Sync)) -> Vec<Name> {
+    fn expr(e: &Expr, functions: &dyn Fn(&str) -> bool, found: &mut Vec<Name>) {
         if let Expr::Call { name, .. } = e
             && functions(name)
             && !found.contains(name)
@@ -178,7 +179,7 @@ fn called(nodes: &[IRNode], wanted: &(dyn Fn(&str) -> bool + Sync)) -> Vec<Strin
             expr(c, functions, found);
         }
     }
-    fn stmt(n: &IRNode, functions: &dyn Fn(&str) -> bool, found: &mut Vec<String>) {
+    fn stmt(n: &IRNode, functions: &dyn Fn(&str) -> bool, found: &mut Vec<Name>) {
         match n {
             IRNode::Assign { value, .. } | IRNode::Return(Some(value)) | IRNode::Eval(value) => expr(value, functions, found),
             IRNode::Print { args, .. } => {
@@ -220,7 +221,7 @@ fn called(nodes: &[IRNode], wanted: &(dyn Fn(&str) -> bool + Sync)) -> Vec<Strin
         part.iter().for_each(|n| stmt(n, wanted, &mut found));
         found
     });
-    let mut found: Vec<String> = Vec::new();
+    let mut found: Vec<Name> = Vec::new();
     for name in parts.into_iter().flatten() {
         if !found.contains(&name) {
             found.push(name);
@@ -257,7 +258,7 @@ mod tests {
                 }
             }
         }
-        let missing: Vec<&String> = found.iter().filter(|name| !CALLED.contains(&name.as_str())).collect();
+        let missing: Vec<&Name> = found.iter().filter(|name| !CALLED.contains(&name.as_str())).collect();
         assert!(missing.is_empty(), "{missing:?}");
     }
 }

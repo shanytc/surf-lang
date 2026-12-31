@@ -3,6 +3,7 @@
 //! `BitOperations.Log2(x)`, Go's `bits.Len32(x)`, JavaScript's `Math.clz32(x)`. Rust's `x.leading_zeros()` and Python's
 //! `x.bit_length()` are found by what `x` is (`__sf_number_...`, see `Parser::generic_calls`).
 
+use crate::frontend::names::Name;
 use super::algorithms::{Tok, call, declares, is, values, word};
 use super::token::Token;
 
@@ -120,7 +121,7 @@ pub fn asks(word: &str) -> bool {
 
 /// Those calls in `tokens` made Surf's. Whether there are any, or of the methods that are Surf's already.
 pub fn bits(tokens: &mut Vec<Tok>) -> bool {
-    let own: Vec<String> = tokens.windows(2).filter(|w| declares(&w[0].0)).filter_map(|w| word(w, 1).map(str::to_string)).collect();
+    let own: Vec<Name> = tokens.windows(2).filter(|w| declares(&w[0].0)).filter_map(|w| word(w, 1).map(str::to_string)).map(Name::from).collect();
     let mut any = false;
     let mut i = 0;
     while i < tokens.len() {
@@ -149,7 +150,7 @@ pub fn bits(tokens: &mut Vec<Tok>) -> bool {
             if let Some(ty) = ty {
                 let mut first = vec![(Token::LParen, at), (Token::LParen, at)];
                 first.append(&mut given[0]);
-                first.extend([(Token::RParen, at), (Token::Identifier("as".to_string()), at), (Token::Identifier(ty.to_string()), at), (Token::RParen, at)]);
+                first.extend([(Token::RParen, at), (Token::Identifier(("as").into()), at), (Token::Identifier(ty.into()), at), (Token::RParen, at)]);
                 given[0] = first;
             }
             let made = call(function, &given, at, tokens[close].1);

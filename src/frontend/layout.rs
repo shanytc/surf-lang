@@ -13,6 +13,7 @@
 //! The list of each part is a `List` like any other: its functions are the ones of the list of
 //! whole structs, copied for the part's type.
 
+use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
 use crate::shared::VAR_NAME_EXTENSION;
 
@@ -22,7 +23,7 @@ use super::preprocess::{library_code, library_struct};
 use super::structs::{Defs, StructDef, CONSTRUCTOR};
 use super::{Expr, Heap, IRNode, Literal, Local, Part, PrintArg, Token, Type};
 
-type Functions = HashMap<String, (Vec<(String, Type)>, Type)>;
+type Functions = HashMap<Name, (Vec<(Name, Type)>, Type)>;
 
 /// The smallest struct (in bytes) worth taking apart.
 const LEAST: i64 = 24;
@@ -35,17 +36,17 @@ const BOTH: [&str; 2] = ["clear", "reserve"];
 struct Lists<'a> {
     strukt: &'a StructDef,
     /// the variables that hold a list of it
-    lists: HashSet<String>,
+    lists: HashSet<Name>,
     /// the variables that only ever hold a struct read from one
-    records: HashSet<String>,
+    records: HashSet<Name>,
     /// the functions passed one, and which of their arguments are
-    takes: HashMap<String, Vec<usize>>,
+    takes: HashMap<Name, Vec<usize>>,
 }
 
 /// Where a list is read: the field, how many loops are around it, and whether it's gone through in
 /// order there.
 struct Read {
-    field: String,
+    field: Name,
     depth: usize,
     in_order: bool,
 }
@@ -53,7 +54,7 @@ struct Read {
 /// Split the lists of the program's functions `nodes` it's worth it for.
 pub fn split(nodes: &mut Vec<IRNode>, functions: &mut Functions, defs: &mut Defs) {
     super::texts::together(nodes, defs);
-    let mut made: HashMap<String, String> = HashMap::default();
+    let mut made: HashMap<Name, Name> = HashMap::default();
     // the whole program's, where every use of them allows it
     let own: Vec<usize> = (0..nodes.len()).filter(|i| written(&nodes[*i])).collect();
     let mut structs = Vec::new();
@@ -98,9 +99,9 @@ pub(super) fn written(node: &IRNode) -> bool {
 
 /// How many loops are around each function at most, those around its calls and its callers' (up
 /// to `DEEP`: one that calls itself).
-fn depths(nodes: &[IRNode], own: &[usize]) -> HashMap<String, usize> {
+fn depths(nodes: &[IRNode], own: &[usize]) -> HashMap<Name, usize> {
     const DEEP: usize = 6;
-    fn calls(nodes: &[IRNode], depth: usize, found: &mut Vec<(String, usize)>) {
+    fn calls(nodes: &[IRNode], depth: usize, found: &mut Vec<(Name, usize)>) {
         for n in nodes {
             match n {
                 IRNode::Loop { cond, body, step } => {
@@ -138,7 +139,7 @@ fn depths(nodes: &[IRNode], own: &[usize]) -> HashMap<String, usize> {
             sites.extend(found.into_iter().map(|(called, depth)| (name.clone(), called, depth)));
         }
     }
-    let mut depths: HashMap<String, usize> = HashMap::default();
+    let mut depths: HashMap<Name, usize> = HashMap::default();
     loop {
         let mut changed = false;
         for (caller, called, depth) in &sites {
@@ -165,7 +166,7 @@ fn names(ty: &Type, list: &str) -> bool {
 }
 
 /// Split every list of `def`s in the program, if each use of each allows it: whether it was done.
-fn everywhere(def: &StructDef, nodes: &mut Vec<IRNode>, own: &[usize], depths: &HashMap<String, usize>, made: &mut HashMap<String, String>, functions: &mut Functions, defs: &mut Defs) -> bool {
+fn everywhere(def: &StructDef, nodes: &mut Vec<IRNode>, own: &[usize], depths: &HashMap<Name, usize>, made: &mut HashMap<Name, Name>, functions: &mut Functions, defs: &mut Defs) -> bool {
     let list = format!("List<{}>", def.name);
     let ours = |ty: &Type| element(ty) == Some(&def.name);
     // (a list kept in another struct, or in a list)
@@ -192,7 +193,7 @@ fn everywhere(def: &StructDef, nodes: &mut Vec<IRNode>, own: &[usize], depths: &
                     }
                     // (a method's: called by its struct's name, or a trait's)
                     fine &= ours(ty) && super::structs::method_parts(name).is_none() && functions.get(name).is_some_and(|(p, _)| p.len() == params.len());
-                    lists.lists.insert(format!("{name}_{param}{VAR_NAME_EXTENSION}"));
+                    lists.lists.insert(format!("{name}_{param}{VAR_NAME_EXTENSION}").into());
                     lists.takes.entry(name.clone()).or_default().push(at);
                 }
             }
@@ -226,13 +227,13 @@ fn everywhere(def: &StructDef, nodes: &mut Vec<IRNode>, own: &[usize], depths: &
     let wanted = lists.wanted(&bodies, &hot);
     let Some(parts) = parts(def, &hot, made, nodes, functions, defs) else { return false };
     lists.see(defs);
-    let mut split = Split { lists: &lists, hot: &hot, parts: &parts, function: String::new(), temps: 0, wanted };
-    let paired = |params: &mut Vec<(String, Type)>| {
+    let mut split = Split { lists: &lists, hot: &hot, parts: &parts, function: String::new().into(), temps: 0, wanted };
+    let paired = |params: &mut Vec<(Name, Type)>| {
         *params = std::mem::take(params)
             .into_iter()
             .flat_map(|(name, ty)| {
                 if ours(&ty) {
-                    vec![(format!("{name}{HOT}"), list_of(&parts[0])), (format!("{name}{COLD}"), list_of(&parts[1]))]
+                    vec![(format!("{name}{HOT}").into(), list_of(&parts[0])), (format!("{name}{COLD}").into(), list_of(&parts[1]))]
                 } else {
                     vec![(name, ty)]
                 }
@@ -264,7 +265,7 @@ fn everywhere(def: &StructDef, nodes: &mut Vec<IRNode>, own: &[usize], depths: &
 }
 
 /// Split the lists of `def`s that are the own of function `nodes[at]`.
-fn in_one(def: &StructDef, at: usize, nodes: &mut Vec<IRNode>, made: &mut HashMap<String, String>, functions: &mut Functions, defs: &mut Defs) {
+fn in_one(def: &StructDef, at: usize, nodes: &mut Vec<IRNode>, made: &mut HashMap<Name, Name>, functions: &mut Functions, defs: &mut Defs) {
     let IRNode::Function { name, body, .. } = &nodes[at] else { return };
     let mut lists = Lists { strukt: def, lists: HashSet::default(), records: HashSet::default(), takes: HashMap::default() };
     each_local(body, &mut |l| {
@@ -288,19 +289,19 @@ fn in_one(def: &StructDef, at: usize, nodes: &mut Vec<IRNode>, made: &mut HashMa
 
 /// The type of a list of `part`s.
 fn list_of(part: &str) -> Type {
-    Type::Cell(Box::new(Type::Struct(format!("List<{part}>"))))
+    Type::Cell(Box::new(Type::Struct(format!("List<{part}>").into())))
 }
 
 /// The struct `ty` is a list of, if it's one that can be taken apart.
-fn plain_element(ty: &Type, defs: &Defs) -> Option<String> {
+fn plain_element(ty: &Type, defs: &Defs) -> Option<Name> {
     let name = element(ty)?;
-    defs.structs.iter().any(|s| s.name == name && simple(s, defs)).then(|| name.to_string())
+    defs.structs.iter().any(|s| s.name == name && simple(s, defs)).then(|| name.to_string()).map(Name::from)
 }
 
 /// The structs `body`'s variables hold lists of, that can be taken apart: plain ones, of values
 /// each kept in the struct itself.
-fn listed(body: &[IRNode], defs: &Defs) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
+fn listed(body: &[IRNode], defs: &Defs) -> Vec<Name> {
+    let mut found: Vec<Name> = Vec::new();
     each_local(body, &mut |local| {
         if let Some(name) = plain_element(&local.ty, defs)
             && !found.contains(&name)
@@ -324,8 +325,8 @@ fn simple(s: &StructDef, defs: &Defs) -> bool {
         && s.fields.iter().all(|f| bytes(&f.ty).is_some())
         && !defs.bases.contains_key(&s.name)
         && !defs.bases.values().any(|(base, _)| *base == s.name)
-        && !defs.methods.contains_key(&(s.name.clone(), CONSTRUCTOR.to_string()))
-        && !defs.methods.contains_key(&(s.name.clone(), "destructor".to_string()))
+        && !defs.methods.contains_key(&(s.name.clone(), CONSTRUCTOR.into()))
+        && !defs.methods.contains_key(&(s.name.clone(), ("destructor").into()))
 }
 
 /// How many bytes a value of a plain type takes.
@@ -411,10 +412,10 @@ impl<'a> Lists<'a> {
             let before = self.lists.len() + self.records.len();
             each_assign(body, &mut |name, value| match value {
                 Expr::Variable(v) if self.lists.contains(v) => {
-                    self.lists.insert(name.to_string());
+                    self.lists.insert(name.into());
                 }
                 e if item(e).is_some_and(|(list, _)| self.lists.contains(list)) => {
-                    self.records.insert(name.to_string());
+                    self.records.insert(name.into());
                 }
                 _ => {}
             });
@@ -426,10 +427,10 @@ impl<'a> Lists<'a> {
 
     /// The parts' variables that see what others own do as the wholes did (see `Defs::borrowed`).
     fn see(&self, defs: &mut Defs) {
-        let borrowed: Vec<String> = self.records.iter().chain(&self.lists).filter(|r| defs.borrowed.contains(*r)).cloned().collect();
+        let borrowed: Vec<Name> = self.records.iter().chain(&self.lists).filter(|r| defs.borrowed.contains(*r)).cloned().collect();
         for r in borrowed {
-            defs.borrowed.insert(part_name(&r, true));
-            defs.borrowed.insert(part_name(&r, false));
+            defs.borrowed.insert(part_name(&r, true).into());
+            defs.borrowed.insert(part_name(&r, false).into());
         }
     }
 
@@ -439,7 +440,7 @@ impl<'a> Lists<'a> {
 
     /// The fields to keep apart, if every use of the lists allows it and it's worth it.
     /// `bodies`: the functions', and how many loops are around each.
-    fn worth(&self, bodies: &[(&[IRNode], usize)]) -> Option<HashSet<String>> {
+    fn worth(&self, bodies: &[(&[IRNode], usize)]) -> Option<HashSet<Name>> {
         // (a variable that's a list in one place and a struct in another isn't made sense of)
         if self.lists.iter().any(|l| self.records.contains(l)) || size(self.strukt.fields.iter().map(|f| &f.ty)) < LEAST {
             return None;
@@ -457,7 +458,7 @@ impl<'a> Lists<'a> {
         if deepest < 2 {
             return None;
         }
-        let hot: HashSet<String> = reads.iter().filter(|r| r.in_order && r.depth == deepest).map(|r| r.field.clone()).collect();
+        let hot: HashSet<Name> = reads.iter().filter(|r| r.in_order && r.depth == deepest).map(|r| r.field.clone()).collect();
         // (a struct read here and there, whole or nearly, is two places to wait for, not one)
         if reads.iter().any(|r| !r.in_order && r.depth >= deepest && !hot.contains(&r.field)) {
             return None;
@@ -469,7 +470,7 @@ impl<'a> Lists<'a> {
 
     /// Looks at each use in `nodes`, in the loops whose counters are `loops`; None if one stands in
     /// the way.
-    fn block(&self, nodes: &[IRNode], loops: &mut Vec<HashSet<String>>, reads: &mut Vec<Read>, from: &mut HashMap<String, bool>) -> Option<()> {
+    fn block(&self, nodes: &[IRNode], loops: &mut Vec<HashSet<Name>>, reads: &mut Vec<Read>, from: &mut HashMap<Name, bool>) -> Option<()> {
         for n in nodes {
             match n {
                 IRNode::VarDecl(locals) => {
@@ -554,7 +555,7 @@ impl<'a> Lists<'a> {
         Some(())
     }
 
-    fn expr(&self, e: &Expr, loops: &[HashSet<String>], reads: &mut Vec<Read>, from: &HashMap<String, bool>) -> Option<()> {
+    fn expr(&self, e: &Expr, loops: &[HashSet<Name>], reads: &mut Vec<Read>, from: &HashMap<Name, bool>) -> Option<()> {
         match e {
             Expr::Variable(v) if self.ours(v) => None,
             Expr::Field { base, field } => {
@@ -597,7 +598,7 @@ impl<'a> Lists<'a> {
     }
 
     /// The same for a call: a list only where the function is one that's passed it.
-    fn args(&self, name: &str, args: &[Expr], loops: &[HashSet<String>], reads: &mut Vec<Read>, from: &HashMap<String, bool>) -> Option<()> {
+    fn args(&self, name: &str, args: &[Expr], loops: &[HashSet<Name>], reads: &mut Vec<Read>, from: &HashMap<Name, bool>) -> Option<()> {
         let takes = self.takes.get(name).map_or(&[][..], |t| &t[..]);
         for (at, a) in args.iter().enumerate() {
             match a {
@@ -615,7 +616,7 @@ impl<'a> Lists<'a> {
     }
 
     /// The parts of each struct variable that are used, by the variable's name for the part.
-    fn wanted(&self, bodies: &[(&[IRNode], usize)], hot: &HashSet<String>) -> HashSet<String> {
+    fn wanted(&self, bodies: &[(&[IRNode], usize)], hot: &HashSet<Name>) -> HashSet<Name> {
         let mut wanted = HashSet::default();
         let mut each = |e: &Expr| {
             if let Expr::Field { base, field } = e
@@ -647,7 +648,7 @@ impl<'a> Lists<'a> {
 }
 
 /// The variables a loop's step counts up or down.
-pub(super) fn counters(step: &[IRNode]) -> HashSet<String> {
+pub(super) fn counters(step: &[IRNode]) -> HashSet<Name> {
     step.iter()
         .filter_map(|n| match n {
             IRNode::Assign { name, value: Expr::Binary { left, op: Token::Plus | Token::Minus, right } }
@@ -661,7 +662,7 @@ pub(super) fn counters(step: &[IRNode]) -> HashSet<String> {
 }
 
 /// Whether `index` goes through a list in order in the innermost loop.
-pub(super) fn in_order(index: &Expr, loops: &[HashSet<String>]) -> bool {
+pub(super) fn in_order(index: &Expr, loops: &[HashSet<Name>]) -> bool {
     let Some(counters) = loops.last() else { return false };
     match unchecked(index) {
         Expr::Variable(v) => counters.contains(v),
@@ -673,27 +674,27 @@ pub(super) fn in_order(index: &Expr, loops: &[HashSet<String>]) -> bool {
 const HOT: &str = "__sf_hot";
 const COLD: &str = "__sf_cold";
 
-fn part_name(var: &str, hot: bool) -> String {
+fn part_name(var: &str, hot: bool) -> Name {
     let part = if hot { HOT } else { COLD };
     match var.strip_suffix(VAR_NAME_EXTENSION) {
-        Some(start) => format!("{start}{part}{VAR_NAME_EXTENSION}"),
-        None => format!("{var}{part}"),
+        Some(start) => format!("{start}{part}{VAR_NAME_EXTENSION}").into(),
+        None => format!("{var}{part}").into(),
     }
 }
 
 /// The structs of the two parts and their lists' functions, made if they aren't yet: the parts'
 /// names, the fields kept apart first.
-fn parts(def: &StructDef, hot: &HashSet<String>, made: &mut HashMap<String, String>, nodes: &mut Vec<IRNode>, functions: &mut Functions, defs: &mut Defs) -> Option<[String; 2]> {
+fn parts(def: &StructDef, hot: &HashSet<Name>, made: &mut HashMap<Name, Name>, nodes: &mut Vec<IRNode>, functions: &mut Functions, defs: &mut Defs) -> Option<[String; 2]> {
     let key = format!("{} {}", def.name, def.fields.iter().filter(|f| hot.contains(&f.name)).map(|f| f.name.as_str()).collect::<Vec<_>>().join(" "));
     let number = made.len();
-    let base = made.entry(key).or_insert_with(|| format!("{}__sf_{number}", def.name)).clone();
+    let base = made.entry(key.into()).or_insert_with(|| format!("{}__sf_{number}", def.name).into()).clone();
     let names = [format!("{base}h"), format!("{base}c")];
     if defs.structs.iter().any(|s| s.name == names[0]) {
         return Some(names);
     }
     for (name, wanted) in names.iter().zip([true, false]) {
         let mut part = def.clone();
-        part.name = name.clone();
+        part.name = name.as_str().into();
         part.fields.retain(|f| hot.contains(&f.name) == wanted);
         // (the biggest first: no room lost between them)
         part.fields.sort_by_key(|f| -bytes(&f.ty).unwrap_or(0));
@@ -707,7 +708,7 @@ fn parts(def: &StructDef, hot: &HashSet<String>, made: &mut HashMap<String, Stri
 fn copied(old: &str, new: &str, nodes: &mut Vec<IRNode>, functions: &mut Functions, defs: &mut Defs) -> Option<()> {
     let (list, other) = (format!("List<{old}>"), format!("List<{new}>"));
     let mut whole = defs.structs.iter().find(|s| s.name == list)?.clone();
-    let names = Renamed { old: old.to_string(), new: new.to_string(), marked: (format!("{}{list}", list.len()), format!("{}{other}", other.len())), list, other };
+    let names = Renamed { old: old.into(), new: new.into(), marked: (format!("{}{list}", list.len()).into(), format!("{}{other}", other.len()).into()), list: list.into(), other: other.into() };
     whole.name = names.other.clone();
     whole.fields.iter_mut().for_each(|f| names.ty(&mut f.ty));
     defs.structs.push(whole);
@@ -718,15 +719,15 @@ fn copied(old: &str, new: &str, nodes: &mut Vec<IRNode>, functions: &mut Functio
     }
     let impls: Vec<_> = defs.impls.iter().filter(|(s, _, _)| *s == names.list).cloned().collect();
     defs.impls.extend(impls.into_iter().map(|(_, of, at)| (names.other.clone(), of, at)));
-    let kept: Vec<_> = functions.iter().filter(|(f, _)| f.contains(&names.marked.0)).map(|(f, s)| (f.clone(), s.clone())).collect();
+    let kept: Vec<_> = functions.iter().filter(|(f, _)| f.contains(names.marked.0.as_str())).map(|(f, s)| (f.clone(), s.clone())).collect();
     for (mut f, (mut params, mut returns)) in kept {
         names.name(&mut f);
         params.iter_mut().for_each(|(_, ty)| names.ty(ty));
         names.ty(&mut returns);
         functions.insert(f, (params, returns));
     }
-    let bodies: Vec<IRNode> = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if name.contains(&names.marked.0))).cloned().collect();
-    let borrowed: Vec<String> = defs.borrowed.iter().filter(|v| v.contains(&names.marked.0)).cloned().collect();
+    let bodies: Vec<IRNode> = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if name.contains(names.marked.0.as_str()))).cloned().collect();
+    let borrowed: Vec<Name> = defs.borrowed.iter().filter(|v| v.contains(names.marked.0.as_str())).cloned().collect();
     for mut v in borrowed {
         names.name(&mut v);
         defs.borrowed.insert(v);
@@ -740,25 +741,25 @@ fn copied(old: &str, new: &str, nodes: &mut Vec<IRNode>, functions: &mut Functio
 
 /// The names that change in a list's functions copied for another struct.
 struct Renamed {
-    old: String,
-    new: String,
-    list: String,
-    other: String,
+    old: Name,
+    new: Name,
+    list: Name,
+    other: Name,
     /// the list's name as its functions' names have it, after how long it is
-    marked: (String, String),
+    marked: (Name, Name),
 }
 
 impl Renamed {
-    fn name(&self, name: &mut String) {
-        if name.contains(&self.marked.0) {
-            *name = name.replace(&self.marked.0, &self.marked.1);
+    fn name(&self, name: &mut Name) {
+        if name.contains(self.marked.0.as_str()) {
+            *name = name.replace(&*self.marked.0, &self.marked.1).into();
         }
     }
 
     fn ty(&self, ty: &mut Type) {
         match ty {
             Type::Struct(s) if *s == self.old => *s = self.new.clone(),
-            Type::Struct(s) if s.contains(&self.list) => *s = s.replace(&self.list, &self.other),
+            Type::Struct(s) if s.contains(&*self.list) => *s = s.replace(&*self.list, &self.other).into(),
             Type::Pointer(t) | Type::Cell(t) | Type::Array(t, _) | Type::Vector(t, _) => self.ty(t),
             Type::Function(params, returns) => {
                 params.iter_mut().for_each(|t| self.ty(t));
@@ -842,12 +843,12 @@ impl Renamed {
 /// The function's statements with its lists in two parts.
 struct Split<'a> {
     lists: &'a Lists<'a>,
-    hot: &'a HashSet<String>,
+    hot: &'a HashSet<Name>,
     parts: &'a [String; 2],
-    function: String,
+    function: Name,
     temps: usize,
     /// see `Lists::wanted`
-    wanted: HashSet<String>,
+    wanted: HashSet<Name>,
 }
 
 impl Split<'_> {
@@ -857,7 +858,7 @@ impl Split<'_> {
             *args = std::mem::take(args)
                 .into_iter()
                 .flat_map(|a| match a {
-                    Expr::Variable(v) if self.lists.lists.contains(&v) => vec![Expr::Variable(part_name(&v, true)), Expr::Variable(part_name(&v, false))],
+                    Expr::Variable(v) if self.lists.lists.contains(&v) => vec![Expr::Variable(part_name(&v, true).into()), Expr::Variable(part_name(&v, false).into())],
                     a => vec![a],
                 })
                 .collect();
@@ -870,7 +871,7 @@ impl Split<'_> {
                 let hot = self.hot.contains(field);
                 match &mut **base {
                     Expr::Variable(r) if self.lists.records.contains(r) => {
-                        *r = part_name(r, hot);
+                        *r = part_name(r, hot).into();
                         return;
                     }
                     Expr::Unary { op: Token::Star, expr } => {
@@ -878,7 +879,7 @@ impl Split<'_> {
                             && let Expr::Variable(l) = &mut **left
                             && self.lists.lists.contains(l)
                         {
-                            *l = part_name(l, hot);
+                            *l = part_name(l, hot).into();
                             self.expr(right);
                             return;
                         }
@@ -890,7 +891,7 @@ impl Split<'_> {
                 if let [Expr::Variable(v)] = &mut args[..]
                     && self.lists.lists.contains(v)
                 {
-                    *v = part_name(v, true);
+                    *v = part_name(v, true).into();
                     return;
                 }
             }
@@ -920,35 +921,35 @@ impl Split<'_> {
                     }
                     for (hot, part) in [(true, &self.parts[0]), (false, &self.parts[1])] {
                         let ty = if element(&l.ty).is_some() { list_of(part) } else { l.ty.clone() };
-                        kept.push(Local { name: part_name(&l.name, hot), ty, init: None, data: None });
+                        kept.push(Local { name: part_name(&l.name, hot).into(), ty, init: None, data: None });
                     }
                 }
                 out.push(IRNode::VarDecl(kept));
             }
             IRNode::Assign { name, value } if lists.ours(&name) => {
                 for hot in [true, false] {
-                    if lists.records.contains(&name) && !self.wanted.contains(&part_name(&name, hot)) {
+                    if lists.records.contains(&name) && !self.wanted.contains(part_name(&name, hot).as_str()) {
                         continue;
                     }
                     let mut value = value.clone();
                     match &mut value {
-                        Expr::Variable(v) => *v = part_name(v, hot),
+                        Expr::Variable(v) => *v = part_name(v, hot).into(),
                         Expr::Unary { expr, .. } => {
                             if let Expr::Binary { left, right, .. } = &mut **expr {
                                 if let Expr::Variable(l) = &mut **left {
-                                    *l = part_name(l, hot);
+                                    *l = part_name(l, hot).into();
                                 }
                                 self.expr(right);
                             }
                         }
                         _ => {}
                     }
-                    out.push(IRNode::Assign { name: part_name(&name, hot), value });
+                    out.push(IRNode::Assign { name: part_name(&name, hot).into(), value });
                 }
             }
             IRNode::Eval(Expr::Method { receiver, method, args }) if matches!(&*receiver, Expr::Variable(v) if lists.lists.contains(v)) => {
                 let Expr::Variable(list) = &*receiver else { unreachable!("a list's variable") };
-                let on = |hot: bool, args: Vec<Expr>| IRNode::Eval(Expr::Method { receiver: Part::new(Expr::Variable(part_name(list, hot))), method: method.clone(), args });
+                let on = |hot: bool, args: Vec<Expr>| IRNode::Eval(Expr::Method { receiver: Part::new(Expr::Variable(part_name(list, hot).into())), method: method.clone(), args });
                 let Some(Expr::StructLit { fields, at, .. }) = args.first() else {
                     out.push(on(true, args.clone()));
                     out.push(on(false, args));
@@ -956,7 +957,7 @@ impl Split<'_> {
                 };
                 // (each value worked out in the order written, where it could matter)
                 let plain = fields.iter().all(|(_, e)| plain(e));
-                let mut given: [Vec<(Option<String>, Expr)>; 2] = [Vec::new(), Vec::new()];
+                let mut given: [Vec<(Option<Name>, Expr)>; 2] = [Vec::new(), Vec::new()];
                 let mut next = 0;
                 for (name, value) in fields {
                     let i = name.as_ref().and_then(|n| lists.strukt.fields.iter().position(|f| f.name == *n)).unwrap_or(next);
@@ -967,14 +968,14 @@ impl Split<'_> {
                     if !plain {
                         self.temps += 1;
                         let temp = format!("{}_.field{}{VAR_NAME_EXTENSION}", self.function, self.temps);
-                        out.push(IRNode::VarDecl(vec![Local { name: temp.clone(), ty: field.ty.clone(), init: None, data: None }]));
-                        out.push(IRNode::Assign { name: temp.clone(), value });
-                        value = Expr::Variable(temp);
+                        out.push(IRNode::VarDecl(vec![Local { name: temp.as_str().into(), ty: field.ty.clone(), init: None, data: None }]));
+                        out.push(IRNode::Assign { name: temp.as_str().into(), value });
+                        value = Expr::Variable(temp.into());
                     }
                     given[usize::from(!self.hot.contains(&field.name))].push((Some(field.name.clone()), value));
                 }
                 for ((hot, part), fields) in [(true, &self.parts[0]), (false, &self.parts[1])].into_iter().zip(given) {
-                    out.push(on(hot, vec![Expr::StructLit { name: Some(part.clone()), fields, call: false, at: *at, heap: Heap::No }]));
+                    out.push(on(hot, vec![Expr::StructLit { name: Some(part.as_str().into()), fields, call: false, at: *at, heap: Heap::No }]));
                 }
             }
             IRNode::Loop { mut cond, body, step } => {

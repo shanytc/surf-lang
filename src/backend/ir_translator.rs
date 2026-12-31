@@ -1,3 +1,4 @@
+use crate::frontend::names::Name;
 use crate::fast::HashMap;
 use crate::backend::dialect::{Dialect, Syntax};
 use crate::backend::target::{Os, Target};
@@ -214,7 +215,7 @@ impl IRTranslator {
     /// Generate 32-bit Windows assembly that assembles into an object file.
     pub fn translate(
         nodes: &[IRNode],
-        functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
+        functions: &HashMap<Name, (Vec<(Name, Type)>, Type)>,
         backend: Backend) -> (String, Vec<String>) {
         Self::translate_for(nodes, functions, backend, Target::WINDOWS_X86, Format::Object)
     }
@@ -223,7 +224,7 @@ impl IRTranslator {
     /// Panics if the combination isn't supported (see `Backend::supports`).
     pub fn translate_for(
         nodes: &[IRNode],
-        functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
+        functions: &HashMap<Name, (Vec<(Name, Type)>, Type)>,
         backend: Backend,
         target: Target,
         format: Format) -> (String, Vec<String>) {
@@ -233,7 +234,7 @@ impl IRTranslator {
     /// Like `translate_for`, optimized as much as `opt` says.
     pub fn translate_opt(
         nodes: &[IRNode],
-        functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
+        functions: &HashMap<Name, (Vec<(Name, Type)>, Type)>,
         backend: Backend,
         target: Target,
         format: Format,
@@ -244,7 +245,7 @@ impl IRTranslator {
     /// Like `translate_opt`, for a CPU with the instruction sets of `cpu`.
     pub fn translate_cpu(
         nodes: &[IRNode],
-        functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
+        functions: &HashMap<Name, (Vec<(Name, Type)>, Type)>,
         backend: Backend,
         target: Target,
         format: Format,
@@ -257,7 +258,7 @@ impl IRTranslator {
     /// without its body: it's to be read again, whole (see `preprocess::Options`).
     pub fn translate_all(
         nodes: Vec<IRNode>,
-        functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
+        functions: &HashMap<Name, (Vec<(Name, Type)>, Type)>,
         backend: Backend,
         target: Target,
         format: Format,
@@ -269,7 +270,7 @@ impl IRTranslator {
         }
         // (the runtime's functions made ahead: all of them, see `ready`)
         let making = crate::ready::making();
-        let mut varying: crate::fast::HashSet<String> = Default::default();
+        let mut varying: crate::fast::HashSet<Name> = Default::default();
         let others = if making {
             nodes.retain(|n| !matches!(n, IRNode::Function { body, .. } if crate::frontend::optimize::called_without(body).is_some()));
             varying = crate::frontend::optimize::told_of_floats(&nodes);
@@ -279,7 +280,7 @@ impl IRTranslator {
         };
         crate::fast::done("what's used found");
         // (the libraries' choices between speed and size made: see `optimize::speed`)
-        let shared = crate::frontend::runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| functions.contains_key(&format!("{start}exp")));
+        let shared = crate::frontend::runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| functions.contains_key(format!("{start}exp").as_str()));
         // (its math functions for CPUs with AVX2 and FMA too, unless the program is made to be small:
         // see `by_cpu`)
         let twice = if target.is_64_bit() && cpu == Cpu::Any && opt >= Opt::O1 && opt != Opt::Os && shared.is_none() {

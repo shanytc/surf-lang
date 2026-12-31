@@ -14,6 +14,7 @@
 //! None of the three takes anything for granted that the program doesn't see to: what's asked about the start is a comparison of the
 //! counter, which only goes up, with something that stays as it is; `m` may be anything up to where the answers change (below the
 //! start too: there are no rounds between then); and the last loop is the whole loop.
+use crate::frontend::names::Name;
 use super::ast::Part;
 use super::list_loops::{INDEX_OF, declared, param};
 use super::lower::{COPY, INDEX, NONNULL, ZERO};
@@ -82,7 +83,7 @@ pub fn edges(nodes: &mut [IRNode]) {
                         taken.insert(v.clone());
                     }
                 });
-                let mut given: HashMap<String, Vec<Expr>> = HashMap::default();
+                let mut given: HashMap<Name, Vec<Expr>> = HashMap::default();
                 all_given(body, &mut given);
                 let ints = ints(name, params, body, &given, &taken);
                 // (given a value as they're declared: none reads the 0 they'd have before that)
@@ -109,7 +110,7 @@ fn asks(nodes: &[IRNode]) -> bool {
 }
 
 /// What each variable is given, wherever it is in `nodes`.
-fn all_given(nodes: &[IRNode], given: &mut HashMap<String, Vec<Expr>>) {
+fn all_given(nodes: &[IRNode], given: &mut HashMap<Name, Vec<Expr>>) {
     for node in nodes {
         match node {
             IRNode::Assign { name, value } => given.entry(name.clone()).or_default().push(value.clone()),
@@ -134,7 +135,7 @@ fn all_given(nodes: &[IRNode], given: &mut HashMap<String, Vec<Expr>>) {
 }
 
 /// The variables of `nodes` declared with a number.
-fn with_a_number(nodes: &[IRNode], all: &mut HashSet<String>) {
+fn with_a_number(nodes: &[IRNode], all: &mut HashSet<Name>) {
     for node in nodes {
         match node {
             IRNode::VarDecl(locals) => all.extend(locals.iter().filter(|l| l.init.is_some()).map(|l| l.name.clone())),
@@ -153,7 +154,7 @@ fn with_a_number(nodes: &[IRNode], all: &mut HashSet<String>) {
 
 /// The function's own variables that are ints, whose address nothing takes: those declared as one, or without a type and only given
 /// what's made of ints.
-fn ints(function: &str, params: &[(String, Type)], body: &[IRNode], given: &HashMap<String, Vec<Expr>>, taken: &HashSet<String>) -> HashSet<String> {
+fn ints(function: &str, params: &[(Name, Type)], body: &[IRNode], given: &HashMap<Name, Vec<Expr>>, taken: &HashSet<Name>) -> HashSet<Name> {
     fn locals<'n>(nodes: &'n [IRNode], all: &mut Vec<&'n Local>) {
         for node in nodes {
             match node {
@@ -172,9 +173,9 @@ fn ints(function: &str, params: &[(String, Type)], body: &[IRNode], given: &Hash
     }
     let mut all = Vec::new();
     locals(body, &mut all);
-    let mut sure: HashSet<String> = params.iter().filter(|(_, ty)| *ty == Type::Int).map(|(p, _)| param(function, p)).collect();
+    let mut sure: HashSet<Name> = params.iter().filter(|(_, ty)| *ty == Type::Int).map(|(p, _)| param(function, p)).map(Name::from).collect();
     sure.extend(all.iter().filter(|l| l.ty == Type::Int).map(|l| l.name.clone()));
-    let mut maybe: HashSet<String> = all.iter().filter(|l| l.ty == Type::Infer && l.data.is_none() && given.contains_key(&l.name)).map(|l| l.name.clone()).collect();
+    let mut maybe: HashSet<Name> = all.iter().filter(|l| l.ty == Type::Infer && l.data.is_none() && given.contains_key(&l.name)).map(|l| l.name.clone()).collect();
     maybe.retain(|v| !sure.contains(v));
     // (declared twice, once as something else)
     for l in &all {
@@ -184,7 +185,7 @@ fn ints(function: &str, params: &[(String, Type)], body: &[IRNode], given: &Hash
         }
     }
     loop {
-        let not: Vec<String> = maybe.iter().filter(|v| !given[*v].iter().all(|e| {
+        let not: Vec<Name> = maybe.iter().filter(|v| !given[*v].iter().all(|e| {
             let int = |v: &str| sure.contains(v) || maybe.contains(v);
             is_int(e, &int) || is_remainder(e, &int)
         })).cloned().collect();
@@ -224,7 +225,7 @@ fn int(c: i64) -> Expr {
 }
 
 fn variable(name: &str) -> Expr {
-    Expr::Variable(name.to_string())
+    Expr::Variable(name.into())
 }
 
 fn binary(left: Expr, op: Token, right: Expr) -> Expr {
@@ -255,11 +256,11 @@ struct Between {
 }
 
 struct Edges {
-    function: String,
-    ints: HashSet<String>,
-    given: HashMap<String, Vec<Expr>>,
+    function: Name,
+    ints: HashSet<Name>,
+    given: HashMap<Name, Vec<Expr>>,
     /// the variables that have what they're given from where they're declared on
-    settled: HashSet<String>,
+    settled: HashSet<Name>,
     made: usize,
 }
 
@@ -269,7 +270,7 @@ struct Asked<'a> {
     counter: &'a str,
     limit: &'a Expr,
     /// what its rounds change
-    changed: HashSet<String>,
+    changed: HashSet<Name>,
     /// the least the counter starts from, if that's known
     start: Option<i64>,
 }
@@ -332,7 +333,7 @@ impl Edges {
         if !on || !self.ints.contains(counter) || given.get(counter).map(Vec::len) != Some(1) {
             return None;
         }
-        let mut changed: HashSet<String> = given.into_keys().collect();
+        let mut changed: HashSet<Name> = given.into_keys().collect();
         declared(body, &mut changed);
         if !self.ints_only(limit, &changed) || !plain(body, 0) {
             return None;
@@ -390,17 +391,17 @@ impl Edges {
         if !between.below.is_empty() {
             self.made += 1;
             let m = format!("{}{BETWEEN}{}{}", self.function, self.made, crate::shared::VAR_NAME_EXTENSION);
-            let give = |value: Expr| IRNode::Assign { name: m.clone(), value };
+            let give = |value: Expr| IRNode::Assign { name: m.as_str().into(), value };
             let pick = |cond: Expr, then: Expr, otherwise: Expr| Expr::Ternary { cond: Part::new(cond), then: Part::new(then), otherwise: Part::new(otherwise) };
-            all.push(IRNode::VarDecl(vec![Local { name: m.clone(), ty: Type::Int, init: None, data: None }]));
+            all.push(IRNode::VarDecl(vec![Local { name: m.as_str().into(), ty: Type::Int, init: None, data: None }]));
             all.push(give(limit.clone()));
-            let mut seen: Vec<String> = Vec::new();
+            let mut seen: Vec<Name> = Vec::new();
             for (e, by) in &between.below {
                 let shown = format!("{e:?} {by}");
-                if seen.contains(&shown) {
+                if seen.contains(&Name::from(&shown)) {
                     continue;
                 }
-                seen.push(shown);
+                seen.push(shown.into());
                 let least = |to: Expr| pick(binary(to.clone(), Token::Less, variable(&m)), to, variable(&m));
                 all.push(give(match (by, number(e)) {
                     (0, _) => least(e.clone()),
@@ -424,7 +425,7 @@ impl Edges {
                         if *op != Token::Less {
                             return None;
                         }
-                        let on = IRNode::Assign { name: counter.to_string(), value: (**end).clone() };
+                        let on = IRNode::Assign { name: counter.into(), value: (**end).clone() };
                         IRNode::If { cond: middle_cond.clone(), then_branch: vec![on], else_branch: None }
                     }
                 };
@@ -456,7 +457,7 @@ impl Edges {
     /// out of it, to be done before the loop (if it has a round). And those that are the counter and a number put where they're read.
     fn taken_out(&self, counter: &str, body: &mut Vec<IRNode>) -> Vec<IRNode> {
         let mut changed = given_in(body, &[]);
-        changed.insert(counter.to_string());
+        changed.insert(counter.into());
         let mut given = HashMap::default();
         all_given(body, &mut given);
         let mut own = HashSet::default();
@@ -505,17 +506,17 @@ impl Edges {
     }
 
     /// Whether `e` is an int that stays the same where the variables of `changed` change.
-    fn ints_only(&self, e: &Expr, changed: &HashSet<String>) -> bool {
+    fn ints_only(&self, e: &Expr, changed: &HashSet<Name>) -> bool {
         is_int(e, &|v| self.ints.contains(v) && !changed.contains(v))
     }
 }
 
 /// What the rounds of a loop change.
-fn given_in(body: &[IRNode], step: &[IRNode]) -> HashSet<String> {
+fn given_in(body: &[IRNode], step: &[IRNode]) -> HashSet<Name> {
     let mut given = HashMap::default();
     all_given(body, &mut given);
     all_given(step, &mut given);
-    let mut changed: HashSet<String> = given.into_keys().collect();
+    let mut changed: HashSet<Name> = given.into_keys().collect();
     declared(body, &mut changed);
     changed
 }
@@ -686,7 +687,7 @@ impl Asked<'_> {
     fn is_late(&self, e: &Expr) -> bool {
         let names = |e: &Expr| {
             let mut all = HashSet::default();
-            fn look(edges: &Edges, e: &Expr, all: &mut HashSet<String>) {
+            fn look(edges: &Edges, e: &Expr, all: &mut HashSet<Name>) {
                 match edges.origin(e) {
                     Expr::Variable(v) => {
                         all.insert(v.clone());

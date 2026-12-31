@@ -112,7 +112,7 @@ fn at_once(same: &Same, loops: Vec<IRNode>) -> IRNode {
     let there = |p: &Expr| binary(p.clone(), Token::BangEqual, int(0));
     let some = binary(same.i.clone(), Token::Less, same.n.clone());
     // (what's left as an unsigned number: from far below 0, more than an int holds)
-    let more = Expr::Call { name: "__sf_u32_less".to_string(), args: vec![alike(same, int(16)), left(same)] };
+    let more = Expr::Call { name: ("__sf_u32_less").into(), args: vec![alike(same, int(16)), left(same)] };
     let whole = vec![some, there(&same.a), there(&same.b), in_page(&same.a, same), in_page(&same.b, same), binary(more, Token::EqualEqual, int(0))];
     IRNode::If { cond: all(whole), then_branch: vec![IRNode::Assign { name: counter.clone(), value: same.n.clone() }], else_branch: Some(loops) }
 }
@@ -228,7 +228,7 @@ fn left(same: &Same) -> Expr {
 
 /// How many of the next sixteen are the same, or `most` if that's less.
 fn alike(same: &Same, most: Expr) -> Expr {
-    Expr::Call { name: ALIKE.to_string(), args: vec![place(&same.a, same), place(&same.b, same), most] }
+    Expr::Call { name: ALIKE.into(), args: vec![place(&same.a, same), place(&same.b, same), most] }
 }
 
 /// Whether the sixteen bytes there are in one page: 16 further on isn't in the first 16 of the next

@@ -7,6 +7,7 @@
 //! that only add or look; what isn't seen here (a lambda, a trait's method, a thread, a destructor); and the
 //! program's functions that do any of these, or call one that does.
 
+use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
 
 use super::ast::{Expr, PrintArg};
@@ -20,17 +21,17 @@ use super::types::{MethodTarget, Ty, Types};
 /// others see it in the list, see `Defs::borrowed`).
 #[derive(Default)]
 pub struct Loans {
-    pub lent: HashSet<String>,
-    pub kept: HashSet<String>,
+    pub lent: HashSet<Name>,
+    pub kept: HashSet<Name>,
 }
 
 /// One loop with a variable to decide on.
 struct Found {
-    var: String,
+    var: Name,
     /// a string, in the list the loop goes through
     text: bool,
     noisy: bool,
-    calls: Vec<String>,
+    calls: Vec<Name>,
 }
 
 /// See the module. (`nodes` as they're about to be lowered, `types` what's known of them.)
@@ -49,7 +50,7 @@ pub fn loans(nodes: &[IRNode], types: &Types, defs: &Defs) -> Loans {
     let functions: HashSet<&str> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.as_str()) } else { None }).collect();
     let quiet = quiet(found.iter().filter(|f| !f.noisy).flat_map(|f| f.calls.iter().cloned()).collect(), nodes, types, defs);
     let quiet = crate::incremental::settle_functions("quiet", quiet);
-    let is_quiet = |name: &String| quiet.contains(name) || !functions.contains(name.as_str()) && crate::incremental::stub_is("quiet", name).is_none() && !stirs(name);
+    let is_quiet = |name: &Name| quiet.contains(name.as_str()) || !functions.contains(name.as_str()) && crate::incremental::stub_is("quiet", name).is_none() && !stirs(name);
 
     let mut loans = Loans::default();
     for f in found {
@@ -65,11 +66,11 @@ pub fn loans(nodes: &[IRNode], types: &Types, defs: &Defs) -> Loans {
 
 /// The functions among `to_see`, and those they call, that can't take anything out of a list: each by its own code, then by
 /// what it calls.
-pub fn quiet(mut to_see: Vec<String>, nodes: &[IRNode], types: &Types, defs: &Defs) -> HashSet<String> {
+pub fn quiet(mut to_see: Vec<Name>, nodes: &[IRNode], types: &Types, defs: &Defs) -> HashSet<Name> {
     let look = Look { types, defs };
     let functions: HashMap<&str, &[IRNode]> = nodes.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n { Some((name.as_str(), &body[..])) } else { None }).collect();
-    let mut quiet: HashMap<String, bool> = HashMap::default();
-    let mut callers: HashMap<String, Vec<String>> = HashMap::default();
+    let mut quiet: HashMap<Name, bool> = HashMap::default();
+    let mut callers: HashMap<Name, Vec<Name>> = HashMap::default();
     while let Some(name) = to_see.pop() {
         if quiet.contains_key(&name) {
             continue;
@@ -98,7 +99,7 @@ pub fn quiet(mut to_see: Vec<String>, nodes: &[IRNode], types: &Types, defs: &De
             }
         }
     }
-    let mut noisy: Vec<String> = quiet.iter().filter(|(_, quiet)| !**quiet).map(|(name, _)| name.clone()).collect();
+    let mut noisy: Vec<Name> = quiet.iter().filter(|(_, quiet)| !**quiet).map(|(name, _)| name.clone()).collect();
     while let Some(name) = noisy.pop() {
         for caller in callers.remove(&name).unwrap_or_default() {
             if quiet.insert(caller.clone(), false) == Some(true) {
@@ -131,7 +132,7 @@ const PUTS: &[&str] = &["add", "insert", "put", "set", "__setitem__", "setdefaul
 #[derive(Default)]
 struct Seen {
     noisy: bool,
-    calls: Vec<String>,
+    calls: Vec<Name>,
 }
 
 struct Look<'a> {
@@ -273,7 +274,7 @@ impl Look<'_> {
         if matches!(name, "str" | "repr" | "format") || name.starts_with("__sf_to_string") || name.starts_with("__sf_format") {
             args.iter().for_each(|a| self.shown(a, seen));
         }
-        seen.calls.push(name.to_string());
+        seen.calls.push(name.into());
     }
 
     fn expr(&self, e: &Expr, seen: &mut Seen) {
@@ -282,7 +283,7 @@ impl Look<'_> {
         }
         match e {
             Expr::Call { name, args } => self.call(name, args, seen),
-            Expr::StructLit { name, call: true, .. } => match name.as_ref().and_then(|n| self.defs.methods.get(&(n.clone(), structs::CONSTRUCTOR.to_string()))) {
+            Expr::StructLit { name, call: true, .. } => match name.as_ref().and_then(|n| self.defs.methods.get(&(n.clone(), structs::CONSTRUCTOR.into()))) {
                 Some(made) => seen.calls.push(made.function.clone()),
                 None => seen.noisy |= name.is_none(),
             },
@@ -324,7 +325,7 @@ impl Look<'_> {
         }
         match self.types.method_target(of, method) {
             MethodTarget::Struct { strukt, method } if !self.defs.is_polymorphic(&strukt) => seen.calls.push(method.function.clone()),
-            MethodTarget::Function(name) | MethodTarget::Array(name) => seen.calls.push(name),
+            MethodTarget::Function(name) | MethodTarget::Array(name) => seen.calls.push(name.into()),
             MethodTarget::Float | MethodTarget::Len | MethodTarget::Text(_) | MethodTarget::Enum(_) => {}
             _ => seen.noisy = true,
         }

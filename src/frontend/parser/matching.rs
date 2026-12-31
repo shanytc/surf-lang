@@ -20,6 +20,7 @@
 //! cases are a chain too when each ends by leaving; when one falls into the next, the case to
 //! start at is found first (a number), and each case runs if it's at or after that one.
 
+use crate::frontend::names::Name;
 use super::*;
 use crate::frontend::structs;
 
@@ -49,8 +50,8 @@ impl Style {
 #[derive(Debug, Default)]
 struct Pat {
     cond: Option<Expr>,
-    binds: Vec<(String, Expr)>,
-    covers: Vec<String>,
+    binds: Vec<(Name, Expr)>,
+    covers: Vec<Name>,
     all: bool,
 }
 
@@ -87,12 +88,12 @@ fn not(e: Expr) -> Expr {
 }
 
 /// The statements giving a pattern's names their values.
-fn bound(binds: Vec<(String, Expr)>) -> Vec<IRNode> {
+fn bound(binds: Vec<(Name, Expr)>) -> Vec<IRNode> {
     binds.into_iter().flat_map(|(var, value)| [IRNode::VarDecl(vec![local(&var, None)]), assign(&var, value)]).collect()
 }
 
 /// `e` with a pattern's names standing for their values in it.
-fn binding(binds: &[(String, Expr)], e: Expr) -> Expr {
+fn binding(binds: &[(Name, Expr)], e: Expr) -> Expr {
     binds.iter().rev().fold(e, |body, (var, value)| Expr::Bind { name: var.clone(), value: Part::new(value.clone()), body: Part::new(body) })
 }
 
@@ -100,7 +101,7 @@ fn binding(binds: &[(String, Expr)], e: Expr) -> Expr {
 /// statements before its value (a block's), and its value.
 struct ValueArm {
     cond: Option<Expr>,
-    binds: Vec<(String, Expr)>,
+    binds: Vec<(Name, Expr)>,
     guard: Option<Expr>,
     before: Vec<IRNode>,
     value: Expr,
@@ -123,8 +124,8 @@ impl Parser {
         {
             let span = self.cur_span;
             self.advance();
-            let mut pat = Pat::when(Expr::Field { base: Part::new(subject.clone()), field: structs::variant_test(structs::SOME) });
-            pat.binds = self.bind(&name, span, Expr::Field { base: Part::new(subject.clone()), field: structs::VALUE.to_string() });
+            let mut pat = Pat::when(Expr::Field { base: Part::new(subject.clone()), field: structs::variant_test(structs::SOME).into() });
+            pat.binds = self.bind(&name, span, Expr::Field { base: Part::new(subject.clone()), field: structs::VALUE.into() });
             return Ok(pat);
         }
         self.patterns(subject, Style::Rust)
@@ -149,7 +150,7 @@ impl Parser {
     fn if_let_in_scope(&mut self) -> PResult<Vec<IRNode>> {
         let last = std::mem::take(&mut self.last);
         let kept = self.hidden("on");
-        let subject = Expr::Variable(kept.clone());
+        let subject = Expr::Variable(kept.as_str().into());
         let pat = self.let_pattern(&subject)?;
         self.expect(Token::Assign, "`=` and the value to look at")?;
         let value = self.parse_logic()?;
@@ -185,7 +186,7 @@ impl Parser {
 
     /// `while let Some(x) = next() { ... }`: around again for as long as the value fits the
     /// pattern. The current token is `while`.
-    pub(super) fn parse_while_let(&mut self, label: Option<String>) -> PResult<Vec<IRNode>> {
+    pub(super) fn parse_while_let(&mut self, label: Option<Name>) -> PResult<Vec<IRNode>> {
         self.advance(); // `while`
         self.advance(); // `let`
         self.push_scope();
@@ -194,9 +195,9 @@ impl Parser {
         parsed
     }
 
-    fn while_let_in_scope(&mut self, label: Option<String>) -> PResult<Vec<IRNode>> {
+    fn while_let_in_scope(&mut self, label: Option<Name>) -> PResult<Vec<IRNode>> {
         let kept = self.hidden("on");
-        let subject = Expr::Variable(kept.clone());
+        let subject = Expr::Variable(kept.as_str().into());
         let pat = self.let_pattern(&subject)?;
         self.expect(Token::Assign, "`=` and the value to look at")?;
         let value = self.parse_logic()?;
@@ -239,7 +240,7 @@ impl Parser {
         }
         self.advance(); // `let`
         let kept = self.hidden("on");
-        let subject = Expr::Variable(kept.clone());
+        let subject = Expr::Variable(kept.as_str().into());
         let pat = self.let_pattern(&subject)?;
         self.expect(Token::Assign, "`=` and the value to look at")?;
         let value = self.parse_logic()?;
@@ -308,7 +309,7 @@ impl Parser {
     /// The start of a `match`, `switch` or `when`: which kind it is, the value it chooses by (a
     /// variable: the hidden one that keeps it, with what to keep there, unless it's one
     /// already), and where the keyword and the value are written.
-    fn match_head(&mut self) -> PResult<(Style, Expr, Option<(String, Expr)>, Span)> {
+    fn match_head(&mut self) -> PResult<(Style, Expr, Option<(Name, Expr)>, Span)> {
         let keyword = match &self.cur_token {
             Token::Identifier(w) => w.clone(),
             _ => unreachable!("at_match checked"),
@@ -329,7 +330,7 @@ impl Parser {
             Expr::Variable(_) => (style, subject, None, span),
             other => {
                 let kept = self.hidden("on");
-                (style, Expr::Variable(kept.clone()), Some((kept, other)), span)
+                (style, Expr::Variable(kept.as_str().into()), Some((kept.into(), other)), span)
             }
         })
     }
@@ -396,7 +397,7 @@ impl Parser {
 
     /// The value the cases `arms` choose, the last of which is taken if no other is; `kept` is the variable they look
     /// at and its value, if it's not one already.
-    fn arms_value(&mut self, arms: Vec<ValueArm>, kept: Option<(String, Expr)>) -> Expr {
+    fn arms_value(&mut self, arms: Vec<ValueArm>, kept: Option<(Name, Expr)>) -> Expr {
         if arms.iter().all(|a| a.before.is_empty()) {
             // (the last case is what's left when no other is taken)
             let mut chain: Option<Expr> = None;
@@ -434,11 +435,11 @@ impl Parser {
             .collect();
         out.extend(self.arms_chain(arms, true));
         self.hoisted.extend(out);
-        Expr::Variable(result)
+        Expr::Variable(result.into())
     }
 
     /// One case of a `match` used as a value.
-    fn value_arm(&mut self, subject: &Expr, style: Style) -> PResult<(ValueArm, Vec<String>, bool)> {
+    fn value_arm(&mut self, subject: &Expr, style: Style) -> PResult<(ValueArm, Vec<Name>, bool)> {
         let pat = match style {
             Style::Kotlin if self.at_keyword("else") => {
                 self.advance();
@@ -515,10 +516,10 @@ impl Parser {
             self.advance(); // `if`
             self.advance(); // `let`
             let on = self.hidden("on");
-            let pat = self.let_pattern(&Expr::Variable(on.clone()))?;
+            let pat = self.let_pattern(&Expr::Variable(on.as_str().into()))?;
             self.expect(Token::Assign, "`=` and the value to look at")?;
             let value = self.parse_logic()?;
-            kept = Some((on, value));
+            kept = Some((on.into(), value));
             (pat.cond, pat.binds, Vec::new())
         } else {
             self.advance(); // `if`
@@ -604,7 +605,7 @@ impl Parser {
                         .label(whole, "ends without a value")
                         .help("end it with the value, without a `;`: `{ let n = f(); n * 2 }`"));
                 }
-                _ => String::new(),
+                _ => String::new().into(),
             };
             // Java's `yield value;`
             if word == "yield" && self.lookup("yield").is_none() {
@@ -642,7 +643,7 @@ impl Parser {
     /// The cases of a `match` (Rust's, Python's) or a `when` on `subject`: each one's pattern,
     /// condition and body; with the enum values they cover between them, and whether one takes
     /// anything.
-    fn match_arms(&mut self, subject: &Expr, style: Style, last: bool) -> PResult<(Vec<Arm>, Vec<String>, bool)> {
+    fn match_arms(&mut self, subject: &Expr, style: Style, last: bool) -> PResult<(Vec<Arm>, Vec<Name>, bool)> {
         let open = self.cur_span;
         // Python: the cases are the lines indented under `match x:`
         let indent = if style == Style::Python {
@@ -702,7 +703,7 @@ impl Parser {
     }
 
     /// One case of a `match` or `when`: its pattern, maybe a condition, and its body.
-    fn match_arm(&mut self, subject: &Expr, style: Style, last: bool) -> PResult<(Arm, Vec<String>, bool)> {
+    fn match_arm(&mut self, subject: &Expr, style: Style, last: bool) -> PResult<(Arm, Vec<Name>, bool)> {
         let pat = if style == Style::Kotlin && self.at_keyword("else") {
             self.advance();
             Pat::anything()
@@ -865,7 +866,7 @@ impl Parser {
                 Some(guard) => body.push(IRNode::If { cond: guard, then_branch: run, else_branch: None }),
                 None => body.extend(run),
             }
-            let untaken = not(Expr::Variable(done.clone()));
+            let untaken = not(Expr::Variable(done.as_str().into()));
             let cond = match (arm.cond, i) {
                 (Some(cond), 0) => cond,
                 (Some(cond), _) => bin(untaken, Token::AndAnd, cond),
@@ -881,7 +882,7 @@ impl Parser {
         let open = self.expect(Token::LBrace, "`{` after the value to switch on")?;
         // each case: the conditions that lead to it (none: `default`), and its statements
         let mut cases: Vec<(Option<Expr>, Vec<IRNode>, bool)> = Vec::new();
-        self.loops.push(Some(SWITCH.to_string()));
+        self.loops.push(Some(SWITCH.into()));
         self.flows.push(Flow::Loop);
         let read = self.switch_cases(subject, style, open, &mut cases);
         self.flows.push(Flow::EndLoop);
@@ -911,7 +912,7 @@ impl Parser {
                     inside.extend(body);
                     break;
                 }
-                let from_here = bin(Expr::Variable(start.clone()), Token::LessEqual, int(i as i64));
+                let from_here = bin(Expr::Variable(start.as_str().into()), Token::LessEqual, int(i as i64));
                 inside.push(IRNode::If { cond: from_here, then_branch: body, else_branch: None });
             }
         } else {
@@ -1056,11 +1057,11 @@ impl Parser {
     }
 
     /// A new variable `name` holding `value`: what a pattern's name is.
-    fn bind(&mut self, name: &str, span: Span, value: Expr) -> Vec<(String, Expr)> {
+    fn bind(&mut self, name: &str, span: Span, value: Expr) -> Vec<(Name, Expr)> {
         let var = self.declare(name, span);
-        self.defs.lent.insert(var.clone());
-        self.vars.insert(var.clone(), VarInfo { source: name.to_string(), declared: Declared::No, readonly: None, span });
-        vec![(var, value)]
+        self.defs.lent.insert(var.as_str().into());
+        self.vars.insert(var.as_str().into(), VarInfo { source: name.into(), declared: Declared::No, readonly: None, span });
+        vec![(var.into(), value)]
     }
 
     /// Whether `name` is a struct's, or a generic one's without its types.
@@ -1133,7 +1134,7 @@ impl Parser {
                 let mut pat = Pat::default();
                 let mut names = 0;
                 while self.cur_token != Token::RParen {
-                    let item = Expr::Field { base: Part::new(subject.clone()), field: format!("_{names}") };
+                    let item = Expr::Field { base: Part::new(subject.clone()), field: format!("_{names}").into() };
                     pat = pat.and(self.patterns(&item, style)?);
                     names += 1;
                     if self.cur_token != Token::Comma {
@@ -1158,19 +1159,19 @@ impl Parser {
                 self.advance();
                 let open = self.cur_span;
                 self.advance();
-                let holds = Expr::Field { base: Part::new(subject.clone()), field: structs::VALUE.to_string() };
+                let holds = Expr::Field { base: Part::new(subject.clone()), field: structs::VALUE.into() };
                 let inner = self.patterns(&holds, style)?;
                 self.expect_closing(Token::RParen, open, "`)`")?;
-                let mut pat = Pat::when(Expr::Field { base: Part::new(subject.clone()), field: structs::variant_test(structs::SOME) });
+                let mut pat = Pat::when(Expr::Field { base: Part::new(subject.clone()), field: structs::variant_test(structs::SOME).into() });
                 if inner.cond.is_none() {
-                    pat.covers.push(structs::SOME.to_string());
+                    pat.covers.push(structs::SOME.into());
                 }
                 Ok(pat.and(inner))
             }
             Token::Identifier(name) if matches!(name.as_str(), "None" | "null" | "nil" | "nullptr") && style.binds() && self.bare_variant(&name).is_none() && self.lookup(&name).is_none() => {
                 self.advance();
-                let mut pat = Pat::when(Expr::Field { base: Part::new(subject.clone()), field: structs::variant_test(structs::NONE) });
-                pat.covers.push(structs::NONE.to_string());
+                let mut pat = Pat::when(Expr::Field { base: Part::new(subject.clone()), field: structs::variant_test(structs::NONE).into() });
+                pat.covers.push(structs::NONE.into());
                 Ok(pat)
             }
             Token::Identifier(name) if style.binds() => {
@@ -1180,13 +1181,13 @@ impl Parser {
                     self.advance();
                     self.advance();
                     let (variant, span) = self.identifier("one of the enum's values")?;
-                    return self.variant_pattern(owner, variant, span, subject, style);
+                    return self.variant_pattern(owner.to_string(), variant.to_string(), span, subject, style);
                 }
                 // `Red`, `Circle(r)`
                 match self.bare_variant(&name) {
                     Some(Ok(owner)) => {
                         self.advance();
-                        return self.variant_pattern(owner, name, start, subject, style);
+                        return self.variant_pattern(owner, name.to_string(), start, subject, style);
                     }
                     Some(Err(owners)) => {
                         // (of several enums, as the copies of a generic one are: the one the
@@ -1200,7 +1201,7 @@ impl Parser {
                         };
                         if let Some(owner) = declared.filter(|owner| owners.contains(owner)) {
                             self.advance();
-                            return self.variant_pattern(owner, name, start, subject, style);
+                            return self.variant_pattern(owner.to_string(), name.to_string(), start, subject, style);
                         }
                         return Err(Diagnostic::error(format!("`{name}` is a value of {}", enums::list_names(&owners)))
                             .label(start, "which one?")
@@ -1270,10 +1271,10 @@ impl Parser {
                 Expr::Variant { variant, args, .. } if args.is_empty() => vec![variant.clone()],
                 Expr::Literal(Literal::String(text)) => vec![text.clone()],
                 // (`true` and `false` between them are every bool)
-                Expr::Cast { expr, ty: Type::Bool } => match **expr {
+                Expr::Cast { expr, ty: Type::Bool } => (match **expr {
                     Expr::Literal(Literal::Int(n)) => vec![if n != 0 { "true" } else { "false" }.to_string()],
                     _ => Vec::new(),
-                },
+                }).into_iter().map(Name::from).collect(),
                 _ => Vec::new(),
             };
             return Ok(Pat { cond: Some(bin(subject.clone(), Token::EqualEqual, low)), covers, ..Pat::default() });
@@ -1294,9 +1295,9 @@ impl Parser {
     /// An enum's value as a pattern, after its name: `Red`; `Circle(r)`, `Rect { w, h: 3 }` with
     /// a pattern for each part of its data (`..` for the rest).
     fn variant_pattern(&mut self, owner: String, variant: String, span: Span, subject: &Expr, style: Style) -> PResult<Pat> {
-        let Some(info) = self.enum_infos.get(&owner).cloned() else { unreachable!("an enum's name") };
+        let Some(info) = self.enum_infos.get(owner.as_str()).cloned() else { unreachable!("an enum's name") };
         let Some((_, data)) = info.variants.iter().find(|(v, _)| *v == variant).cloned() else {
-            let names: Vec<String> = info.variants.iter().map(|(v, _)| v.clone()).collect();
+            let names: Vec<Name> = info.variants.iter().map(|(v, _)| v.clone()).collect();
             let error = Diagnostic::error(format!("`{owner}` has no value `{variant}`")).label(span, "not one of its values");
             return Err(match closest(&variant, &names) {
                 Some(similar) => error.help(format!("a value with a similar name exists: `{similar}`")),
@@ -1304,15 +1305,15 @@ impl Parser {
             });
         };
         let is = if info.has_data() {
-            Expr::Field { base: Part::new(subject.clone()), field: structs::variant_test(&variant) }
+            Expr::Field { base: Part::new(subject.clone()), field: structs::variant_test(&variant).into() }
         } else {
-            bin(subject.clone(), Token::EqualEqual, Expr::Variant { enum_name: owner.clone(), variant: variant.clone(), args: Vec::new() })
+            bin(subject.clone(), Token::EqualEqual, Expr::Variant { enum_name: owner.as_str().into(), variant: variant.as_str().into(), args: Vec::new() })
         };
         self.checks.push(Check::VariantPattern { subject: subject.clone(), enum_name: owner.clone(), span });
         let mut pat = Pat::when(is);
-        let field = |name: &str| Expr::Field { base: Part::new(subject.clone()), field: structs::variant_field(&variant, name) };
+        let field = |name: &str| Expr::Field { base: Part::new(subject.clone()), field: structs::variant_field(&variant, name).into() };
         let mut parts = Pat::default();
-        let mut taken: Vec<(String, Span)> = Vec::new();
+        let mut taken: Vec<(Name, Span)> = Vec::new();
         let mut rest = false;
         if data && self.cur_token == Token::LParen {
             let open = self.cur_span;
@@ -1326,7 +1327,7 @@ impl Parser {
                 }
                 let at = self.cur_span.start;
                 parts = parts.and(self.patterns(&field(&i.to_string()), style)?);
-                taken.push((i.to_string(), Span::new(at, self.prev_end)));
+                taken.push((i.to_string().into(), Span::new(at, self.prev_end)));
                 i += 1;
                 if self.cur_token != Token::Comma {
                     break;
@@ -1365,7 +1366,7 @@ impl Parser {
         }
         self.checks.push(Check::VariantParts { enum_name: owner, variant: variant.clone(), parts: taken, rest, span: Span::new(span.start, self.prev_end) });
         if parts.cond.is_none() {
-            pat.covers.push(variant);
+            pat.covers.push(variant.into());
         }
         pat = pat.and(parts);
         Ok(pat)
@@ -1385,7 +1386,7 @@ impl Parser {
             }
             let (name, span) = self.identifier("a field's name")?;
             let field = Expr::Field { base: Part::new(subject.clone()), field: name.clone() };
-            self.checks.push(Check::Field { base: Part::new(subject.clone()), field: name.clone(), span, base_span: span });
+            self.checks.push(Check::Field { base: Part::new(subject.clone()), field: name.to_string(), span, base_span: span });
             if self.cur_token == sets {
                 self.advance();
                 pat = pat.and(self.patterns(&field, style)?);

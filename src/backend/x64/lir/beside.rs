@@ -9,6 +9,7 @@
 //!
 //! What finds out whether a loop can be done in vector registers knows indexes the counter is added to (`Lower::counter_plus`): for
 //! that, one something is taken from is written `i + (0 - w)`.
+use crate::frontend::names::Name;
 use super::*;
 use crate::frontend::cells::exprs_mut;
 
@@ -58,7 +59,7 @@ fn each_mut(nodes: &mut [IRNode], f: &mut dyn FnMut(&mut Expr)) {
 
 impl Lower<'_, '_> {
     /// The counter of the loop with this condition and step, and what the loop changes.
-    fn counter_of<'n>(&self, cond: &Option<Expr>, body: &[IRNode], step: &'n [IRNode]) -> Option<(&'n String, HashSet<String>)> {
+    fn counter_of<'n>(&self, cond: &Option<Expr>, body: &[IRNode], step: &'n [IRNode]) -> Option<(&'n Name, HashSet<Name>)> {
         let [IRNode::Assign { name, value: Expr::Binary { left, op: Token::Plus | Token::Minus, right } }] = step else { return None };
         if self.f.small
             || cond.is_none()
@@ -78,7 +79,7 @@ impl Lower<'_, '_> {
         Some((name, changed))
     }
 
-    fn whole(&self, e: &Expr, changed: &HashSet<String>) -> bool {
+    fn whole(&self, e: &Expr, changed: &HashSet<Name>) -> bool {
         self.invariant(e, changed) && !self.is_ptr(e) && self.cg.types.of(e).resolved() == Ty::Int
     }
 
@@ -140,9 +141,9 @@ impl Lower<'_, '_> {
         for (key, value, ty) in found {
             let name = format!("{counter}.beside{}", self.f.wide.len());
             let register = self.variable(true);
-            self.vars.insert(name.clone(), (Place::Reg(register), ty.clone()));
+            self.vars.insert(name.as_str().into(), (Place::Reg(register), ty.clone()));
             self.cg.types.made_var(&name, ty);
-            before.push(IRNode::Assign { name: name.clone(), value });
+            before.push(IRNode::Assign { name: name.as_str().into(), value });
             names.push((key, name));
         }
         let mut body = body.to_vec();
@@ -150,7 +151,7 @@ impl Lower<'_, '_> {
             if let Some((pointer, more, by)) = place(self, e) {
                 let key = key(&pointer, &more);
                 if let Some((_, name)) = names.iter().find(|(k, _)| *k == key) {
-                    *e = Expr::Binary { left: Part::new(Expr::Variable(name.clone())), op: Token::Plus, right: Part::new(plus(Expr::Variable(counter.clone()), by)) };
+                    *e = Expr::Binary { left: Part::new(Expr::Variable(name.as_str().into())), op: Token::Plus, right: Part::new(plus(Expr::Variable(counter.clone()), by)) };
                 }
             }
         });

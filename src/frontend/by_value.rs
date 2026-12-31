@@ -10,6 +10,7 @@
 //! Not for functions called by others than the program's own calls: those whose address is taken, and a
 //! library's.
 
+use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
 
 use super::ast::{Expr, Literal, Part, PrintArg, Type};
@@ -23,7 +24,7 @@ use super::types::Types;
 const RET: &str = "__sf_ret";
 
 /// What's handed over as a number: which parameters, and whether the result is.
-pub type Plan = HashMap<String, (Vec<bool>, bool)>;
+pub type Plan = HashMap<Name, (Vec<bool>, bool)>;
 
 fn var_of(function: &str, param: &str) -> String {
     format!("{function}_{param}{}", crate::shared::VAR_NAME_EXTENSION)
@@ -51,9 +52,9 @@ pub fn is_place(ty: &Type) -> bool {
 
 /// The functions of `program` to change, by the types they're written with (`functions`); their own variables
 /// are declared. `by_name`: those the code generator knows by name, and calls or makes itself.
-pub fn plan(program: &[IRNode], functions: &HashMap<String, (Vec<(String, Type)>, Type)>, types: &mut Types, by_name: impl Fn(&str) -> bool) -> Plan {
+pub fn plan(program: &[IRNode], functions: &HashMap<Name, (Vec<(Name, Type)>, Type)>, types: &mut Types, by_name: impl Fn(&str) -> bool) -> Plan {
     let mut plan = Plan::default();
-    let mut addressed: HashSet<String> = HashSet::default();
+    let mut addressed: HashSet<Name> = HashSet::default();
     visit(program, &mut |_| {}, &mut |e| {
         if let Expr::Call { name, args } = e
             && name == FN_ADDRESS
@@ -66,8 +67,8 @@ pub fn plan(program: &[IRNode], functions: &HashMap<String, (Vec<(String, Type)>
     let addressed = crate::incremental::settle_names("by address", addressed);
     for node in program {
         let IRNode::Function { name, params, .. } = node else { continue };
-        let Some((written, returns)) = functions.get(&written(name)) else { continue };
-        if name == "main" || by_name(name) || addressed.contains(name) {
+        let Some((written, returns)) = functions.get(written(name).as_str()) else { continue };
+        if name == "main" || by_name(name) || addressed.contains(name.as_str()) {
             continue;
         }
         let result = is_wide(returns) && params.last().is_some_and(|(p, ty)| p == RET && is_place(ty));
@@ -80,8 +81,8 @@ pub fn plan(program: &[IRNode], functions: &HashMap<String, (Vec<(String, Type)>
             plan.insert(name.clone(), (given, result));
         }
     }
-    let settled = crate::incremental::settle_functions("by value", plan.keys().cloned().collect());
-    plan.retain(|name, _| settled.contains(name));
+    let settled = crate::incremental::settle_functions("by value", plan.keys().cloned().map(String::from).map(Name::from).collect());
+    plan.retain(|name, _| settled.contains(name.as_str()));
     let place = Type::Array(Box::new(Type::U8), 8);
     for node in program {
         if let IRNode::Function { name, params, .. } = node
@@ -116,7 +117,7 @@ pub fn number(e: Expr) -> Expr {
 /// The value `value` put at `to`, whose address that gives.
 fn put(to: Expr, value: Expr) -> Expr {
     Expr::Call {
-        name: "__sf_wide_from_pointer".to_string(),
+        name: ("__sf_wide_from_pointer").into(),
         args: vec![to, value],
     }
 }
@@ -148,7 +149,7 @@ fn changed(node: &mut IRNode, plan: &Plan) {
         }
         return;
     }
-    let mut mine: HashMap<String, Expr> = HashMap::default();
+    let mut mine: HashMap<Name, Expr> = HashMap::default();
     let mut start = Vec::new();
     let mut result = None;
     if let Some((given, gives)) = plan.get(name.as_str()) {
@@ -162,12 +163,12 @@ fn changed(node: &mut IRNode, plan: &Plan) {
             let at = Expr::Cast {
                 expr: Part::new(Expr::Unary {
                     op: Token::Ampersand,
-                    expr: Part::new(Expr::Variable(own(&var))),
+                    expr: Part::new(Expr::Variable(own(&var).into())),
                 }),
                 ty: ty.clone(),
             };
             locals.push(Local {
-                name: own(&var),
+                name: own(&var).into(),
                 ty: Type::Array(Box::new(Type::U8), 8),
                 init: None,
                 data: None,
@@ -175,9 +176,9 @@ fn changed(node: &mut IRNode, plan: &Plan) {
             if ret {
                 result = Some(at.clone());
             } else {
-                start.push(IRNode::Eval(put(at.clone(), Expr::Variable(var.clone()))));
+                start.push(IRNode::Eval(put(at.clone(), Expr::Variable(var.as_str().into()))));
             }
-            mine.insert(var, at);
+            mine.insert(var.into(), at);
         }
         if *gives {
             params.pop();
@@ -204,7 +205,7 @@ fn changed(node: &mut IRNode, plan: &Plan) {
 struct Inside<'a> {
     plan: &'a Plan,
     /// the function's parameters that are numbers now, and where each is kept
-    own: &'a HashMap<String, Expr>,
+    own: &'a HashMap<Name, Expr>,
     /// where its result is made, if it gives back the number there
     result: Option<&'a Expr>,
 }

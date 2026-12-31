@@ -4,6 +4,7 @@
 //! depend on those before it but for a few things (a lambda's number, a name used twice): a part with
 //! one of those is left to be read in order, as is one with an error.
 
+use crate::frontend::names::Name;
 use super::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,7 +15,7 @@ const TOKENS: usize = 8000;
 /// Functions one after another, nothing between them: the token each starts at, and the one after the last.
 pub(super) struct Run {
     starts: Vec<usize>,
-    names: Vec<String>,
+    names: Vec<Name>,
 }
 
 /// What's read of a part of a run: tokens `from..to`.
@@ -28,26 +29,26 @@ pub(super) struct Part {
 /// What reading functions adds to a parser.
 struct Read {
     nodes: Vec<IRNode>,
-    functions: HashMap<String, (Vec<(String, Type)>, Type)>,
-    function_spans: HashMap<String, Span>,
-    written: Vec<(String, usize, usize, usize)>,
-    function_info: HashMap<String, FuncInfo>,
-    vars: HashMap<String, VarInfo>,
+    functions: HashMap<Name, (Vec<(Name, Type)>, Type)>,
+    function_spans: HashMap<Name, Span>,
+    written: Vec<(Name, usize, usize, usize)>,
+    function_info: HashMap<Name, FuncInfo>,
+    vars: HashMap<Name, VarInfo>,
     checks: Pieces<Check>,
-    func_decls: HashMap<String, Vec<Decl>>,
-    loop_vars: HashMap<String, (String, Span)>,
-    const_pointees: HashMap<String, Span>,
-    undeclared: Vec<(String, String, Span)>,
+    func_decls: HashMap<Name, Vec<Decl>>,
+    loop_vars: HashMap<Name, (Name, Span)>,
+    const_pointees: HashMap<Name, Span>,
+    undeclared: Vec<(Name, String, Span)>,
     calls: Vec<CallSite>,
-    probed_copies: Vec<String>,
-    method_sites: Vec<(String, usize)>,
-    global_uses: Vec<(String, String, Span)>,
-    constants: HashMap<String, i64>,
+    probed_copies: Vec<Name>,
+    method_sites: Vec<(Name, usize)>,
+    global_uses: Vec<(Name, String, Span)>,
+    constants: HashMap<Name, i64>,
     flows: Pieces<Flow>,
     optionals: Vec<&'static super::super::structs::EnumDef>,
-    float_texts: HashMap<u64, Option<String>>,
+    float_texts: HashMap<u64, Option<Name>>,
     /// what the generic structs made without their types say (see `Defs::says`)
-    says: HashMap<String, (usize, super::super::generics::Says)>,
+    says: HashMap<Name, (usize, super::super::generics::Says)>,
     c_heap: bool,
     raw_bytes: bool,
 }
@@ -91,7 +92,7 @@ impl Parser {
                 && let Some(name) = starts(i)
             {
                 run.starts.push(i);
-                run.names.push(name.to_string());
+                run.names.push(name.into());
                 // (it goes on to what starts a line outside brackets, whether its body is in braces or
                 // indented, Python's way; a body's `{` can start one too)
                 let mut open = 0usize;
@@ -142,7 +143,7 @@ impl Parser {
         let Run { starts, names } = runs.pop_front().expect("one is there");
         let end = *starts.last().expect("it has functions");
         // the functions of the run by where they start, for those that ask what came before (see `defined`)
-        let mut before: HashMap<String, usize> = self.functions.keys().map(|name| (name.clone(), 0)).collect();
+        let mut before: HashMap<Name, usize> = self.functions.keys().map(|name| (name.clone(), 0)).collect();
         for (name, start) in names.into_iter().zip(&starts) {
             before.entry(name).or_insert(*start + 1);
         }
@@ -196,7 +197,7 @@ impl Parser {
     }
 
     /// A parser that reads functions of this one's program.
-    fn reader(&self, before: &Arc<HashMap<String, usize>>) -> Parser {
+    fn reader(&self, before: &Arc<HashMap<Name, usize>>) -> Parser {
         let mut lexer = self.lexer.clone();
         lexer.errors.clear();
         let mut defs = self.defs.clone();
@@ -306,7 +307,7 @@ impl Parser {
     /// Add what all of `parts` have to what's read, each table on a thread of its own, if all were read ahead and
     /// no function in them has a name used before; go on after the last.
     pub(super) fn take_parts(&mut self, parts: &mut VecDeque<Part>, nodes: &mut Vec<IRNode>) -> bool {
-        let mut names: HashSet<&String> = HashSet::default();
+        let mut names: HashSet<&Name> = HashSet::default();
         let own = |part: &Part| part.read.as_ref().is_some_and(|read| read.optionals.is_empty() && read.probed_copies.is_empty());
         if !parts.front().is_some_and(|part| self.at_part(part)) || !parts.iter().all(own) {
             return false;

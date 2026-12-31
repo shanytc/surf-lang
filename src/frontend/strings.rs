@@ -232,8 +232,8 @@ fn parts_loop(out: &mut Vec<super::ir::IRNode>) -> Option<()> {
         super::optimize::visit(stmts, &mut |n| given += usize::from(matches!(n, IRNode::Assign { name, .. } if name == var)), &mut |e| read += usize::from(matches!(e, Expr::Variable(v) if v == var)));
         given + read
     };
-    let var = |name: &str| Expr::Variable(name.to_string());
-    let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.to_string(), args };
+    let var = |name: &str| Expr::Variable(name.into());
+    let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.into(), args };
 
     // the list the loop goes through: `at < len(all)`
     let Some(IRNode::Loop { cond: Some(cond), body, step }) = out.last() else { return None };
@@ -268,18 +268,18 @@ fn parts_loop(out: &mut Vec<super::ir::IRNode>) -> Option<()> {
     let (text, mark) = match (name.as_str(), &args[..]) {
         ("list_split_whitespace", [text]) => ((*text).clone(), None),
         ("list_split", [text, mark]) => ((*text).clone(), Some((*mark).clone())),
-        ("list_lines", [text]) => ((*text).clone(), Some(Expr::Literal(Literal::String("\n".to_string())))),
+        ("list_lines", [text]) => ((*text).clone(), Some(Expr::Literal(Literal::String(("\n").into())))),
         _ => return None,
     };
 
     let (from, to, separator) = (format!("{all}_from"), format!("{all}_to"), format!("{all}_mark"));
-    let whole = Local { name: String::new(), ty: Type::Int, init: Some(Literal::Int(0)), data: None };
-    let assign = |name: &str, value: Expr| IRNode::Assign { name: name.to_string(), value };
-    let mut before = vec![assign(&all, text), IRNode::VarDecl(vec![Local { name: from.clone(), ..whole.clone() }, Local { name: to.clone(), ..whole }])];
+    let whole = Local { name: String::new().into(), ty: Type::Int, init: Some(Literal::Int(0)), data: None };
+    let assign = |name: &str, value: Expr| IRNode::Assign { name: name.into(), value };
+    let mut before = vec![assign(&all, text), IRNode::VarDecl(vec![Local { name: from.as_str().into(), ..whole.clone() }, Local { name: to.as_str().into(), ..whole }])];
     let many = format!("{all}_size");
     let (cond, end, taken, next) = match mark {
         Some(mark) => {
-            before.push(IRNode::VarDecl(vec![Local { name: separator.clone(), ty: Type::String, init: None, data: None }]));
+            before.push(IRNode::VarDecl(vec![Local { name: separator.as_str().into(), ty: Type::String, init: None, data: None }]));
             before.push(assign(&separator, mark));
             (Token::LessEqual, call("text_part_end", vec![var(&all), var(&separator), var(&from)]), call("text_between", vec![var(&all), var(&from), var(&to)]), call("text_part_after", vec![var(&separator), var(&to)]))
         }
@@ -293,7 +293,7 @@ fn parts_loop(out: &mut Vec<super::ir::IRNode>) -> Option<()> {
             )
         }
     };
-    before.push(IRNode::VarDecl(vec![Local { name: many.clone(), ty: Type::Int, init: None, data: None }]));
+    before.push(IRNode::VarDecl(vec![Local { name: many.as_str().into(), ty: Type::Int, init: None, data: None }]));
     before.push(assign(&many, call("text_size", vec![var(&all)])));
     let Some(IRNode::Loop { mut body, mut step, .. }) = out.pop() else { return None };
     let IRNode::Assign { name: part, .. } = &body[given] else { return None };
@@ -367,7 +367,7 @@ pub fn reused(nodes: Vec<super::ir::IRNode>, defs: &super::structs::Defs) -> Vec
                         };
                         let name = match &body[i] {
                             IRNode::VarDecl(locals) => locals[0].name.clone(),
-                            _ => String::new(),
+                            _ => String::new().into(),
                         };
                         if let Some(assigned) = fits
                             && types.var(&name) == Ty::Str
@@ -377,7 +377,7 @@ pub fn reused(nodes: Vec<super::ir::IRNode>, defs: &super::structs::Defs) -> Vec
                             // (a string, as its first value said, given it each round)
                             locals[0].ty = super::ast::Type::String;
                             locals[0].init = None;
-                            let reset = IRNode::Assign { name: name.clone(), value: Expr::Call { name: RESET.to_string(), args: vec![Expr::Variable(name)] } };
+                            let reset = IRNode::Assign { name: name.clone(), value: Expr::Call { name: RESET.into(), args: vec![Expr::Variable(name)] } };
                             if assigned {
                                 body[i] = reset;
                             } else {

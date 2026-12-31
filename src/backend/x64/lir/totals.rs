@@ -17,6 +17,7 @@
 //! Numbers with a sign have it turned round first (`x ^ 0x80`, which adds 128 to each): then they have none, and 128 times how many
 //! there were is taken off at the end.
 
+use crate::frontend::names::Name;
 use super::*;
 
 static BYTE_SIGNS: Expr = Expr::Literal(Literal::Int(0x8080_8080_8080_8080u64 as i64));
@@ -154,7 +155,7 @@ impl Lower<'_, '_> {
     }
 
     /// A sum of 32 bits by 32 into 64, `args` those of the product: numbers of arrays, or one the same all through.
-    fn products<'e>(&self, total: &'e str, args: &'e [Expr], (counter, limit, inclusive): (&'e String, &'e Expr, bool)) -> Option<Plan<'e>> {
+    fn products<'e>(&self, total: &'e str, args: &'e [Expr], (counter, limit, inclusive): (&'e Name, &'e Expr, bool)) -> Option<Plan<'e>> {
         let [a, b, out] = args else { return None };
         // (each made 64 bits, and with a sign or without)
         let made = |e: &'e Expr| match uncast(e) {
@@ -170,7 +171,7 @@ impl Lower<'_, '_> {
             return None;
         }
         let mut changed = HashSet::default();
-        changed.extend([counter.clone(), total.to_string()]);
+        changed.extend([counter.clone(), total.into()]);
         if self.is_ptr(limit) || !self.invariant(limit, &changed) {
             return None;
         }

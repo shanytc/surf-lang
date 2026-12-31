@@ -1,6 +1,7 @@
 //! The other languages' algorithms made calls of Surf's own, written in Surf (`search.sf`, ...): Python's
 //! `bisect.bisect_left(a, x)`, Go's `sort.SearchInts(a, x)`, Java's `Arrays.binarySearch(a, x)`, ...
 
+use crate::frontend::names::Name;
 use super::token::Token;
 use crate::diagnostics::Span;
 
@@ -10,9 +11,9 @@ pub(super) type Tok = (Token, Span);
 #[derive(Default)]
 pub struct Imports {
     /// `import bisect as b`: `b`, `bisect`
-    pub modules: Vec<(String, String)>,
+    pub modules: Vec<(Name, Name)>,
     /// `from bisect import insort as put`: `put`, `bisect`, `insort`
-    pub names: Vec<(String, String, String)>,
+    pub names: Vec<(Name, String, Name)>,
 }
 
 impl Imports {
@@ -111,7 +112,7 @@ pub(super) fn method(tokens: &[Tok], from: usize, to: usize, name: &str, receive
 
 /// `name(given)`.
 pub(super) fn call(name: &str, given: &[Vec<Tok>], at: Span, end: Span) -> Vec<Tok> {
-    let mut out = vec![(Token::Identifier(name.to_string()), at), (Token::LParen, at)];
+    let mut out = vec![(Token::Identifier(name.into()), at), (Token::LParen, at)];
     for (n, part) in given.iter().enumerate() {
         if n > 0 {
             out.push((Token::Comma, at));
@@ -135,7 +136,7 @@ fn named(given: &mut Vec<Vec<Tok>>, name: &str) -> Option<Vec<Tok>> {
 /// `Result`.
 pub fn searches(tokens: &mut Vec<Tok>, imports: &Imports) -> (bool, bool) {
     // (a program's own function of the name is what it calls)
-    let own: Vec<String> = tokens.windows(2).filter(|w| declares(&w[0].0)).filter_map(|w| word(w, 1).map(str::to_string)).collect();
+    let own: Vec<Name> = tokens.windows(2).filter(|w| declares(&w[0].0)).filter_map(|w| word(w, 1).map(str::to_string)).map(Name::from).collect();
     let (mut any, mut result) = (false, false);
     let mut i = 0;
     while i < tokens.len() {
@@ -152,7 +153,7 @@ pub fn searches(tokens: &mut Vec<Tok>, imports: &Imports) -> (bool, bool) {
                     "partition_point" | "lower_bound" | "upper_bound" | "bisect_left" | "bisect_right" | "insort" => any = true,
                     "BinarySearch" => {
                         any = true;
-                        tokens[i].0 = Token::Identifier("binary_search_turned".to_string());
+                        tokens[i].0 = Token::Identifier(("binary_search_turned").into());
                     }
                     _ => {}
                 }
@@ -170,7 +171,7 @@ pub fn searches(tokens: &mut Vec<Tok>, imports: &Imports) -> (bool, bool) {
             }
             if let Some(hi) = hi {
                 if given.len() == 2 {
-                    given.push(vec![(Token::NumberLiteral("0".to_string()), at)]);
+                    given.push(vec![(Token::NumberLiteral(("0").into()), at)]);
                 }
                 given.push(hi);
             }
@@ -328,12 +329,12 @@ pub fn queues(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
     let linked = calls(tokens, &["addFirst", "addLast", "removeFirst", "removeLast", "offer", "offerFirst", "offerLast", "poll", "pollFirst", "pollLast", "peek", "peekFirst", "peekLast", "getFirst", "getLast", "push"]);
     let mut any = false;
     // (Python's `q.rotate()`: one place)
-    if imports.names.iter().any(|(_, module, name)| module == "collections" && name == "deque") || tokens.iter().any(|t| t.0 == Token::Identifier("collections".to_string())) {
+    if imports.names.iter().any(|(_, module, name)| module == "collections" && name == "deque") || tokens.iter().any(|t| t.0 == Token::Identifier(("collections").into())) {
         let mut k = 0;
         while k + 3 < tokens.len() {
             if tokens[k].0 == Token::Dot && word(tokens, k + 1) == Some("rotate") && tokens[k + 2].0 == Token::LParen && tokens[k + 3].0 == Token::RParen {
                 let span = tokens[k + 3].1;
-                tokens.insert(k + 3, (Token::NumberLiteral("1".to_string()), span));
+                tokens.insert(k + 3, (Token::NumberLiteral(("1").into()), span));
             }
             k += 1;
         }
@@ -363,7 +364,7 @@ pub fn queues(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
                 (_, Some(_)) => "from_bounded",
             };
             given.extend(most);
-            let mut made = vec![(Token::Identifier("deque".to_string()), at), (Token::ColonColon, at)];
+            let mut made = vec![(Token::Identifier(("deque").into()), at), (Token::ColonColon, at)];
             made.extend(call(function, &given, at, end));
             tokens.splice(i..=close, made);
             any = true;
@@ -375,11 +376,11 @@ pub fn queues(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
             continue;
         };
         let at = tokens[i].1;
-        let named = |w: &str| (Token::Identifier(w.to_string()), at);
+        let named = |w: &str| (Token::Identifier(w.into()), at);
         // its type, `deque[int]`, `collections.deque[int]`, `Deque[int]`
         if matches!(name.as_str(), "deque" | "Deque") && !own(&name) && is(tokens, i + 1, &Token::LBracket) {
             if let Some((_, close)) = values(tokens, i + 1) {
-                tokens[i].0 = Token::Identifier("deque".to_string());
+                tokens[i].0 = Token::Identifier(("deque").into());
                 tokens[i + 1].0 = Token::Less;
                 tokens[close].0 = Token::Greater;
                 if i >= 2 && tokens[i - 1].0 == Token::Dot && word(tokens, i - 2) == Some("collections") {
@@ -451,14 +452,14 @@ pub fn queues(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
             // (Java's `Queue<Integer> q = new PriorityQueue<>();` too)
             "Queue" if generic && !own(&name) => {
                 let line = tokens[i..].iter().take_while(|t| !matches!(t.0, Token::SemiColon | Token::LBrace | Token::EOF));
-                if line.clone().any(|t| t.0 == Token::Identifier("PriorityQueue".to_string())) {
+                if line.clone().any(|t| t.0 == Token::Identifier(("PriorityQueue").into())) {
                     "PriorityQueue"
                 } else {
                     // (`= new LinkedList<>()`)
                     let many = line.count();
                     for t in &mut tokens[i..i + many] {
-                        if t.0 == Token::Identifier("LinkedList".to_string()) {
-                            t.0 = Token::Identifier("ArrayDeque".to_string());
+                        if t.0 == Token::Identifier(("LinkedList").into()) {
+                            t.0 = Token::Identifier(("ArrayDeque").into());
                         }
                     }
                     "ArrayDeque"
@@ -470,7 +471,7 @@ pub fn queues(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
             }
         };
         any |= made != "PriorityQueue";
-        tokens[i].0 = Token::Identifier(made.to_string());
+        tokens[i].0 = Token::Identifier(made.into());
         // `new ArrayDeque<Integer>(xs)`, `new Queue<int>(xs)`: of a list's values; `(100)`: room for so many
         if i > 0
             && word(tokens, i - 1) == Some("new")
@@ -489,7 +490,7 @@ pub fn queues(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
             let empty = k == i + 3;
             if !given.is_empty() || !empty {
                 let function = if given.is_empty() { "new" } else { "from" };
-                tokens.splice(k..k, [(Token::ColonColon, at), (Token::Identifier(function.to_string()), at)]);
+                tokens.splice(k..k, [(Token::ColonColon, at), (Token::Identifier(function.into()), at)]);
                 if empty {
                     tokens.drain(i + 1..i + 3);
                 }
@@ -510,7 +511,7 @@ pub fn heaps(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
     let mine = ["BinaryHeap", "PriorityQueue", "priority_queue"].map(|name| !own(name));
     let std_names = tokens.windows(3).any(|w| word(w, 0) == Some("using") && word(w, 1) == Some("namespace") && word(w, 2) == Some("std"));
     let mut any = false;
-    if mine[0] && !own("Reverse") && tokens.iter().any(|t| t.0 == Token::Identifier("BinaryHeap".to_string())) {
+    if mine[0] && !own("Reverse") && tokens.iter().any(|t| t.0 == Token::Identifier(("BinaryHeap").into())) {
         reverses(tokens);
     }
     // (whether each `{` open is a struct's or a class's, whose fields are given no value here)
@@ -551,7 +552,7 @@ pub fn heaps(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
         let java = name == "PriorityQueue" && mine[1];
         let cpp = name == "priority_queue" && mine[2] && is(tokens, i + 1, &Token::Less);
         if java && types_written(tokens, i + 1).is_some_and(|(types, _)| types.len() == 2) {
-            tokens[i].0 = Token::Identifier("PriorityQueue2".to_string());
+            tokens[i].0 = Token::Identifier(("PriorityQueue2").into());
             i += 1;
             continue;
         }
@@ -576,7 +577,7 @@ pub fn heaps(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
             continue;
         }
         let at = tokens[i].1;
-        let named = |w: &str| (Token::Identifier(w.to_string()), at);
+        let named = |w: &str| (Token::Identifier(w.into()), at);
         let mut ty = vec![named("__sf_PriorityQueue"), (Token::Less, at)];
         ty.extend(types[0].iter().cloned());
         ty.extend([(Token::Comma, at), named(if least { "__sf_Least" } else { "__sf_Most" }), (Token::Less, at)]);
@@ -639,9 +640,9 @@ fn reverses(tokens: &mut Vec<Tok>) {
         if pattern {
             tokens[close].0 = Token::RBrace;
             tokens[i + 1].0 = Token::LBrace;
-            tokens.splice(i + 2..i + 2, [(Token::Identifier("_0".to_string()), at), (Token::Colon, at)]);
+            tokens.splice(i + 2..i + 2, [(Token::Identifier(("_0").into()), at), (Token::Colon, at)]);
         } else {
-            tokens[i].0 = Token::Identifier("__sf_reverse".to_string());
+            tokens[i].0 = Token::Identifier(("__sf_reverse").into());
         }
         i += 2;
     }
@@ -665,7 +666,7 @@ pub fn std_written(tokens: &mut Vec<Tok>) {
         return;
     }
     // (a function, a struct or a variable of the program's: its name after a type or another word)
-    let own: std::collections::HashSet<String> = tokens
+    let own: std::collections::HashSet<Name> = tokens
         .windows(3)
         .filter(|w| match (&w[0].0, &w[2].0) {
             (Token::Identifier(before), after) => !matches!(before.as_str(), "return" | "else" | "do" | "const" | "constexpr" | "static" | "inline" | "extern" | "new" | "case" | "not" | "and" | "or" | "in" | "print") && matches!(after, Token::LParen | Token::Assign | Token::SemiColon | Token::Comma | Token::LBracket | Token::LBrace | Token::Colon | Token::RParen | Token::Less),
@@ -673,7 +674,7 @@ pub fn std_written(tokens: &mut Vec<Tok>) {
             _ => false,
         })
         .filter_map(|w| word(w, 1).map(str::to_string))
-        .collect();
+        .map(Name::from).collect();
     let mut out: Vec<Tok> = Vec::with_capacity(tokens.len() + 64);
     for (k, tok) in tokens.iter().enumerate() {
         if let Token::Identifier(name) = &tok.0
@@ -688,7 +689,7 @@ pub fn std_written(tokens: &mut Vec<Tok>) {
             }
             && !own.contains(name)
         {
-            out.extend([(Token::Identifier("std".to_string()), tok.1), (Token::ColonColon, tok.1)]);
+            out.extend([(Token::Identifier(("std").into()), tok.1), (Token::ColonColon, tok.1)]);
         }
         out.push(tok.clone());
     }
@@ -754,7 +755,7 @@ pub fn ranges(tokens: &mut Vec<Tok>) -> bool {
                     _ => None,
                 };
                 if let Some(made) = made {
-                    tokens[i].0 = Token::Identifier(made.to_string());
+                    tokens[i].0 = Token::Identifier(made.into());
                     any = true;
                 }
             }
@@ -780,7 +781,7 @@ pub fn ranges(tokens: &mut Vec<Tok>) -> bool {
             out.push((Token::RParen, end));
             out
         };
-        let number = |n: &str| vec![(Token::NumberLiteral(n.to_string()), at)];
+        let number = |n: &str| vec![(Token::NumberLiteral(n.into()), at)];
         let made: Option<Vec<Tok>> = match (name.as_str(), given.len()) {
             ("begin" | "end" | "cbegin" | "cend", 1) => Some(method(tokens, start, close, name.trim_start_matches('c'), &given[0], &[])),
             ("distance", 2) => Some(one(&[&one(&[&given[1]]), &[(Token::Minus, at)], &one(&[&given[0]])])),
@@ -831,7 +832,7 @@ pub fn ranges(tokens: &mut Vec<Tok>) -> bool {
         if matches!(name.as_str(), "sort" | "stable_sort") && given.len() >= 2 && turned(&given[0], "rbegin") && turned(&given[1], "rend") {
             for (part, what) in given.iter_mut().zip(["begin", "end"]) {
                 let k = part.len() - 3;
-                part[k].0 = Token::Identifier(what.to_string());
+                part[k].0 = Token::Identifier(what.into());
             }
             down = true;
         }
@@ -891,9 +892,9 @@ pub(super) fn words(text: &str, at: Span) -> Vec<Tok> {
 
 /// What makes a vector of `ty`s given `given`: `std::vector<int>(n)`, `(n, x)`, `(from, to)`, `(another)`, `({1, 2})`.
 /// `lists`: the names of the program's vectors declared so far.
-fn vector_made(ty: &[Tok], given: &[Vec<Tok>], lists: &[String], at: Span, end: Span) -> Vec<Tok> {
+fn vector_made(ty: &[Tok], given: &[Vec<Tok>], lists: &[Name], at: Span, end: Span) -> Vec<Tok> {
     let sign = |t: Token| (t, at);
-    let name = |w: &str| (Token::Identifier(w.to_string()), at);
+    let name = |w: &str| (Token::Identifier(w.into()), at);
     let of = |function: &str| [vec![name("std"), sign(Token::ColonColon), name("vector"), sign(Token::Less)], ty.to_vec(), vec![sign(Token::Greater), sign(Token::ColonColon), name(function)]].concat();
     let with = |function: &str| [vec![name(function), sign(Token::Less)], ty.to_vec(), vec![sign(Token::Greater)]].concat();
     let given_to = |mut head: Vec<Tok>, parts: &[Vec<Tok>]| {
@@ -923,7 +924,7 @@ fn vector_made(ty: &[Tok], given: &[Vec<Tok>], lists: &[String], at: Span, end: 
         [other] if vector(other).is_some() || matches!(&other[..], [(Token::Identifier(w), _)] if lists.contains(w)) => [vec![sign(Token::LParen)], other.clone(), vec![sign(Token::RParen), sign(Token::Dot), name("copy"), sign(Token::LParen), (Token::RParen, end)]].concat(),
         [n] => given_to(with("list_sized"), std::slice::from_ref(n)),
         [from, to] if place(from, &["rbegin"]) => {
-            let turned = |part: &[Tok]| part.iter().map(|(t, s)| (if let Token::Identifier(w) = t { Token::Identifier(if w == "rbegin" { "begin".to_string() } else if w == "rend" { "end".to_string() } else { w.clone() }) } else { t.clone() }, *s)).collect::<Vec<_>>();
+            let turned = |part: &[Tok]| part.iter().map(|(t, s)| (if let Token::Identifier(w) = t { Token::Identifier(if w == "rbegin" { ("begin").into() } else if w == "rend" { ("end").into() } else { w.clone() }) } else { t.clone() }, *s)).collect::<Vec<_>>();
             given_to(vec![name("list_reversed")], &[given_to(with("list_between"), &[turned(from), turned(to)])])
         }
         [from, to] if place(from, &["begin", "end", "cbegin", "data"]) || to.len() > from.len() && to[..from.len()].iter().zip(from).all(|(a, b)| a.0 == b.0) && matches!(to[from.len()].0, Token::Plus) => given_to(with("list_between"), given),
@@ -971,7 +972,7 @@ fn braces_written(ty: &[Tok], written: &[Tok]) -> Vec<Tok> {
                     Some((inner, _)) if last == 1 => out.extend(vector_made(&inner[0], &[], &[], part[0].1, part[last].1)),
                     Some((inner, _)) => {
                         let at = part[0].1;
-                        out.extend([(Token::Identifier("list_collect".to_string()), at), (Token::Less, at)]);
+                        out.extend([(Token::Identifier(("list_collect").into()), at), (Token::Less, at)]);
                         out.extend(inner[0].iter().cloned());
                         out.extend([(Token::Greater, at), (Token::LParen, at)]);
                         out.extend(braces_written(&inner[0], part));
@@ -1003,7 +1004,7 @@ pub fn vectors(tokens: &mut Vec<Tok>) -> bool {
     if !tokens.windows(4).any(|w| word(w, 0) == Some("std") && word(w, 2) == Some("vector") && w[3].0 == Token::Less) {
         return false;
     }
-    let mut lists: Vec<String> = Vec::new();
+    let mut lists: Vec<Name> = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
         let Some(name) = word(tokens, i) else {
@@ -1018,14 +1019,14 @@ pub fn vectors(tokens: &mut Vec<Tok>) -> bool {
             {
                 let assigned = matches!(tokens.get(close + 1), Some((Token::Assign | Token::PlusAssign | Token::MinusAssign | Token::PlusPlus | Token::MinusMinus | Token::Dot, _)));
                 let index = match (name, &given[..]) {
-                    ("back", []) => Some(vec![(Token::Minus, at), (Token::NumberLiteral("1".to_string()), at)]),
-                    ("front", []) => Some(vec![(Token::NumberLiteral("0".to_string()), at)]),
+                    ("back", []) => Some(vec![(Token::Minus, at), (Token::NumberLiteral(("1").into()), at)]),
+                    ("front", []) => Some(vec![(Token::NumberLiteral(("0").into()), at)]),
                     ("at", [i]) => Some(i.clone()),
                     _ => None,
                 };
                 match (name, given.len()) {
-                    ("resize", 2) => tokens[i].0 = Token::Identifier("resize_with".to_string()),
-                    ("assign", 2) if given[0].windows(2).any(|w| w[0].0 == Token::Dot && matches!(word(w, 1), Some("begin" | "end" | "data"))) => tokens[i].0 = Token::Identifier("assign_range".to_string()),
+                    ("resize", 2) => tokens[i].0 = Token::Identifier(("resize_with").into()),
+                    ("assign", 2) if given[0].windows(2).any(|w| w[0].0 == Token::Dot && matches!(word(w, 1), Some("begin" | "end" | "data"))) => tokens[i].0 = Token::Identifier(("assign_range").into()),
                     _ => {}
                 }
                 if let Some(index) = index.filter(|_| assigned) {
@@ -1066,7 +1067,7 @@ pub fn vectors(tokens: &mut Vec<Tok>) -> bool {
             named += 1;
         }
         if let Some(name) = word(tokens, named) {
-            lists.push(name.to_string());
+            lists.push(name.into());
         }
         let before = (0..start).rev().find(|&b| !matches!(word(tokens, b), Some("const" | "static")));
         let statement = before.is_none_or(|b| matches!(tokens[b].0, Token::SemiColon | Token::LBrace | Token::RBrace | Token::RParen | Token::Colon));
@@ -1079,11 +1080,11 @@ pub fn vectors(tokens: &mut Vec<Tok>) -> bool {
             i = k;
             continue;
         };
-        let of_vectors = |inner: &[Tok]| [vec![(Token::Identifier("std".to_string()), at), (Token::ColonColon, at), (Token::Identifier("vector".to_string()), at), (Token::Less, at)], inner.to_vec(), vec![(Token::Greater, at)]].concat();
+        let of_vectors = |inner: &[Tok]| [vec![(Token::Identifier(("std").into()), at), (Token::ColonColon, at), (Token::Identifier(("vector").into()), at), (Token::Less, at)], inner.to_vec(), vec![(Token::Greater, at)]].concat();
         let mut made = Vec::new();
         let mut changed = parts.len() > 1;
         for part in &parts {
-            lists.push(word(part, 0).unwrap_or_default().to_string());
+            lists.push(word(part, 0).unwrap_or_default().into());
             let braces = if is(part, 1, &Token::Assign) { 2 } else { 1 };
             let value = match part.get(1).map(|(t, _)| t) {
                 // (the type's written before the name: brackets are enough)

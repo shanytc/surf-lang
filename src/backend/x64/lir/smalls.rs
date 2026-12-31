@@ -14,6 +14,7 @@
 //!
 //! What a lane holds is always the number's low bits. An operation that needs more (a comparison, `>>`) is done where the
 //! number is known to be one the lane holds whole, with a sign or without; else the lanes are too narrow.
+use crate::frontend::names::Name;
 use super::*;
 use std::rc::Rc;
 
@@ -65,7 +66,7 @@ struct Where {
 struct Narrow<'l, 'e, 'x, 'y> {
     lower: &'l Lower<'x, 'y>,
     plan: Plan<'e>,
-    changed: &'l HashSet<String>,
+    changed: &'l HashSet<Name>,
     /// the bytes of an element, and of a lane
     held: u8,
     lane: u8,

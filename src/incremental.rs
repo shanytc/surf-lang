@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use crate::fast::{HashMap, HashSet};
+use crate::frontend::names::Name;
 use crate::frontend::types::{Ty, Types};
 use crate::frontend::{Expr, IRNode, Token, Type};
 
@@ -143,11 +144,11 @@ enum Mode {
 static MODE: RwLock<Mode> = RwLock::new(Mode::Off);
 
 /// Whose code is in whose (or was looked at to make it), as made in each way: the functions' names, and theirs.
-type Looks = HashMap<(usize, usize), Vec<(String, BTreeSet<String>)>>;
+type Looks = HashMap<(usize, usize), Vec<(Name, BTreeSet<Name>)>>;
 static LOOKS: std::sync::Mutex<Option<Looks>> = std::sync::Mutex::new(None);
 
 /// The functions made in `way`, each with those whose bodies its code comes from too.
-pub fn looks(way: (usize, usize), all: Vec<(String, BTreeSet<String>)>) {
+pub fn looks(way: (usize, usize), all: Vec<(Name, BTreeSet<Name>)>) {
     if !is_off() {
         LOOKS.lock().unwrap().get_or_insert_default().insert(way, all);
     }
@@ -161,7 +162,7 @@ pub fn is_given() -> bool {
 /// The functions the program has once it's optimized: another's calls may all have its code in their place.
 pub fn left(nodes: &[IRNode]) {
     if let Mode::Kept(facts, ..) = &mut *MODE.write().unwrap() {
-        facts.insert("left".to_string(), nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some((name.clone(), String::new())) } else { None }).collect());
+        facts.insert("left".to_string(), nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some((name.to_string(), String::new())) } else { None }).collect());
     }
 }
 
@@ -197,13 +198,13 @@ pub fn keep() {
 pub type Found = (String, Vec<(String, usize, usize, usize)>);
 
 /// What the parser found: where each function is written, and the program's variables.
-pub fn parsed<'n>(sources: &crate::diagnostics::Sources, written: &[(String, usize, usize, usize)], globals: impl Iterator<Item = &'n String>) {
+pub fn parsed<'n>(sources: &crate::diagnostics::Sources, written: &[(Name, usize, usize, usize)], globals: impl Iterator<Item = &'n Name>) {
     if let Mode::Kept(facts, _, found) = &mut *MODE.write().unwrap() {
         *found = sources.files.iter().map(|f| (f.name.clone(), Vec::new())).collect();
         for (name, at, open, end) in written {
             if let Some(i) = sources.files.iter().position(|f| (f.start..f.end).contains(at)) {
                 let start = sources.files[i].start;
-                found[i].1.push((name.clone(), at - start, open - start, end - start));
+                found[i].1.push((name.to_string(), at - start, open - start, end - start));
             }
         }
         // (the program's own first)
@@ -268,32 +269,32 @@ fn settle_all(what: &str, now: BTreeMap<String, String>, more: bool) -> BTreeMap
 }
 
 /// See `settle_all`: names something is said of in the whole program (the functions whose results are read).
-pub fn settle_names(what: &str, now: HashSet<String>) -> HashSet<String> {
+pub fn settle_names(what: &str, now: HashSet<Name>) -> HashSet<Name> {
     if is_off() {
         return now;
     }
-    settle_all(what, now.into_iter().map(|name| (name, String::new())).collect(), true).into_keys().collect()
+    settle_all(what, now.into_iter().map(|name| (name.to_string(), String::new())).collect(), true).into_keys().map(Name::from).collect()
 }
 
 /// See `settle_all`: functions for which something holds, by their own code.
-pub fn settle_functions(what: &str, now: HashSet<String>) -> HashSet<String> {
+pub fn settle_functions(what: &str, now: HashSet<Name>) -> HashSet<Name> {
     if is_off() {
         return now;
     }
-    settle_all(what, now.into_iter().map(|name| (name, String::new())).collect(), false).into_keys().collect()
+    settle_all(what, now.into_iter().map(|name| (name.to_string(), String::new())).collect(), false).into_keys().map(Name::from).collect()
 }
 
 /// See `settle_all`: a number for each parameter of a function, by its own code.
-pub fn settle_params(what: &str, now: HashMap<String, Vec<u8>>) -> HashMap<String, Vec<u8>> {
+pub fn settle_params(what: &str, now: HashMap<Name, Vec<u8>>) -> HashMap<Name, Vec<u8>> {
     if is_off() {
         return now;
     }
-    let written = now.into_iter().map(|(name, each)| (name, each.iter().map(|n| char::from(b'0' + n)).collect())).collect();
-    settle_all(what, written, false).into_iter().map(|(name, each)| (name, each.bytes().map(|n| n - b'0').collect())).collect()
+    let written = now.into_iter().map(|(name, each)| (name.to_string(), each.iter().map(|n| char::from(b'0' + n)).collect())).collect();
+    settle_all(what, written, false).into_iter().map(|(name, each)| (name.into(), each.bytes().map(|n| n - b'0').collect())).collect()
 }
 
 /// See `settle_params`.
-pub fn settle_flags(what: &str, now: HashMap<String, Vec<bool>>) -> HashMap<String, Vec<bool>> {
+pub fn settle_flags(what: &str, now: HashMap<Name, Vec<bool>>) -> HashMap<Name, Vec<bool>> {
     if is_off() {
         return now;
     }
@@ -378,24 +379,24 @@ pub fn params_of_stub(what: &str, name: &str) -> Option<Vec<u8>> {
 
 /// The functions put in place of their calls: those the record says are, of the functions the whole program has. A
 /// changed one that wasn't stays a function, as its callers aren't made again.
-pub fn settle_inline<V>(what: &str, mut now: HashMap<String, V>) -> HashMap<String, V> {
+pub fn settle_inline<V>(what: &str, mut now: HashMap<Name, V>) -> HashMap<Name, V> {
     match &mut *MODE.write().unwrap() {
         Mode::Off => {}
-        Mode::Kept(facts, ..) => facts.entry(what.to_string()).or_default().extend(now.keys().map(|name| (name.clone(), String::new()))),
+        Mode::Kept(facts, ..) => facts.entry(what.to_string()).or_default().extend(now.keys().map(|name| (name.to_string(), String::new()))),
         Mode::Given(given, _) => {
-            now.retain(|name, _| !given.stubs.contains(name) && (!given.facts.has("functions", name) || given.facts.has(what, name)));
+            now.retain(|name, _| !given.stubs.contains(name.as_str()) && (!given.facts.has("functions", name) || given.facts.has(what, name)));
         }
     }
     now
 }
 
 /// As `settle_inline`, those put in place of their calls in one function, by (that, the function).
-pub fn settle_leaves<V>(now: &mut HashMap<(String, String), V>) {
+pub fn settle_leaves<V>(now: &mut HashMap<(Name, Name), V>) {
     match &mut *MODE.write().unwrap() {
         Mode::Off => {}
-        Mode::Kept(facts, ..) => facts.entry("leaves".to_string()).or_default().extend(now.keys().map(|(_, name)| (name.clone(), String::new()))),
+        Mode::Kept(facts, ..) => facts.entry("leaves".to_string()).or_default().extend(now.keys().map(|(_, name)| (name.to_string(), String::new()))),
         Mode::Given(given, _) => {
-            now.retain(|(_, name), _| !given.stubs.contains(name) && given.facts.has("leaves", name));
+            now.retain(|(_, name), _| !given.stubs.contains(name.as_str()) && given.facts.has("leaves", name));
         }
     }
 }
@@ -460,7 +461,7 @@ pub fn settle_shapes(now: impl Iterator<Item = (String, String)>) {
 
 /// What's known of the program's variables, `what`, by their names or symbols (`now` has more: the functions'
 /// own): of those the whole program has, what the record says.
-pub fn settle_globals<V>(what: &str, mut now: HashMap<String, V>) -> HashMap<String, V> {
+pub fn settle_globals<V>(what: &str, mut now: HashMap<Name, V>) -> HashMap<Name, V> {
     let plain = |name: &str| name.split_once("__sf_g_").map(|(_, rest)| rest.to_string());
     match &mut *MODE.write().unwrap() {
         Mode::Off => {}
@@ -476,7 +477,7 @@ pub fn settle_globals<V>(what: &str, mut now: HashMap<String, V>) -> HashMap<Str
 }
 
 /// See `settle_globals`.
-pub fn settle_global_names(what: &str, now: HashSet<String>) -> HashSet<String> {
+pub fn settle_global_names(what: &str, now: HashSet<Name>) -> HashSet<Name> {
     if is_off() {
         return now;
     }
@@ -484,20 +485,20 @@ pub fn settle_global_names(what: &str, now: HashSet<String>) -> HashSet<String> 
 }
 
 /// The program's variables a call of each function may touch (see `x64::lir::touched_globals`).
-pub fn settle_touched(now: HashMap<String, HashSet<String>>) -> HashMap<String, HashSet<String>> {
+pub fn settle_touched(now: HashMap<Name, HashSet<Name>>) -> HashMap<Name, HashSet<Name>> {
     if is_off() {
         return now;
     }
-    let written = now.into_iter().map(|(name, all)| (name, BTreeSet::from_iter(all).into_iter().collect::<Vec<_>>().join(" "))).collect();
-    settle_all("touched", written, false).into_iter().map(|(name, all)| (name, all.split_whitespace().map(str::to_string).collect())).collect()
+    let written = now.into_iter().map(|(name, all)| (name.to_string(), BTreeSet::from_iter(all).iter().map(Name::as_str).collect::<Vec<_>>().join(" "))).collect();
+    settle_all("touched", written, false).into_iter().map(|(name, all)| (name.into(), all.split_whitespace().map(Name::from).collect())).collect()
 }
 
 /// Those a call of what's not the program's may touch.
-pub fn settle_touched_elsewhere(mut now: HashSet<String>) -> HashSet<String> {
+pub fn settle_touched_elsewhere(mut now: HashSet<Name>) -> HashSet<Name> {
     match &mut *MODE.write().unwrap() {
         Mode::Off => {}
-        Mode::Kept(facts, ..) => drop(facts.insert("elsewhere".to_string(), now.iter().map(|name| (name.clone(), String::new())).collect())),
-        Mode::Given(given, _) => now.extend(given.facts.of("elsewhere").iter().map(|(name, _)| name.to_string())),
+        Mode::Kept(facts, ..) => drop(facts.insert("elsewhere".to_string(), now.iter().map(|name| (name.to_string(), String::new())).collect())),
+        Mode::Given(given, _) => now.extend(given.facts.of("elsewhere").iter().map(|(name, _)| Name::from(name))),
     }
     now
 }
@@ -533,14 +534,14 @@ pub fn made_in_way(number: usize, way: (usize, usize)) {
             let mut lookers: BTreeMap<String, String> = BTreeMap::new();
             for (name, others) in looks {
                 for other in others {
-                    let all = lookers.entry(other).or_default();
+                    let all = lookers.entry(other.to_string()).or_default();
                     all.push_str(&name);
                     all.push(' ');
                 }
             }
             facts.insert("lookers".to_string(), lookers);
         }
-        Mode::Given(given, _) => drop(given.since.insert("looks".to_string(), looks.into_iter().map(|(name, others)| (name, Vec::from_iter(others).join(" "))).collect())),
+        Mode::Given(given, _) => drop(given.since.insert("looks".to_string(), looks.into_iter().map(|(name, others)| (name.to_string(), Vec::from_iter(others).join(" "))).collect())),
     }
 }
 
@@ -563,7 +564,7 @@ pub fn functions(nodes: &[IRNode]) {
         Mode::Off => {}
         Mode::Kept(facts, ..) => {
             let own = |name: &str| !crate::frontend::runtime::is_runtime(name) || crate::frontend::structs::method_parts(name).is_some();
-            let mut callers: BTreeMap<String, String> = functions.clone().map(|(name, _)| (name.clone(), String::new())).collect();
+            let mut callers: BTreeMap<String, String> = functions.clone().map(|(name, _)| (name.to_string(), String::new())).collect();
             facts.insert("functions".to_string(), callers.clone());
             callers.retain(|name, _| own(name));
             let called = crate::fast::parts(nodes, |part| {
@@ -572,7 +573,7 @@ pub fn functions(nodes: &[IRNode]) {
             });
             for (name, called) in called.into_iter().flatten() {
                 for other in called {
-                    if let Some(all) = callers.get_mut(&other) {
+                    if let Some(all) = callers.get_mut(other.as_str()) {
                         all.push_str(name);
                         all.push(' ');
                     }
@@ -581,7 +582,7 @@ pub fn functions(nodes: &[IRNode]) {
             facts.insert("callers".to_string(), callers);
         }
         Mode::Given(given, _) => {
-            let new = functions.filter(|(name, _)| given.made.contains(*name)).map(|(name, body)| (name.clone(), Vec::from_iter(calls(body)).join(" "))).collect();
+            let new = functions.filter(|(name, _)| given.made.contains((*name).as_str())).map(|(name, body)| (name.to_string(), Vec::from_iter(calls(body)).join(" "))).collect();
             given.since.insert("calls".to_string(), new);
         }
     }
@@ -634,10 +635,10 @@ fn read_type(text: &str) -> Option<Type> {
         return Some(Type::Array(Box::new(read_type(of)?), n.parse().ok()?));
     }
     if let Some(name) = text.strip_prefix("struct ") {
-        return Some(Type::Struct(name.to_string()));
+        return Some(Type::Struct(name.into()));
     }
     if let Some(name) = text.strip_prefix("enum ") {
-        return Some(Type::Enum(name.to_string()));
+        return Some(Type::Enum(name.into()));
     }
     use Type::*;
     [Int, Float, F32, String, Char, I8, U8, Bool, I16, U16, U32, I64, U64, I128, U128, Void].into_iter().find(|ty| ty.name() == text)
@@ -682,11 +683,11 @@ pub fn settle_types(nodes: &[IRNode], types: &Types) {
             IRNode::Function { name, params, return_type, .. } if own(name) && (return_type.has_holes() || params.iter().any(|(_, ty)| ty.has_holes())) => {
                 let each = types.param_types(name).unwrap_or_default().into_iter();
                 let all: Vec<String> = std::iter::once(types.returns(name).resolved()).chain(each).map(|ty| write_type(&ty.declared()).unwrap_or("?".to_string())).collect();
-                signatures.insert(name.clone(), all.join(";"));
+                signatures.insert(name.to_string(), all.join(";"));
             }
             IRNode::VarDecl(locals) => {
                 for local in locals {
-                    seen.insert(local.name.clone(), name_of(types.var(&local.name)));
+                    seen.insert(local.name.to_string(), name_of(types.var(&local.name)));
                 }
             }
             _ => {}
@@ -701,7 +702,7 @@ pub fn settle_types(nodes: &[IRNode], types: &Types) {
     }
     // what a function's code says of them
     let short: HashSet<&str> = signatures.keys().filter_map(|name| crate::frontend::structs::method_parts(name)).map(|(_, method)| method).collect();
-    let open: HashSet<String> = signatures.keys().flat_map(|name| types.params_of(name).to_vec()).collect();
+    let open: HashSet<String> = signatures.keys().flat_map(|name| types.params_of(name).to_vec()).map(String::from).collect();
     let fields: HashSet<&str> = seen.keys().filter_map(|name| name.strip_prefix('.')).filter_map(|name| name.rsplit_once('.')).map(|(_, field)| field).collect();
     let made = made_again();
     // (each thread with types of its own, which keep what they find as they go)
@@ -713,37 +714,37 @@ pub fn settle_types(nodes: &[IRNode], types: &Types) {
         let mut says: Vec<(String, String)> = Vec::new();
         while let Some(node) = nodes.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
         let IRNode::Function { name, body, .. } = node else { continue };
-        if !own(name) || !(kept || made.contains(name)) {
+        if !own(name) || !(kept || made.contains(name.as_str())) {
             continue;
         }
         let said: std::cell::RefCell<BTreeSet<String>> = Default::default();
         let note = |what: String| drop(said.borrow_mut().replace(what));
         let of = |e: &Expr| name_of(types.of(e));
         let all = |args: &[Expr]| args.iter().map(&of).collect::<Vec<_>>().join(",");
-        let global = |v: &String| open.contains(v) || seen.contains_key(v);
+        let global = |v: &Name| open.contains(v.as_str()) || seen.contains_key(v.as_str());
         let names = |e: &Expr| {
             let mut found: Vec<String> = Vec::new();
             each(e, &mut |e| match e {
-                Expr::Variable(v) if global(v) => found.push(v.clone()),
+                Expr::Variable(v) if global(v) => found.push(v.to_string()),
                 Expr::Field { field, .. } if fields.contains(field.as_str()) => found.push(format!(".{field}")),
                 _ => {}
             });
             found.join(" ")
         };
-        let called = |name: &String, args: &[Expr]| {
-            if signatures.contains_key(name) {
+        let called = |name: &Name, args: &[Expr]| {
+            if signatures.contains_key(name.as_str()) {
                 note(format!("{name}({})", all(args)));
             }
             for a in args {
                 if let Expr::Literal(crate::frontend::Literal::String(f)) = a
-                    && (signatures.contains_key(f) || f.starts_with("__sf_lambda"))
+                    && (signatures.contains_key(f.as_str()) || f.starts_with("__sf_lambda"))
                     && name.starts_with('#')
                 {
                     note(format!("{name} {f}"));
                 }
             }
         };
-        let gives = signatures.get(name).is_some();
+        let gives = signatures.get(name.as_str()).is_some();
         crate::frontend::optimize::visit(
             body,
             &mut |n| match n {
@@ -775,7 +776,7 @@ pub fn settle_types(nodes: &[IRNode], types: &Types) {
                 _ => {}
             },
         );
-        says.push((name.clone(), said.into_inner().into_iter().collect::<Vec<_>>().join("\n")));
+        says.push((name.to_string(), said.into_inner().into_iter().collect::<Vec<_>>().join("\n")));
         }
         says
     });

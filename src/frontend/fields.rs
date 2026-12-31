@@ -7,6 +7,7 @@
 //! have changed the list (a call, a store), and otherwise right where the copy was, each into a
 //! variable of its own.
 
+use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
 use crate::shared::VAR_NAME_EXTENSION;
 
@@ -19,8 +20,8 @@ use super::{Expr, IRNode, Local, Part, PrintArg, Token, Type};
 /// What a struct variable is read from.
 struct From<'a> {
     strukt: &'a StructDef,
-    list: String,
-    index: String,
+    list: Name,
+    index: Name,
 }
 
 /// How a field of one is used after it's read.
@@ -41,7 +42,7 @@ pub fn read(nodes: &mut [IRNode], defs: &Defs) {
     if defs.structs.is_empty() {
         return;
     }
-    let globals: HashSet<String> = nodes.iter().filter_map(|n| match n { IRNode::VarDecl(all) => Some(all.iter().map(|l| l.name.clone())), _ => None }).flatten().collect();
+    let globals: HashSet<Name> = nodes.iter().filter_map(|n| match n { IRNode::VarDecl(all) => Some(all.iter().map(|l| l.name.clone())), _ => None }).flatten().collect();
     let mut global_lists = HashMap::default();
     for n in nodes.iter() {
         if let IRNode::VarDecl(all) = n {
@@ -51,10 +52,10 @@ pub fn read(nodes: &mut [IRNode], defs: &Defs) {
     for n in nodes {
         let IRNode::Function { name, params, body, .. } = n else { continue };
         // (the lists in sight, by their variables)
-        let mut lists: HashMap<String, &StructDef> = HashMap::default();
+        let mut lists: HashMap<Name, &StructDef> = HashMap::default();
         for (param, ty) in params.iter() {
             if let Some(s) = readable(ty, defs) {
-                lists.insert(format!("{name}_{param}{VAR_NAME_EXTENSION}"), s);
+                lists.insert(format!("{name}_{param}{VAR_NAME_EXTENSION}").into(), s);
             }
         }
         each_local(body, &mut |l| if let Some(s) = readable(&l.ty, defs) { lists.insert(l.name.clone(), s); });
@@ -75,30 +76,30 @@ pub fn read(nodes: &mut [IRNode], defs: &Defs) {
             for (to, from) in &copies {
                 // (set to more than one: what it holds isn't followed)
                 if sets[to] == 1 && let Some(s) = lists.get(*from).copied() {
-                    lists.entry(to.to_string()).or_insert(s);
+                    lists.entry(to.into()).or_insert(s);
                 }
             }
             if lists.len() == before {
                 break;
             }
         }
-        let mut found: HashMap<String, From> = HashMap::default();
+        let mut found: HashMap<Name, From> = HashMap::default();
         each_assign(body, &mut |to, value| {
             if sets[to] == 1
                 && !globals.contains(to)
                 && let Some((list, Expr::Variable(index))) = item(value)
                 && let Some(strukt) = lists.get(list)
             {
-                found.insert(to.to_string(), From { strukt, list: list.to_string(), index: index.clone() });
+                found.insert(to.into(), From { strukt, list: list.into(), index: index.clone() });
             }
         });
         if found.is_empty() {
             continue;
         }
         // (every use of each in the function: they must all be ones that are understood)
-        let mut uses: HashMap<String, usize> = HashMap::default();
+        let mut uses: HashMap<Name, usize> = HashMap::default();
         each_expr(body, &mut |e| if let Expr::Variable(v) = e && found.contains_key(v) { *uses.entry(v.clone()).or_default() += 1; });
-        named(body, &mut |v| if found.contains_key(v) { *uses.entry(v.to_string()).or_default() += 1; });
+        named(body, &mut |v| if found.contains_key(v) { *uses.entry(v.into()).or_default() += 1; });
         let mut change = Change { found, uses, globals: &globals, done: HashSet::default() };
         change.block(body);
         if !change.done.is_empty() {
@@ -114,7 +115,7 @@ fn readable<'a>(ty: &Type, defs: &'a Defs) -> Option<&'a StructDef> {
     (s.newtype.is_none()
         && s.fields.iter().all(|f| bytes(&f.ty).is_some() || f.ty == Type::String)
         && !defs.bases.contains_key(name)
-        && [CONSTRUCTOR, DESTRUCTOR, "deref"].iter().all(|m| !defs.methods.contains_key(&(name.to_string(), m.to_string()))))
+        && [CONSTRUCTOR, DESTRUCTOR, "deref"].iter().all(|m| !defs.methods.contains_key(&(name.into(), m.into()))))
     .then_some(s)
 }
 
@@ -139,7 +140,7 @@ fn named(nodes: &[IRNode], f: &mut impl FnMut(&str)) {
 }
 
 /// Takes the declarations of `gone` away.
-fn undeclare(nodes: &mut Vec<IRNode>, gone: &HashSet<String>) {
+fn undeclare(nodes: &mut Vec<IRNode>, gone: &HashSet<Name>) {
     for n in nodes.iter_mut() {
         match n {
             IRNode::VarDecl(all) => all.retain(|l| !gone.contains(&l.name)),
@@ -160,10 +161,10 @@ fn undeclare(nodes: &mut Vec<IRNode>, gone: &HashSet<String>) {
 }
 
 struct Change<'a> {
-    found: HashMap<String, From<'a>>,
-    uses: HashMap<String, usize>,
-    globals: &'a HashSet<String>,
-    done: HashSet<String>,
+    found: HashMap<Name, From<'a>>,
+    uses: HashMap<Name, usize>,
+    globals: &'a HashSet<Name>,
+    done: HashSet<Name>,
 }
 
 impl Change<'_> {
@@ -186,9 +187,9 @@ impl Change<'_> {
                         continue;
                     }
                     let own = format!("{}.{}{VAR_NAME_EXTENSION}", name.strip_suffix(VAR_NAME_EXTENSION).unwrap_or(&name), f.name);
-                    made.push(IRNode::VarDecl(vec![Local { name: own.clone(), ty: f.ty.clone(), init: None, data: None }]));
-                    made.push(IRNode::Assign { name: own.clone(), value: read });
-                    given.insert(f.name.clone(), Expr::Variable(own));
+                    made.push(IRNode::VarDecl(vec![Local { name: own.as_str().into(), ty: f.ty.clone(), init: None, data: None }]));
+                    made.push(IRNode::Assign { name: own.as_str().into(), value: read });
+                    given.insert(f.name.clone(), Expr::Variable(own.into()));
                 }
                 nodes[at + 1..].iter_mut().for_each(|n| put_node(n, &name, &given));
                 nodes.splice(at..=at, made);
@@ -214,7 +215,7 @@ impl Change<'_> {
 
     /// The fields of `name` (just read `from` a list) that `after` uses, if it's used no other way,
     /// nor anywhere else.
-    fn fields(&self, name: &str, from: &From, after: &[IRNode]) -> Option<HashMap<String, Use>> {
+    fn fields(&self, name: &str, from: &From, after: &[IRNode]) -> Option<HashMap<Name, Use>> {
         let mut look = Look { name, from, globals: self.globals, fields: HashMap::default(), late: false, inside: 0, added: false };
         look.block(after)?;
         let seen: usize = look.fields.values().map(|u| u.times).sum();
@@ -226,8 +227,8 @@ impl Change<'_> {
 struct Look<'a> {
     name: &'a str,
     from: &'a From<'a>,
-    globals: &'a HashSet<String>,
-    fields: HashMap<String, Use>,
+    globals: &'a HashSet<Name>,
+    fields: HashMap<Name, Use>,
     late: bool,
     inside: usize,
     /// (see `Use`)
@@ -357,7 +358,7 @@ fn calls(e: &Expr) -> bool {
 }
 
 /// Whether `nodes` may change the list `from`, or what its variables hold.
-fn changes(nodes: &[IRNode], from: &From, globals: &HashSet<String>) -> bool {
+fn changes(nodes: &[IRNode], from: &From, globals: &HashSet<Name>) -> bool {
     nodes.iter().any(|n| match n {
         IRNode::Assign { name, value } => *name == from.list || *name == from.index || globals.contains(name) || calls(value),
         IRNode::Eval(e) | IRNode::Return(Some(e)) => calls(e),
@@ -375,7 +376,7 @@ fn changes(nodes: &[IRNode], from: &From, globals: &HashSet<String>) -> bool {
 }
 
 /// Puts what's `given` for each field of `name` where it's used.
-fn put(e: &mut Expr, name: &str, given: &HashMap<String, Expr>) {
+fn put(e: &mut Expr, name: &str, given: &HashMap<Name, Expr>) {
     if let Expr::Field { base, field } = e
         && matches!(&**base, Expr::Variable(v) if v == name)
     {
@@ -385,7 +386,7 @@ fn put(e: &mut Expr, name: &str, given: &HashMap<String, Expr>) {
     children_mut(e).into_iter().for_each(|c| put(c, name, given));
 }
 
-fn put_node(n: &mut IRNode, name: &str, given: &HashMap<String, Expr>) {
+fn put_node(n: &mut IRNode, name: &str, given: &HashMap<Name, Expr>) {
     let each = |nodes: &mut Vec<IRNode>| nodes.iter_mut().for_each(|n| put_node(n, name, given));
     match n {
         IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => put(value, name, given),

@@ -379,9 +379,9 @@ impl Ty {
             Ty::Str => Type::String,
             Ty::Void => Type::Void,
             Ty::Ptr(t) => Type::Pointer(Box::new(t.declared())),
-            Ty::Struct(name) => Type::Struct(name.to_string()),
-            Ty::Enum(name) => Type::Enum(name.to_string()),
-            Ty::View(name) => Type::Trait(name.to_string()),
+            Ty::Struct(name) => Type::Struct(name.as_str().into()),
+            Ty::Enum(name) => Type::Enum(name.as_str().into()),
+            Ty::View(name) => Type::Trait(name.as_str().into()),
             Ty::Array(t, n) => Type::Array(Box::new(t.declared()), *n),
             Ty::Vector(t, n) => Type::Vector(Box::new(t.declared()), *n),
             Ty::Fn(params, result) => Type::Function(params.iter().map(Ty::declared).collect(), Box::new(result.declared())),
@@ -534,7 +534,7 @@ pub fn bits_literal(e: &Expr) -> Option<i64> {
 
 /// The int `e` works out to if it's made of whole numbers written in the code alone (`2 * 1024`,
 /// a constant's too), each step within an int's range: no other type would give anything else.
-fn int_constant(e: &Expr, numbers: &HashMap<String, i64>) -> Option<i64> {
+fn int_constant(e: &Expr, numbers: &HashMap<Name, i64>) -> Option<i64> {
     let n = match e {
         Expr::At { expr, .. } => int_constant(expr, numbers),
         Expr::Unary { op: Token::Minus, expr } => int_constant(expr, numbers)?.checked_neg(),
@@ -559,7 +559,7 @@ fn int_constant(e: &Expr, numbers: &HashMap<String, i64>) -> Option<i64> {
 /// a whole number written in the code is of the other side's type if that's a `u32`, an `i64` or
 /// a `u64` that holds it (`u + 1` is a `u32`; `u > -1` compares an int with a `u32`), and so is
 /// one worked out from such numbers alone (`u % (2 * 1024)`).
-fn beside(e: &Expr, own: &Ty, other: &Ty, numbers: &HashMap<String, i64>) -> Ty {
+fn beside(e: &Expr, own: &Ty, other: &Ty, numbers: &HashMap<Name, i64>) -> Ty {
     match (int_literal(e).or_else(|| int_constant(e, numbers)), other.promoted()) {
         (Some(n), t) if t.beyond_int() && t.holds(n) => t,
         // (a number of 128 bits: a `u128` next to one, as a smaller one is)
@@ -583,25 +583,25 @@ fn hash(name: &str) -> u64 {
 /// Inferred types of every variable (by IR name) and every function's result.
 #[derive(Debug, Default)]
 pub struct Types {
-    vars: HashMap<String, Ty>,
+    vars: HashMap<Name, Ty>,
     /// variables a code generator makes for code it writes itself, and their types (see
     /// `made_var`)
-    made: std::cell::RefCell<HashMap<String, Ty>>,
+    made: std::cell::RefCell<HashMap<Name, Ty>>,
     /// variables whose whole type is written: inference leaves them alone
-    fixed: HashSet<String>,
-    returns: Arc<HashMap<String, Ty>>,
+    fixed: HashSet<Name>,
+    returns: Arc<HashMap<Name, Ty>>,
     /// functions whose whole return type is written
-    fixed_returns: Arc<HashSet<String>>,
+    fixed_returns: Arc<HashSet<Name>>,
     /// IR names of each function's parameters, in order
-    params: Arc<HashMap<String, Vec<String>>>,
+    params: Arc<HashMap<Name, Vec<Name>>>,
     /// where functions are looked at on several threads (see `apart`): what `vars` and `fixed` say of the
     /// parameters and globals, which each thread sees and none changes
     outer: Option<Arc<Outer>>,
     /// `auto` variables and their initial values
-    autos: HashMap<String, Expr>,
+    autos: HashMap<Name, Expr>,
     changed: bool,
     /// the function being looked at, set where only it can see its variables (see `Visits`)
-    current: Option<String>,
+    current: Option<Name>,
     /// something only `current` can see was found out, and something others may see
     found_here: bool,
     found_shared: u32,
@@ -616,7 +616,7 @@ pub struct Types {
     defs: Arc<Defs>,
     /// the types of fields made by assigning to them (Python's `self.x = x`, see `Field`), as
     /// worked out so far: (struct, field) -> type
-    fields: HashMap<(String, String), Ty>,
+    fields: HashMap<(Name, Name), Ty>,
     /// set for the program as it's written (for the type checker and `lower`): comparisons,
     /// `&&`, `||` and `!` give a `bool` there. In the program `lower` hands to the code
     /// generators nothing is a `bool` any more: those give an int, 1 or 0.
@@ -625,7 +625,7 @@ pub struct Types {
     /// it points to, for pointers nothing else says it of (see `hint`)
     hints: bool,
     /// the variables and functions whose pointers' types come from such hints
-    hinted: HashSet<String>,
+    hinted: HashSet<Name>,
     /// whether the program has vectors (see `vectors`) or structs with operators (see
     /// `operators`): only then is each expression looked at as one might be
     vectors: bool,
@@ -634,26 +634,26 @@ pub struct Types {
     known: std::cell::RefCell<HashMap<usize, Ty>>,
     /// variables given a map written out (`HashMap::default()`, see `maps::LITERAL`) of no type
     /// written: of the type of what's put in them first (see `new_map`)
-    new_maps: HashSet<String>,
+    new_maps: HashSet<Name>,
     /// variables given an empty set (`set()`, see `maps::SET_LITERAL`) of no type written: of
     /// the type of what's added to them first (see `new_set`)
-    new_sets: HashSet<String>,
+    new_sets: HashSet<Name>,
     /// variables given a generic struct's value made without its types (`BinaryHeap::new()`, see `structs::NEW`),
     /// and which struct's: of the type of what's first put in it (see `new_generic`)
-    new_generics: HashMap<String, String>,
+    new_generics: HashMap<Name, Name>,
     /// the maps' structs (`Map<string,int>`) such variables turn out to be, made or not yet
-    wanted_maps: std::cell::RefCell<Vec<String>>,
+    wanted_maps: std::cell::RefCell<Vec<Name>>,
 }
 
 /// An operator that calls a free function (see `Types::free_operator`): the function, the types
 /// it takes, and what makes a number on either side its struct.
 #[derive(Debug, Clone)]
 pub struct FreeOperator {
-    pub function: String,
+    pub function: Name,
     pub left: Ty,
     pub right: Ty,
-    pub coerce_left: Option<String>,
-    pub coerce_right: Option<String>,
+    pub coerce_left: Option<Name>,
+    pub coerce_right: Option<Name>,
 }
 
 /// What the last look at a function found. Looking again finds nothing new if that look found nothing (`done`)
@@ -672,8 +672,8 @@ const LEAST: usize = 200;
 /// See `Types::outer`.
 #[derive(Debug, Default)]
 struct Outer {
-    vars: HashMap<String, Ty>,
-    fixed: HashSet<String>,
+    vars: HashMap<Name, Ty>,
+    fixed: HashSet<Name>,
 }
 
 impl Types {
@@ -685,16 +685,16 @@ impl Types {
     /// of its initial value, whatever is assigned to it later; the type checker sees them this
     /// way. (Code generation can use `infer`: in a program that passes the checker, everything
     /// assigned to an `auto` variable has its type anyway.)
-    pub fn infer_with_autos(nodes: &[IRNode], autos: HashMap<String, Expr>) -> Types {
+    pub fn infer_with_autos(nodes: &[IRNode], autos: HashMap<Name, Expr>) -> Types {
         Types::build(nodes, autos, &Defs::default(), false)
     }
 
     /// Like `infer_with_autos`, for a program as it's written, with structs and traits `defs`.
-    pub fn infer_with(nodes: &[IRNode], autos: HashMap<String, Expr>, defs: &Defs) -> Types {
+    pub fn infer_with(nodes: &[IRNode], autos: HashMap<Name, Expr>, defs: &Defs) -> Types {
         Types::build(nodes, autos, defs, true)
     }
 
-    fn build(nodes: &[IRNode], autos: HashMap<String, Expr>, defs: &Defs, written: bool) -> Types {
+    fn build(nodes: &[IRNode], autos: HashMap<Name, Expr>, defs: &Defs, written: bool) -> Types {
         let optionals = defs.optionals.read().unwrap().len();
         if let Some(t) = Types::build_at(nodes, &autos, defs, written, true) {
             return t;
@@ -705,7 +705,7 @@ impl Types {
 
     /// `build`; if `apart`, most functions on several threads, where that's worth it (`None` if one of them turns out to
     /// say something of what others see: it's all to be done in order then).
-    fn build_at(nodes: &[IRNode], autos: &HashMap<String, Expr>, defs: &Defs, written: bool, apart: bool) -> Option<Types> {
+    fn build_at(nodes: &[IRNode], autos: &HashMap<Name, Expr>, defs: &Defs, written: bool, apart: bool) -> Option<Types> {
         let autos = autos.clone();
         // (what's been lowered has no vectors, nor operators of structs)
         let vectors = written && super::vectors::used(nodes, defs);
@@ -725,8 +725,8 @@ impl Types {
         let signatures = crate::fast::parts(nodes, |part| {
             let functions = part.iter().filter_map(|n| match n {
                 IRNode::Function { name, params, return_type, .. } => {
-                    let scoped: Vec<(String, Ty, bool)> = params.iter().map(|(p, ty)| ([name, "_", p, VAR_NAME_EXTENSION].concat(), Ty::from_declared(ty), !ty.has_holes())).collect();
-                    Some((name.clone(), scoped.iter().map(|(p, ..)| p.clone()).collect::<Vec<String>>(), scoped, name.clone(), Ty::from_declared(return_type), (!return_type.has_holes()).then(|| name.clone())))
+                    let scoped: Vec<(Name, Ty, bool)> = params.iter().map(|(p, ty)| ([name, "_", p, VAR_NAME_EXTENSION].concat().into(), Ty::from_declared(ty), !ty.has_holes())).collect();
+                    Some((name.clone(), scoped.iter().map(|(p, ..)| p.clone()).collect::<Vec<Name>>(), scoped, name.clone(), Ty::from_declared(return_type), (!return_type.has_holes()).then(|| name.clone())))
                 }
                 _ => None,
             });
@@ -779,7 +779,7 @@ impl Types {
             }
         }
 
-        let autos: Vec<(String, Expr)> = t.autos.iter().map(|(v, e)| (v.clone(), e.clone())).collect();
+        let autos: Vec<(Name, Expr)> = t.autos.iter().map(|(v, e)| (v.clone(), e.clone())).collect();
         // first what addresses, declarations, calls and assignments say; then, for the pointers
         // still to anything, what's stored through them
         // (a function is looked at again only if that may find something: see `Visits`)
@@ -869,7 +869,7 @@ impl Types {
     /// finds out anything others can see, which is so where parameters, results and globals have their types written. If one
     /// does, nothing is kept, and it's all to be done in order. Whether it was done.
     fn apart(&mut self, nodes: &[IRNode], tied: &[bool]) -> bool {
-        let functions: Vec<(&String, &Vec<IRNode>)> =
+        let functions: Vec<(&Name, &Vec<IRNode>)> =
             nodes.iter().zip(tied).filter_map(|(n, tied)| match n { IRNode::Function { name, body, .. } if !tied => Some((name, body)), _ => None }).collect();
         let threads = crate::fast::threads(functions.len(), LEAST);
         let optionals = self.defs.optionals.read().unwrap().len();
@@ -989,12 +989,12 @@ impl Types {
     /// The fields' types, as worked out.
     fn finish_fields(&mut self) {
         let t = self;
-        let owners: Vec<(usize, usize, String)> = t
+        let owners: Vec<(usize, usize, Name)> = t
             .defs
             .structs
             .iter()
             .enumerate()
-            .flat_map(|(i, s)| s.fields.iter().enumerate().filter(|(_, f)| f.ty.has_holes()).map(move |(j, f)| (i, j, s.name.clone() + "." + &f.name)))
+            .flat_map(|(i, s)| s.fields.iter().enumerate().filter(|(_, f)| f.ty.has_holes()).map(move |(j, f)| (i, j, Name::from(format!("{}.{}", s.name, f.name)))))
             .collect();
         for (i, j, _) in owners {
             let (strukt, field) = (t.defs.structs[i].name.clone(), t.defs.structs[i].fields[j].name.clone());
@@ -1008,8 +1008,8 @@ impl Types {
 
     /// Field `field` of struct `strukt` (whose type is worked out) can hold a `t`.
     fn set_field(&mut self, strukt: &str, field: &str, t: Ty) {
-        let owner = self.defs.field_owner(strukt, field).unwrap_or_else(|| strukt.to_string());
-        let key = (owner, field.to_string());
+        let owner = self.defs.field_owner(strukt, field).unwrap_or_else(|| strukt.into());
+        let key = (Name::from(owner), Name::from(field));
         let Some(old) = self.fields.get(&key).cloned() else { return };
         let new = old.join(&t);
         if new != old {
@@ -1022,10 +1022,10 @@ impl Types {
     pub(super) fn declare(&mut self, var: &str, declared: &Type) {
         let ty = Ty::from_declared(declared);
         if ty != Ty::Unknown {
-            self.vars.insert(var.to_string(), ty);
+            self.vars.insert(var.into(), ty);
         }
         if !declared.has_holes() {
-            self.fixed.insert(var.to_string());
+            self.fixed.insert(var.into());
         }
     }
 
@@ -1099,7 +1099,7 @@ impl Types {
                 if let Some(e) = self.defs.enum_def(s) {
                     return e.variants.iter().any(|v| v.fields.iter().any(|f| self.drops(&Ty::from_declared(&f.ty), seen, strings)));
                 }
-                self.defs.lineage(s).iter().any(|c| self.defs.methods.contains_key(&(c.to_string(), structs::DESTRUCTOR.to_string())))
+                self.defs.lineage(s).iter().any(|c| self.defs.methods.contains_key(&(c.into(), structs::DESTRUCTOR.into())))
                     || self.defs.strukt(s).is_some_and(|d| d.fields.iter().any(|f| self.drops(&Ty::from_declared(&f.ty), seen, strings)))
             }
             Ty::Array(elem, n) => *n > 0 && self.drops(elem, seen, strings),
@@ -1213,7 +1213,7 @@ impl Types {
             // (an array's function: the copy for its values, named where it's called or not)
             Some(Ty::Array(..)) if method.starts_with("array_") && self.params.contains_key(method) => MethodTarget::Array(method.to_string()),
             // (unless the program has a function by that name, which `a.first()` calls then)
-            Some(Ty::Array(element, _)) if self.params.contains_key(&array_function(&element, method)) && !self.params.contains_key(method) => {
+            Some(Ty::Array(element, _)) if self.params.contains_key(array_function(&element, method).as_str()) && !self.params.contains_key(method) => {
                 MethodTarget::Array(array_function(&element, method))
             }
             _ if super::strings::text_method(receiver, method).is_some() => MethodTarget::Text(super::strings::text_method(receiver, method).unwrap()),
@@ -1228,7 +1228,7 @@ impl Types {
     /// (`let mut m = HashMap::default();`, see `new_maps`) turns out to be when method `method` is
     /// called on it with `args`: Rust's `m.insert(k, v)` and `m.entry(k).or_insert(v)` say the
     /// types of its keys and values.
-    pub fn new_map(&self, receiver: &Expr, method: &str, args: &[Expr]) -> Option<(String, String)> {
+    pub fn new_map(&self, receiver: &Expr, method: &str, args: &[Expr]) -> Option<(Name, Name)> {
         let (v, key, value) = match (super::maps::unmarked(receiver), method, args) {
             // (Rust's `m.insert(k, v)`, Java's `m.put(k, v)`, JavaScript's `m.set(k, v)`)
             (Expr::Variable(v), "insert" | "put" | "set", [key, value]) => (v, self.of(key), self.of(value)),
@@ -1256,7 +1256,7 @@ impl Types {
             _ => return None,
         };
         // (types not known yet are, the next time round)
-        (self.new_maps.contains(v) && self.var(v) == Ty::Unknown && key != Ty::Unknown && value != Ty::Unknown).then(|| (v.clone(), self.map_named(&key, &value)))
+        (self.new_maps.contains(v) && self.var(v) == Ty::Unknown && key != Ty::Unknown && value != Ty::Unknown).then(|| (*v, self.map_named(&key, &value).into()))
     }
 
     /// The struct of a map with keys of type `key` and values of type `value`.
@@ -1271,8 +1271,8 @@ impl Types {
             self.set(v, Ty::Cell(kept(Ty::Struct(map.as_str().into()))));
         }
         let mut wanted = self.wanted_maps.borrow_mut();
-        if !wanted.contains(&map) {
-            wanted.push(map);
+        if !wanted.contains(&Name::from(&map)) {
+            wanted.push(map.into());
         }
     }
 
@@ -1300,14 +1300,14 @@ impl Types {
             return Ty::Struct(name.into());
         }
         let mut wanted = self.wanted_maps.borrow_mut();
-        if !wanted.contains(&name) {
-            wanted.push(name);
+        if !wanted.contains(&Name::from(&name)) {
+            wanted.push(name.into());
         }
         Ty::Unknown
     }
 
     /// The maps' structs variables given a map written out without a type turned out to be.
-    pub fn wanted_maps(&self) -> Vec<String> {
+    pub fn wanted_maps(&self) -> Vec<Name> {
         self.wanted_maps.borrow().clone()
     }
 
@@ -1315,7 +1315,7 @@ impl Types {
     /// `args`: an array (`let xs = [1, 2, 3];`) that something is added to or taken from is a
     /// list of its values' type, as in Python and JavaScript (see `lists.sf`). The name of the
     /// list's struct (`List<int>`), which the program may not have a copy of yet.
-    pub fn grows(&self, receiver: &Ty, method: &str, args: &[Expr]) -> Option<String> {
+    pub fn grows(&self, receiver: &Ty, method: &str, args: &[Expr]) -> Option<Name> {
         // (and what goes through one in parallel, rayon's: a `vec![...]` is a list there)
         const GROWING: [&str; 33] = ["sort_less", "sort_down", "sort_range", "sort_by_key_desc", "dedup", "dedup_by_key", "retain", "truncate", "drain", "drain_range", "drain_from", "heapify", "heappush", "heappop", "heapreplace", "heappushpop", "insort", "insort_left", "push", "append", "add", "push_back", "insert", "pop", "pop_at", "remove", "clear", "extend", "reserve", "sort", "par_iter", "par_iter_mut", "into_par_iter"];
         let Ty::Array(element, n) = receiver else { return None };
@@ -1330,7 +1330,7 @@ impl Types {
             (Ty::Unknown, 0, Some(value)) => self.of(value),
             (element, _, _) => element.clone(),
         };
-        (element != Ty::Unknown).then(|| format!("List<{}>", generic_arg(&element)))
+        ((element != Ty::Unknown).then(|| format!("List<{}>", generic_arg(&element)))).map(Name::from)
     }
 
     /// The type of the values of a list of type `ty` (see `lists.sf`), if it's one.
@@ -1410,8 +1410,8 @@ impl Types {
             return Some(Ty::Cell(kept(Ty::Struct(name.into()))));
         }
         let mut wanted = self.wanted_maps.borrow_mut();
-        if !wanted.contains(&name) {
-            wanted.push(name);
+        if !wanted.contains(&Name::from(&name)) {
+            wanted.push(name.into());
         }
         None
     }
@@ -1436,7 +1436,7 @@ impl Types {
     /// The variable and set struct (`Set<int>`) an empty set without a type (`s = set()`, see
     /// `new_sets`) turns out to be when method `method` is called on it with `args`: `s.add(x)`
     /// says the type of its values.
-    pub fn new_set(&self, receiver: &Expr, method: &str, args: &[Expr]) -> Option<(String, Ty)> {
+    pub fn new_set(&self, receiver: &Expr, method: &str, args: &[Expr]) -> Option<(Name, Ty)> {
         let Expr::Variable(v) = super::maps::unmarked(receiver) else { return None };
         if !matches!(method, "add" | "insert" | "Add") || args.len() != 1 || !self.new_sets.contains(v) || self.var(v) != Ty::Unknown {
             return None;
@@ -1447,7 +1447,7 @@ impl Types {
     /// The variable that a generic struct's value made without its types was given to (see `new_generics`), and the
     /// struct it turns out to be (`BinaryHeap<int>`) when method `method` is called on it with `args`: `h.push(x)` says
     /// the type of what it holds, as `push`'s parameters do.
-    fn new_generic(&self, receiver: &Expr, method: &str, args: &[Expr]) -> Option<(String, String)> {
+    fn new_generic(&self, receiver: &Expr, method: &str, args: &[Expr]) -> Option<(Name, Name)> {
         let Expr::Variable(v) = super::maps::unmarked(receiver) else { return None };
         let template = self.new_generics.get(v).filter(|_| self.var(v) == Ty::Unknown)?;
         Some((v.clone(), self.generic_of(template, method, args)?))
@@ -1473,7 +1473,7 @@ impl Types {
     }
 
     /// The copy of generic struct `template` whose `method` takes `args`, if they say each of its types.
-    fn generic_of(&self, template: &str, method: &str, args: &[Expr]) -> Option<String> {
+    fn generic_of(&self, template: &str, method: &str, args: &[Expr]) -> Option<Name> {
         let (n, says) = self.defs.says.get(template)?;
         let (_, parts) = says.iter().find(|(name, parts)| name == method && parts.len() == args.len())?;
         let mut types = vec![Ty::Unknown; *n];
@@ -1485,7 +1485,7 @@ impl Types {
         if types.iter().any(|t| matches!(t, Ty::Unknown | Ty::Void)) {
             return None;
         }
-        Some(format!("{template}<{}>", types.iter().map(generic_arg).collect::<Vec<_>>().join(",")))
+        Some(format!("{template}<{}>", types.iter().map(generic_arg).collect::<Vec<_>>().join(",")).into())
     }
 
     /// The type of `struct_name`, if the program has it (else it's asked for: see `wanted_maps`).
@@ -1494,8 +1494,8 @@ impl Types {
             return if super::algorithms::counted_queue(&struct_name) { Ty::Cell(kept(Ty::Struct(struct_name.into()))) } else { Ty::Struct(struct_name.into()) };
         }
         let mut wanted = self.wanted_maps.borrow_mut();
-        if !wanted.contains(&struct_name) {
-            wanted.push(struct_name);
+        if !wanted.contains(&Name::from(&struct_name)) {
+            wanted.push(struct_name.into());
         }
         Ty::Unknown
     }
@@ -1613,9 +1613,9 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         }
         if let Some((name, call)) = self.map_property(&self.of(base), field) {
             return Some(if call {
-                self.of(&Expr::Method { receiver: Part::new(base.clone()), method: name.to_string(), args: Vec::new() })
+                self.of(&Expr::Method { receiver: Part::new(base.clone()), method: name.into(), args: Vec::new() })
             } else {
-                self.of(&Expr::Field { base: Part::new(base.clone()), field: name.to_string() })
+                self.of(&Expr::Field { base: Part::new(base.clone()), field: name.into() })
             });
         }
         // what an optional holds, and whether it holds something: of any value (one that isn't
@@ -1648,7 +1648,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         match self.of(base).record()? {
             // JavaScript's `a.length`
             Ty::Array(..) if field == "length" => Some(Ty::Int),
-            Ty::Struct(name) => match self.fields.get(&(self.defs.field_owner(&name, field).unwrap_or(name.to_string()), field.to_string())) {
+            Ty::Struct(name) => match self.fields.get(&(self.defs.field_owner(&name, field).unwrap_or(name.as_str().into()), field.into())) {
                 Some(ty) => Some(ty.clone()),
                 None => self.defs.field_type(&name, field).map(|t| Ty::from_declared(&t)).or_else(|| self.bound_method(&name, field)),
             },
@@ -1710,11 +1710,11 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
 
     /// The IR names of a Surf function's parameters, in order.
     /// The fields made by assigning to them, by struct, with their types.
-    pub fn made_fields(&self) -> impl Iterator<Item = (&(String, String), &Ty)> {
+    pub fn made_fields(&self) -> impl Iterator<Item = (&(Name, Name), &Ty)> {
         self.fields.iter()
     }
 
-    pub fn params_of(&self, func: &str) -> &[String] {
+    pub fn params_of(&self, func: &str) -> &[Name] {
         self.params.get(func).map_or(&[], Vec::as_slice)
     }
 
@@ -1740,7 +1740,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     /// A variable of type `ty` that a code generator makes for code it writes itself (the sums of
     /// rounds done at once, say): its name is one the program can't have.
     pub fn made_var(&self, name: &str, ty: Ty) {
-        self.made.borrow_mut().insert(name.to_string(), ty);
+        self.made.borrow_mut().insert(name.into(), ty);
     }
 
     /// What `x.method(...)` is called on, for an `x` of type `ty`, if not `x` itself: what a
@@ -1888,7 +1888,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 let t = self.of(expr);
                 if let Ty::Struct(s) = &t
                     && let Some(m) = super::operators::method(&self.defs, s, &Token::Minus, true)
-                    && let Some(method) = self.defs.methods.get(&(s.to_string(), m))
+                    && let Some(method) = self.defs.methods.get(&(s.as_str().into(), m))
                 {
                     return self.returns(&method.function);
                 }
@@ -1910,7 +1910,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             {
                 let Ty::Struct(s) = self.of(&args[0]) else { unreachable!() };
                 let m = super::operators::function_method(&self.defs, &s, name).unwrap_or_default();
-                match self.defs.methods.get(&(s.to_string(), m)) {
+                match self.defs.methods.get(&(s.as_str().into(), m)) {
                     Some(method) => self.returns(&method.function.clone()),
                     None => Ty::Unknown,
                 }
@@ -1962,8 +1962,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         *expected == Ty::Str && matches!(super::maps::unmarked(e), Expr::Unary { op: Token::Ampersand, expr } if self.of(expr) == Ty::Str)
     }
 
-    pub fn operator_method(&self, l: &Ty, r: &Ty, op: &Token) -> Option<(String, String)> {
-        let found = |s: &str, m: String| self.defs.methods.get(&(s.to_string(), m.clone())).map(|method| (m, method.function.clone()));
+    pub fn operator_method(&self, l: &Ty, r: &Ty, op: &Token) -> Option<(Name, Name)> {
+        let found = |s: &str, m: Name| self.defs.methods.get(&(s.into(), m)).map(|method| (m, method.function.clone()));
         // a narrower struct on the left of a wider one: the wider one's (`n + d`, a big integer
         // and a decimal: see `operators::widen`)
         if let (Ty::Struct(a), Ty::Struct(b)) = (l, r)
@@ -1972,23 +1972,23 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             let m = super::operators::method(&self.defs, b, op, false).or_else(|| {
                 (*op == Token::BangEqual).then(|| super::operators::method(&self.defs, b, &Token::EqualEqual, false)).flatten()
             })?;
-            return found(b, m);
+            return found(b, m.into());
         }
         if let Ty::Struct(s) = l {
             if let Some(m) = super::operators::method(&self.defs, s, op, false) {
-                return found(s, m);
+                return found(s, m.into());
             }
             if *op == Token::BangEqual
                 && let Some(m) = super::operators::method(&self.defs, s, &Token::EqualEqual, false)
             {
-                return found(s, m);
+                return found(s, m.into());
             }
         }
         if let Ty::Struct(s) = r
             && !matches!(l, Ty::Struct(x) if x == s)
             && let Some(m) = super::operators::reflected(&self.defs, s, op)
         {
-            return found(s, m);
+            return found(s, m.into());
         }
         // a number on the left of a struct that makes numbers its own (`2 * z`: see `coerce`)
         if let Ty::Struct(s) = r
@@ -1998,7 +1998,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             let m = super::operators::method(&self.defs, s, op, false).or_else(|| {
                 (*op == Token::BangEqual).then(|| super::operators::method(&self.defs, s, &Token::EqualEqual, false)).flatten()
             })?;
-            return found(s, m);
+            return found(s, m.into());
         }
         None
     }
@@ -2014,7 +2014,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         // (or one of its alternates' copies, `__add___vector<int,int>`: see `Generics::alternates`)
         let named = |f: &str| f == python || f.strip_prefix(python).is_some_and(|rest| rest.starts_with('<') || (rest.starts_with('_') && rest.contains('<')));
         // a number, made the struct made like `other` for its type (`Matrix<int>` -> `Matrix<float>`)
-        let coerced = |number: &Ty, other: &Ty| -> Option<(Ty, String)> {
+        let coerced = |number: &Ty, other: &Ty| -> Option<(Ty, Name)> {
             let Ty::Struct(s) = other else { return None };
             let base = &s[..s.find('<')?];
             let number_name = match number {
@@ -2032,7 +2032,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         // as it is, not made a struct
         let for_numbers = |f: &str| f.contains("_scalar");
         if scalar(l) != scalar(r) && (generic(l) || generic(r)) {
-            let mut names: Vec<&String> = self.params.keys().filter(|f| named(f) && for_numbers(f)).collect();
+            let mut names: Vec<&Name> = self.params.keys().filter(|f| named(f) && for_numbers(f)).collect();
             names.sort();
             if let Some(function) = names.into_iter().find(|f| self.param_types(f).is_some_and(|p| p.len() == 2 && p[0] == *l && p[1] == *r)) {
                 return Some(FreeOperator { function: function.clone(), left: l.clone(), right: r.clone(), coerce_left: None, coerce_right: None });
@@ -2049,7 +2049,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         if !matches!(l2, Ty::Struct(_)) && !matches!(r2, Ty::Struct(_)) {
             return None;
         }
-        let mut names: Vec<&String> = self.params.keys().filter(|f| named(f) && !for_numbers(f)).collect();
+        let mut names: Vec<&Name> = self.params.keys().filter(|f| named(f) && !for_numbers(f)).collect();
         names.sort();
         let function = names.into_iter().find(|f| self.param_types(f).is_some_and(|p| p.len() == 2 && p[0] == l2 && p[1] == r2))?.clone();
         Some(FreeOperator { function, left: l2, right: r2, coerce_left, coerce_right })
@@ -2057,11 +2057,11 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
 
     /// The free function `-` alone calls on a struct of type `t` without a method for it: one
     /// named `__neg__` (or a generic one's copy, `__neg__<int>`) that takes it.
-    pub fn free_negation(&self, t: &Ty) -> Option<String> {
+    pub fn free_negation(&self, t: &Ty) -> Option<Name> {
         if !matches!(t, Ty::Struct(_)) {
             return None;
         }
-        let mut names: Vec<&String> = self.params.keys().filter(|f| *f == "__neg__" || f.starts_with("__neg__<") || (f.starts_with("__neg___") && f.contains('<'))).collect();
+        let mut names: Vec<&Name> = self.params.keys().filter(|f| *f == "__neg__" || f.starts_with("__neg__<") || (f.starts_with("__neg___") && f.contains('<'))).collect();
         names.sort();
         names.into_iter().find(|f| self.param_types(f).is_some_and(|p| p.len() == 1 && p[0] == *t)).cloned()
     }
@@ -2276,7 +2276,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             // a generic struct's value made without its types: of what it's made of, if that says (`BinaryHeap::from(xs)`)
             Expr::Call { name, args } if structs::new_generic(name).is_some() => {
                 let (template, function) = structs::new_generic(name).expect("checked");
-                self.generic_of(template, function, args).map_or(Ty::Unknown, |made| self.generic_made(made))
+                self.generic_of(template, function, args).map_or(Ty::Unknown, |made| self.generic_made(made.to_string()))
             }
             // `set(xs)`: a set of the values of `xs`
             Expr::Call { name, args } if super::maps::set_from(name).is_some() => match args.first().and_then(|xs| self.values_of(&self.of(xs))) {
@@ -2466,7 +2466,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 && self.defs.is_made_from(class, &base)
             {
                 self.unsure = true;
-                self.vars.insert(var.to_string(), Ty::View(base));
+                self.vars.insert(var.into(), Ty::View(base));
                 self.found(Some(var));
             }
             return;
@@ -2475,7 +2475,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         let new = old.join(&t);
         if new != old {
             self.unsure |= old != Ty::Unknown || self.asked.borrow().contains(&hash(var));
-            self.vars.insert(var.to_string(), new);
+            self.vars.insert(var.into(), new);
             self.found(Some(var));
         }
     }
@@ -2487,7 +2487,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         let old = self.returns.get(func).cloned().unwrap_or(Ty::Unknown);
         let new = old.join(&t);
         if new != old {
-            Arc::make_mut(&mut self.returns).insert(func.to_string(), new);
+            Arc::make_mut(&mut self.returns).insert(func.into(), new);
             self.found(None);
         }
     }
@@ -2741,7 +2741,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 }
                 // and a map written out without a type is of what's put in it first
                 if let Some((v, map)) = self.new_map(receiver, method, args) {
-                    self.become_map(&v, map);
+                    self.become_map(&v, map.to_string());
                 }
                 // and an empty set without one of what's added to it first
                 if let Some((v, set)) = self.new_set(receiver, method, args) {
@@ -2749,7 +2749,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 }
                 // and a generic struct's value made without its types (see `new_generic`)
                 if let Some((v, made)) = self.new_generic(receiver, method, args) {
-                    match self.generic_made(made) {
+                    match self.generic_made(made.to_string()) {
                         Ty::Unknown => {}
                         ty => self.set(&v, ty),
                     }
@@ -2761,13 +2761,13 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     MethodTarget::Struct { method, .. } => (Some(method.function.clone()), 1),
                     // a function called as a method: its first parameter gets the value's type
                     MethodTarget::Function(function) => {
-                        if let Some(first) = self.params.get(&function).and_then(|params| params.first().cloned()) {
+                        if let Some(first) = self.params.get(function.as_str()).and_then(|params| params.first().cloned()) {
                             self.set(&first, receiver_ty.clone());
                         }
-                        (Some(function), 1)
+                        (Some(function.into()), 1)
                     }
                     // (an array's: the array and its length first)
-                    MethodTarget::Array(function) => (Some(function), 2),
+                    MethodTarget::Array(function) => (Some(function.into()), 2),
                     _ => (None, 1),
                 };
                 if let Some(params) = function.and_then(|f| self.params.get(&f).cloned()) {
@@ -2794,7 +2794,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 }
                 let Some(name) = name else { return };
                 let constructor = structs::method_function(name, structs::CONSTRUCTOR);
-                if *call && let Some(params) = self.params.get(&constructor).cloned() {
+                if *call && let Some(params) = self.params.get(constructor.as_str()).cloned() {
                     // `Point(1, 2)` calls the constructor: its parameters after `self` get the values' types
                     for (p, (_, a)) in params.iter().skip(1).zip(fields) {
                         if let Some(t) = self.given(&self.var(p), a) {
@@ -2804,7 +2804,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     return;
                 }
                 // the values go into the fields (by name, or in order)
-                let names: Vec<String> = self.defs.strukt(name).map(|s| s.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
+                let names: Vec<Name> = self.defs.strukt(name).map(|s| s.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
                 for (i, (field, value)) in fields.iter().enumerate() {
                     let Some(field) = field.clone().or_else(|| names.get(i).cloned()) else { continue };
                     if let Some(t) = self.given(&Ty::Unknown, value) {
@@ -2870,7 +2870,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     && !self.is_fixed(name)
                     && self.var(name) == Ty::Unknown
                 {
-                    self.found_here |= self.new_generics.insert(name.clone(), template.to_string()).is_none();
+                    self.found_here |= self.new_generics.insert(name.clone(), template.into()).is_none();
                     self.unsure = true;
                 }
                 // an empty set, its type not written: of what's added to it first (see `new_set`)

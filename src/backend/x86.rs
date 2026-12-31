@@ -16,6 +16,7 @@
 use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
 use crate::backend::{Cpu, Opt};
+use crate::frontend::names::Name;
 use crate::frontend::lower::{CALL, COPY, FN_ADDRESS, INDEX, NONNULL, ZERO};
 use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
 use crate::frontend::types::{c_double_function, Ty, Types};
@@ -122,7 +123,7 @@ impl Slot {
 /// The frame is padded so the stack is 16-byte aligned in the body, as 32-bit Linux requires at
 /// every call (Windows only needs 4).
 struct Frame {
-    slots: HashMap<String, Slot>,
+    slots: HashMap<Name, Slot>,
     size: u32,
     /// `f32` parameters, which arrive as doubles and are made 4-byte on entry
     singles: Vec<Slot>,
@@ -132,14 +133,14 @@ struct Frame {
     loads: Vec<(&'static str, String)>,
     /// the variables whose address is taken (`&x`): the only ones of its own that a function
     /// called can change
-    pointed: crate::fast::HashSet<String>,
+    pointed: crate::fast::HashSet<Name>,
 }
 
 impl Frame {
-    fn new(func_name: &str, params: &[(String, Type)], body: &[IRNode], types: &Types, globals: &[common::Global], opt: Opt) -> Frame {
-        let mut slots: HashMap<String, Slot> = globals
+    fn new(func_name: &str, params: &[(Name, Type)], body: &[IRNode], types: &Types, globals: &[common::Global], opt: Opt) -> Frame {
+        let mut slots: HashMap<Name, Slot> = globals
             .iter()
-            .map(|g| (g.name.clone(), Slot { offset: 0, kind: g.kind, global: Some(g.symbol.clone()), register: None }))
+            .map(|g| (g.name.as_str().into(), Slot { offset: 0, kind: g.kind, global: Some(g.symbol.clone()), register: None }))
             .collect();
         let mut singles = Vec::new();
         let mut loads = Vec::new();
@@ -151,7 +152,7 @@ impl Frame {
         for (param, ty) in params {
             let name = format!("{func_name}_{param}{VAR_NAME_EXTENSION}");
             let mut slot = Slot::local(offset, VarKind::of(ty, None));
-            if let Some(register) = chosen.get(&name) {
+            if let Some(register) = chosen.get(name.as_str()) {
                 loads.push((*register, slot.at(0)));
                 slot.register = Some(*register);
             }
@@ -160,7 +161,7 @@ impl Frame {
                 singles.push(slot.clone());
             }
             offset += if ty.is_float() { 8 } else { 4 };
-            slots.insert(name, slot);
+            slots.insert(name.into(), slot);
         }
 
         // every `let` anywhere in the body gets its own slot below the saved ebx
@@ -192,12 +193,12 @@ impl Frame {
     /// Which variables of the function live in esi and edi (`-O2`): the most used (see
     /// `common::register_candidates`) of its parameters and locals that are ints, characters or
     /// pointers (not floats, bytes (esi and edi have no byte part), nor a struct's or array's bytes).
-    fn registers(func_name: &str, params: &[(String, Type)], body: &[IRNode], types: &Types) -> HashMap<String, &'static str> {
-        let mut eligible: Vec<String> = params
+    fn registers(func_name: &str, params: &[(Name, Type)], body: &[IRNode], types: &Types) -> HashMap<Name, &'static str> {
+        let mut eligible: Vec<Name> = params
             .iter()
             .filter(|(_, declared)| VarKind::of(declared, None) != VarKind::Float)
             .map(|(param, _)| format!("{func_name}_{param}{VAR_NAME_EXTENSION}"))
-            .collect();
+            .map(Name::from).collect();
         eligible.extend(common::locals(body).into_iter().filter(|(_, kind, area)| area.is_none() && *kind != VarKind::Float).map(|(name, ..)| name));
         common::register_candidates(body)
             .into_iter()
@@ -257,11 +258,11 @@ pub fn generate(
     // common::CPU_CHECK)
     let check_cpu = cpu > Cpu::Sse2 && functions.contains_key("main");
     if check_cpu {
-        cg.runtime.insert(runtime::CPU_MISSING.to_string());
+        cg.runtime.insert(runtime::CPU_MISSING.into());
     }
     // (the shared runtime is the runtime's functions themselves: its program's only name them)
     if dialect.shared.is_some() {
-        cg.runtime.extend(runtime::SHARED.iter().filter_map(|(name, _)| runtime::own_shared(name)).map(str::to_string));
+        cg.runtime.extend(runtime::SHARED.iter().filter_map(|(name, _)| runtime::own_shared(name)).map(str::to_string).map(Name::from));
     }
     // the program's functions, then the runtime functions they use, which may use others
     let mut emitted: Vec<&IRNode> = Vec::new();
@@ -325,7 +326,7 @@ struct CodeGen<'a> {
     last_check: Option<(&'static str, i64, usize)>,
     /// the variables of the function being generated that aren't set to 0 where they're declared
     /// (see `common::assigned_at_once`)
-    assigned_at_once: crate::fast::HashSet<String>,
+    assigned_at_once: crate::fast::HashSet<Name>,
     literals: Vec<String>,
     literal_ids: HashMap<String, usize>,
     labels: usize,
@@ -338,7 +339,7 @@ struct CodeGen<'a> {
     returns: Type,
     returns_ty: Ty,
     /// runtime functions called so far (see `frontend::runtime`)
-    runtime: BTreeSet<String>,
+    runtime: BTreeSet<Name>,
     /// C functions the generated code calls by itself (`fmod` for `%` on floats)
     c_functions: Vec<String>,
     /// the program's global variables
@@ -396,7 +397,7 @@ impl CodeGen<'_> {
             self.emit("and esp, -16");
             self.emit("sub esp, 12");
             self.emit("push eax");
-            self.runtime.insert(runtime::NULL_USED.to_string());
+            self.runtime.insert(runtime::NULL_USED.into());
             self.emit(&format!("call {}", self.d.function_symbol(runtime::NULL_USED)));
         }
         let fails = std::mem::take(&mut self.range_fails);
@@ -422,7 +423,7 @@ impl CodeGen<'_> {
         self.emit("sub esp, 8");
         self.emit("push edx");
         self.emit("push eax");
-        self.runtime.insert(OUT_OF_RANGE_AT.to_string());
+        self.runtime.insert(OUT_OF_RANGE_AT.into());
         self.emit(&format!("call {}", self.d.function_symbol(OUT_OF_RANGE_AT)));
     }
 
@@ -443,7 +444,7 @@ impl CodeGen<'_> {
         }
     }
 
-    fn function(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) {
+    fn function(&mut self, name: &str, params: &[(Name, Type)], return_type: &Type, body: &[IRNode]) {
         let d = self.d;
         let symbol = d.function_symbol(name);
         self.out.push_str(&d.function_start(&symbol));
@@ -671,7 +672,7 @@ impl CodeGen<'_> {
             return None;
         }
         let (base, bytes) = self.static_base(left, frame).filter(|(_, bytes)| fits(*bytes))?;
-        let register = |name: &String| frame.slot(name).register.filter(|_| self.var_ty(name, frame) == Ty::Int);
+        let register = |name: &Name| frame.slot(name).register.filter(|_| self.var_ty(name, frame) == Ty::Int);
         match &**right {
             // an index that isn't checked (`p[i]` through a pointer)
             Expr::Variable(index) => Some((lt.pointee(), Self::memory(&base, Some((register(index)?, size)), bytes), Vec::new())),
@@ -679,7 +680,7 @@ impl CodeGen<'_> {
                 let [Expr::Variable(index), len, Expr::Literal(Literal::String(at))] = &args[..] else { return None };
                 let register = register(index)?;
                 let n = Self::constant(len)?;
-                Some((lt.pointee(), Self::memory(&base, Some((register, size)), bytes), vec![(register, n, at.clone())]))
+                Some((lt.pointee(), Self::memory(&base, Some((register, size)), bytes), vec![(register, n, at.to_string())]))
             }
             _ => None,
         }
@@ -1346,7 +1347,7 @@ impl CodeGen<'_> {
 
     /// st(0) = `left op right` for `+ - * / %` with a float side (or `/`, which divides exactly).
     /// `at` is where a division is written, for the error when it divides by zero.
-    fn float_binary(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&String>, frame: &Frame) {
+    fn float_binary(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&Name>, frame: &Frame) {
         let d = self.d;
         self.float_operands(left, right, frame);
         let (l, r) = (d.qword("[esp+8]"), d.qword("[esp]"));
@@ -1458,7 +1459,7 @@ impl CodeGen<'_> {
         let message = self.string_literal(&format!("error: division by zero at {at}\\n"));
         let pad = self.align_call(4);
         self.emit(&format!("push {}", self.d.address_of(&message)));
-        self.runtime.insert(runtime::DIVISION_BY_ZERO.to_string());
+        self.runtime.insert(runtime::DIVISION_BY_ZERO.into());
         self.emit(&format!("call {}", self.d.function_symbol(runtime::DIVISION_BY_ZERO)));
         self.emit(&format!("add esp, {}", 4 + pad));
         self.depth -= pad;
@@ -1613,7 +1614,7 @@ impl CodeGen<'_> {
             let fail = self.new_label();
             self.emit("test eax, eax");
             self.emit(&format!("jz {fail}"));
-            self.null_fails.push((fail, at.clone()));
+            self.null_fails.push((fail, at.to_string()));
             return;
         }
         // an index checked to be in range (`-O1`): compared here, and the error left for after
@@ -1627,7 +1628,7 @@ impl CodeGen<'_> {
             let fail = self.new_label();
             self.emit(&format!("cmp eax, {n}"));
             self.emit(&format!("jae {fail}"));
-            self.range_fails.push((fail, n, at.clone(), None));
+            self.range_fails.push((fail, n, at.to_string(), None));
             return;
         }
         // a function the runtime stands in for (see runtime::replacement), or a built-in that
@@ -1636,7 +1637,7 @@ impl CodeGen<'_> {
         let name = match runtime::stand_in(name, self.d.target) {
             Some(stand_in) if !user => stand_in,
             _ if runtime::typed_builtin(name) && !user => {
-                let call = Expr::Call { name: name.to_string(), args: args.to_vec() };
+                let call = Expr::Call { name: name.into(), args: args.to_vec() };
                 runtime::typed_builtin_for(name, self.types.of(&call).resolved().is_float())
             }
             _ => name,
@@ -1675,7 +1676,7 @@ impl CodeGen<'_> {
             }
         }
         if runtime::is_runtime(name) {
-            self.runtime.insert(name.to_string());
+            self.runtime.insert(name.into());
         }
         let target = if through {
             // (the function value is the first argument: its code's address is where it points)
@@ -2029,7 +2030,7 @@ impl CodeGen<'_> {
                     self.depth += 24;
                     self.float(value, frame);
                     self.push_float();
-                    self.runtime.insert(runtime::FLOAT_TEXT.to_string());
+                    self.runtime.insert(runtime::FLOAT_TEXT.into());
                     self.emit(&format!("call {}", d.function_symbol(runtime::FLOAT_TEXT)));
                     self.drop_stack(32 + inner_pad);
                 }
@@ -2153,7 +2154,7 @@ impl CodeGen<'_> {
 
     /// eax = `left op right` on ints and pointers; comparisons with a float side compare floats.
     /// `at` is where a division is written, for the error when it divides by zero.
-    fn binary(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&String>, frame: &Frame) {
+    fn binary(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&Name>, frame: &Frame) {
         let (lt, rt) = (self.types.of(left).resolved(), self.types.of(right).resolved());
         if lt.is_float() || rt.is_float() {
             self.float_operands(left, right, frame);

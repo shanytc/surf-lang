@@ -3,6 +3,7 @@
 //! rule needs no comparing: each value has a whole number as great as its place in the order (see `key`), and they're
 //! put in order by its digits (`__sf_sort_keyed` in `ranges.sf`), as a list of plain numbers is.
 
+use crate::frontend::names::Name;
 use super::structs::Defs;
 use super::types::{Ty, Types};
 use super::{Expr, IRNode, Literal, Part, Token, Type};
@@ -132,7 +133,7 @@ fn alike(x: &Expr, y: &Expr) -> bool {
 /// The function that gives a value's key, for the rule of function `rule` (its parameters and its body) between two
 /// values of type `held`: a `u64`, less for a value that goes before another, the same for two that are as good. With
 /// the functions it calls; the key's comes last. `None` if what's compared isn't whole numbers of 64 bits in all.
-pub fn key(rule: &str, params: &[(String, Type)], body: &[IRNode], held: &Type, defs: &Defs) -> Option<Vec<IRNode>> {
+pub fn key(rule: &str, params: &[(Name, Type)], body: &[IRNode], held: &Type, defs: &Defs) -> Option<Vec<IRNode>> {
     let [.., (a, _), (b, _)] = params else { return None };
     // (what a pointer points to: there may be nothing there)
     if matches!(held, Type::Pointer(_) | Type::Infer | Type::Auto) {
@@ -147,8 +148,8 @@ pub fn key(rule: &str, params: &[(String, Type)], body: &[IRNode], held: &Type, 
         let name = format!("__sf_key{i}{rule}");
         let own = var(&name, &one);
         let mut body = vec![IRNode::Return(Some(of.clone()))];
-        super::by_cpu::renamed(&mut body, false, &|v| (v == a).then(|| own.clone()));
-        made.push(IRNode::Function { name, params: vec![(one.clone(), held.clone())], return_type: Type::Infer, body });
+        super::by_cpu::renamed(&mut body, false, &|v| ((v == a).then(|| own.clone())).map(Name::from));
+        made.push(IRNode::Function { name: name.into(), params: vec![(one.as_str().into(), held.clone())], return_type: Type::Infer, body });
     }
     let types = Types::infer_with(&made, HashMap::default(), defs);
     let wide = |e: Expr| Expr::Cast { expr: Part::new(e), ty: Type::I64 };
@@ -179,7 +180,7 @@ pub fn key(rule: &str, params: &[(String, Type)], body: &[IRNode], held: &Type, 
             return None;
         }
         *return_type = gives.declared();
-        let value = wide(Expr::Call { name: part.clone(), args: vec![Expr::Variable(var(&name, &one))] });
+        let value = wide(Expr::Call { name: part.clone(), args: vec![Expr::Variable(var(&name, &one).into())] });
         // (how far it's above the least, or below the greatest: they wrap around alike)
         let greatest = if bits == 64 { least.wrapping_sub(1) } else { least + (1i64 << bits) - 1 };
         let value = match (*down, least) {
@@ -192,6 +193,6 @@ pub fn key(rule: &str, params: &[(String, Type)], body: &[IRNode], held: &Type, 
             Some(before) => bin(bin(before, Token::Shl, number(bits)), Token::Pipe, whole(value)),
         });
     }
-    made.push(IRNode::Function { name, params: vec![(one, held.clone())], return_type: Type::U64, body: vec![IRNode::Return(all)] });
+    made.push(IRNode::Function { name: name.into(), params: vec![(one.into(), held.clone())], return_type: Type::U64, body: vec![IRNode::Return(all)] });
     Some(made)
 }

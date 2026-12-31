@@ -12,6 +12,7 @@
 //! With AVX2, two pairs of roots neither of which waits for the other are done at once, with the divisions by them
 //! (see `fours`): the processor takes as long for four as for two.
 
+use crate::frontend::names::Name;
 use super::*;
 
 /// A value in the graph.
@@ -37,7 +38,7 @@ pub(super) struct Graph2 {
     pub(super) stores: Vec<((Base, i64), N)>,
     /// the registers read after it, and what's in each
     outs: Vec<(V, N)>,
-    pub(super) checks: Vec<(N, String)>,
+    pub(super) checks: Vec<(N, Name)>,
 }
 
 impl Graph2 {
@@ -119,7 +120,7 @@ impl Graph2 {
                 Ins::FZero { src, at } => {
                     let n = read(&mut g, &held, *src);
                     if !g.checks.iter().any(|(m, _)| *m == n) {
-                        g.checks.push((n, at.clone()));
+                        g.checks.push((n, at.as_str().into()));
                     }
                 }
                 _ => return None,
@@ -1110,11 +1111,11 @@ fn rewritten(f: &mut Func, code: &[Ins], live: &[V], from: &HashMap<V, (Base, i6
     for (n, at) in &g.checks {
         if !checked.contains(n) {
             let src = w.one(f, *n);
-            w.out.push(Ins::FZero { src, at: at.clone() });
+            w.out.push(Ins::FZero { src, at: at.to_string() });
         }
     }
     if let Some(src) = zeros {
-        w.out.push(Ins::PairZero { src, at: g.checks[0].1.clone() });
+        w.out.push(Ins::PairZero { src, at: g.checks[0].1.to_string() });
     }
     // then what's stored: first what takes a step or two more, then what waits for the earliest of the
     // roots and divisions, one double before two

@@ -9,6 +9,7 @@
 //! And Rust's `a.cmp(&b)` with its `Ordering`, Java's `Integer.compare(a, b)`, Go's `cmp.Compare(a, b)`, anywhere (see
 //! `orders.sf`).
 
+use crate::frontend::names::Name;
 use super::algorithms::{call, declares, is, method, values, word, Imports, Tok};
 use super::token::Token;
 use crate::diagnostics::Span;
@@ -36,7 +37,7 @@ enum Before {
 }
 
 fn name(w: &str, at: Span) -> Tok {
-    (Token::Identifier(w.to_string()), at)
+    (Token::Identifier(w.into()), at)
 }
 
 fn at_of(e: &[Tok]) -> Span {
@@ -118,7 +119,7 @@ impl Order {
                 let at = at_of(value);
                 let than = match (named, turned) {
                     (true, turned) => vec![name("Ordering", at), (Token::ColonColon, at), name(if turned { "Greater" } else { "Less" }, at)],
-                    (false, _) => vec![(Token::NumberLiteral("0".to_string()), at)],
+                    (false, _) => vec![(Token::NumberLiteral(("0").into()), at)],
                 };
                 let mut out = grouped(value);
                 out.push((if *named { Token::EqualEqual } else if turned { Token::Greater } else { Token::Less }, at));
@@ -626,7 +627,7 @@ fn block(body: &[Tok], named: bool) -> Vec<Tok> {
 
 /// `body` with `&a` for each `a` of `params` given to a function that takes references (`lent`): Rust's `by_age(a, b)`,
 /// where `a` is one already.
-fn given_lent(body: &[Tok], params: &[Vec<Tok>], lent: &[String]) -> Vec<Tok> {
+fn given_lent(body: &[Tok], params: &[Vec<Tok>], lent: &[Name]) -> Vec<Tok> {
     let mut out: Vec<Tok> = Vec::with_capacity(body.len() + 4);
     let mut calls = Vec::new();
     for (k, tok) in body.iter().enumerate() {
@@ -714,7 +715,7 @@ fn comparator(part: &[Tok]) -> Option<Order> {
 
 /// What's made of an order of the program's: the method that sorts by it, and the rule it's given, if any. (Plain values
 /// from the least up, or down, need none.)
-fn sorting(part: &[Tok], named: bool, at: Span, lent: &[String]) -> Option<(&'static str, Vec<Vec<Tok>>)> {
+fn sorting(part: &[Tok], named: bool, at: Span, lent: &[Name]) -> Option<(&'static str, Vec<Vec<Tok>>)> {
     if let [(Token::Identifier(w), _)] = part
         && matches!(w.as_str(), "null" | "undefined")
     {
@@ -832,8 +833,8 @@ pub fn orders(tokens: &mut Vec<Tok>, imports: &Imports) -> Needs {
     let own_type = tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "enum" | "struct" | "class" | "type")) && word(w, 1) == Some("Ordering"));
     let named = !own_type && (0..tokens.len()).any(|i| word(tokens, i) == Some("Ordering") && !(is(tokens, i + 1, &Token::ColonColon) && atomic(word(tokens, i + 2))) && !(i > 1 && word(tokens, i - 2) == Some("atomic")));
     let own_names: Vec<&str> = ["cmp", "sort", "Sort", "sort_by", "compareTo", "CompareTo", "retain", "dedup", "truncate", "drain", "OrderBy"].into_iter().filter(|w| own(w)).collect();
-    let functions: Vec<String> = tokens.windows(3).filter(|w| w[2].0 == Token::LParen && matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "fn" | "def" | "func" | "function" | "int"))).filter_map(|w| word(w, 1).map(str::to_string)).collect();
-    let lent: Vec<String> = (0..tokens.len()).filter(|&i| i > 0 && matches!(word(tokens, i - 1), Some("fn")) && is(tokens, i + 1, &Token::LParen) && is(tokens, i + 3, &Token::Colon) && matches!(tokens.get(i + 4), Some((Token::Ampersand | Token::Star, _)))).filter_map(|i| word(tokens, i).map(str::to_string)).collect();
+    let functions: Vec<Name> = tokens.windows(3).filter(|w| w[2].0 == Token::LParen && matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "fn" | "def" | "func" | "function" | "int"))).filter_map(|w| word(w, 1).map(str::to_string)).map(Name::from).collect();
+    let lent: Vec<Name> = (0..tokens.len()).filter(|&i| i > 0 && matches!(word(tokens, i - 1), Some("fn")) && is(tokens, i + 1, &Token::LParen) && is(tokens, i + 3, &Token::Colon) && matches!(tokens.get(i + 4), Some((Token::Ampersand | Token::Star, _)))).filter_map(|i| word(tokens, i).map(str::to_string)).map(Name::from).collect();
     let python = |tokens: &[Tok], i: usize| imports.called(tokens, i).is_some_and(|(module, function, _)| module == "functools" && function == "cmp_to_key");
     let mut i = 0;
     while i < tokens.len() {
@@ -857,8 +858,8 @@ pub fn orders(tokens: &mut Vec<Tok>, imports: &Imports) -> Needs {
                 continue;
             }
             let keyword = given.iter().any(|part| matches!(part.first(), Some((Token::Identifier(_), _))) && is(part, 1, &Token::Assign) && !is(part, 2, &Token::Greater));
-            let made: Option<(String, Vec<Vec<Tok>>, usize)> = match (w.as_str(), given.len()) {
-                ("sort_by" | "sort_unstable_by", 1) => sorting(&given[0], named, at, &lent).map(|(m, g)| (m.to_string(), g, close)),
+            let made: Option<(Name, Vec<Vec<Tok>>, usize)> = match (w.as_str(), given.len()) {
+                ("sort_by" | "sort_unstable_by", 1) => sorting(&given[0], named, at, &lent).map(|(m, g)| (m.into(), g, close)),
                 ("sort" | "Sort", 1) if !keyword => {
                     // (a function's own `sort(x)` isn't this one: what's given says what it is)
                     let order = lambda(&given[0]).is_some_and(|l| l.params.len() == 2)
@@ -866,12 +867,12 @@ pub fn orders(tokens: &mut Vec<Tok>, imports: &Imports) -> Needs {
                         || word(&given[0], 0) == Some("Comparer")
                         || matches!(&given[0][..], [(Token::Identifier(f), _)] if f == "null" || f == "undefined" || functions.contains(f))
                         || given[0].len() == 3 && given[0][1].0 == Token::ColonColon;
-                    order.then(|| sorting(&given[0], false, at, &lent)).flatten().map(|(m, g)| (m.to_string(), g, close))
+                    order.then(|| sorting(&given[0], false, at, &lent)).flatten().map(|(m, g)| (m.into(), g, close))
                 }
-                ("Sort" | "sort_unstable", 0) => Some(("sort".to_string(), Vec::new(), close)),
-                ("toSorted", 0) => Some(("sorted_less".to_string(), vec![super::algorithms::words("|__less_a, __less_b| __less_a < __less_b", at)], close)),
+                ("Sort" | "sort_unstable", 0) => Some((("sort").into(), Vec::new(), close)),
+                ("toSorted", 0) => Some((("sorted_less").into(), vec![super::algorithms::words("|__less_a, __less_b| __less_a < __less_b", at)], close)),
                 ("toSorted", 1) => sorting(&given[0], false, at, &lent).map(|(m, g)| copied(m, g, at, close)),
-                ("sort_by_key" | "sort_unstable_by_key" | "sort_by_cached_key", 1) => reversed_key(&given[0], at).map(|key| ("sort_by_key_desc".to_string(), vec![key], close)).or_else(|| (w != "sort_by_key").then(|| ("sort_by_key".to_string(), given.clone(), close))),
+                ("sort_by_key" | "sort_unstable_by_key" | "sort_by_cached_key", 1) => reversed_key(&given[0], at).map(|key| ("sort_by_key_desc".into(), vec![key], close)).or_else(|| (w != "sort_by_key").then(|| ("sort_by_key".into(), given.clone(), close))),
                 ("OrderBy" | "OrderByDescending", 1) => ordered_by(tokens, i, at),
                 ("sort_less" | "sorted_less" | "sort_down" | "sort_range" | "dedup" | "dedup_by_key" | "retain" | "truncate" | "select_nth_unstable" | "RemoveAll" | "removeIf", _) => {
                     needs.ranges = true;
@@ -882,13 +883,13 @@ pub fn orders(tokens: &mut Vec<Tok>, imports: &Imports) -> Needs {
                     let to = given[0].iter().position(|(t, _)| *t == Token::DotDot);
                     to.map(|k| {
                         let (from, to) = (given[0][..k].to_vec(), given[0][k + 1..].to_vec());
-                        let zero = vec![(Token::NumberLiteral("0".to_string()), at)];
+                        let zero = vec![(Token::NumberLiteral(("0").into()), at)];
                         let from = if from.is_empty() { zero } else { from };
                         let mut last = close;
                         if is(tokens, close + 1, &Token::Dot) && word(tokens, close + 2) == Some("collect") {
                             last = (close + 3..tokens.len()).find(|&k| tokens[k].0 == Token::RParen).unwrap_or(close);
                         }
-                        if to.is_empty() { ("drain_from".to_string(), vec![from], last) } else { ("drain_range".to_string(), vec![from, to], last) }
+                        if to.is_empty() { (Name::from("drain_from"), vec![from], last) } else { (Name::from("drain_range"), vec![from, to], last) }
                     })
                 }
                 _ => None,
@@ -959,7 +960,7 @@ pub fn orders(tokens: &mut Vec<Tok>, imports: &Imports) -> Needs {
 }
 
 /// The rule of `key=cmp_to_key(F)`, `given[key]`, taken out with a `reverse=` there may be.
-fn by_python(given: &mut Vec<Vec<Tok>>, key: usize, at: Span, lent: &[String]) -> Option<Vec<Tok>> {
+fn by_python(given: &mut Vec<Vec<Tok>>, key: usize, at: Span, lent: &[Name]) -> Option<Vec<Tok>> {
     let part = given.remove(key);
     let open = part.iter().position(|(t, _)| *t == Token::LParen)?;
     let (order, _) = values(&part, open)?;
@@ -983,13 +984,13 @@ fn by_python(given: &mut Vec<Vec<Tok>>, key: usize, at: Span, lent: &[String]) -
 }
 
 /// A sort in a copy (JavaScript's `v.toSorted(F)`).
-fn copied(method: &str, given: Vec<Vec<Tok>>, at: Span, close: usize) -> (String, Vec<Vec<Tok>>, usize) {
+fn copied(method: &str, given: Vec<Vec<Tok>>, at: Span, close: usize) -> (Name, Vec<Vec<Tok>>, usize) {
     let rule = match method {
         "sort" => vec![super::algorithms::words("|__less_a, __less_b| __less_a < __less_b", at)],
         "sort_down" => vec![super::algorithms::words("|__less_a, __less_b| __less_b < __less_a", at)],
         _ => given,
     };
-    ("sorted_less".to_string(), rule, close)
+    (("sorted_less").into(), rule, close)
 }
 
 /// The key of `|p| Reverse(key)`: the greatest first.
@@ -1001,7 +1002,7 @@ fn reversed_key(part: &[Tok], at: Span) -> Option<Vec<Tok>> {
 }
 
 /// C#'s `v.OrderBy(p => p.age).ThenByDescending(p => p.name).ToList()`, whose first name is at `i`: a sorted copy.
-fn ordered_by(tokens: &[Tok], i: usize, at: Span) -> Option<(String, Vec<Vec<Tok>>, usize)> {
+fn ordered_by(tokens: &[Tok], i: usize, at: Span) -> Option<(Name, Vec<Vec<Tok>>, usize)> {
     let mut all: Option<Order> = None;
     let mut k = i;
     let mut last;
@@ -1028,7 +1029,7 @@ fn ordered_by(tokens: &[Tok], i: usize, at: Span) -> Option<(String, Vec<Vec<Tok
         }
     }
     let ends = [vec![name(FIRST, at)], vec![name(SECOND, at)]];
-    Some(("sorted_less".to_string(), vec![written(&ends, all?.rule(at), false, at)], last))
+    Some((("sorted_less").into(), vec![written(&ends, all?.rule(at), false, at)], last))
 }
 
 /// What compares two values anywhere else, made calls of `orders.sf`'s: `a.cmp(&b)` gives an `Ordering` if the program names
@@ -1057,7 +1058,7 @@ fn comparisons(tokens: &mut Vec<Tok>, named: bool, own: &[&str], needs: &mut Nee
                     ("cmp" | "total_cmp", true) => "__sf_order",
                     _ => "__sf_compare",
                 };
-                tokens[i].0 = Token::Identifier(function.to_string());
+                tokens[i].0 = Token::Identifier(function.into());
                 needs.compares |= function == "__sf_compare";
             }
         } else if !member && compares(&w) && is(tokens, i + 1, &Token::Dot) && is(tokens, i + 3, &Token::LParen) && matches!(word(tokens, i + 2), Some("compare" | "Compare")) {

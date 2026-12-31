@@ -9,6 +9,7 @@
 //!
 //! (`<-` is a token of its own only in a program that uses Go's channels: see `preprocess`.)
 
+use crate::frontend::names::Name;
 use super::matching::SWITCH;
 use super::*;
 
@@ -24,7 +25,7 @@ pub const GO_VALUE: &str = "#go_value";
 enum Case {
     /// `case v := <-ch:`, `case v, ok := <-ch:`, `case <-ch:`: the channel, and the names given
     /// the value and whether there was one
-    Receive { channel: Expr, value: Option<(String, Span)>, ok: Option<(String, Span)> },
+    Receive { channel: Expr, value: Option<(Name, Span)>, ok: Option<(Name, Span)> },
     /// `case ch <- x:`
     Send { channel: Expr, value: Expr },
     Default,
@@ -35,7 +36,7 @@ impl Parser {
     pub(super) fn channel_call(&mut self, receiver: Expr, receiver_span: Span, method: &str, args: Vec<(Expr, Span)>, span: Span) -> Expr {
         self.checks.push(Check::Method { receiver: Part::new(receiver.clone()), method: method.to_string(), args: args.clone(), span, call: span, receiver_span });
         self.method_sites.push((self.current_func.clone().unwrap_or_default(), self.checks.len() - 1));
-        Expr::Method { receiver: Part::new(receiver), method: method.to_string(), args: args.into_iter().map(|(a, _)| a).collect() }
+        Expr::Method { receiver: Part::new(receiver), method: method.into(), args: args.into_iter().map(|(a, _)| a).collect() }
     }
 
     /// Whether Go's `x := value` (or `v, ok := <-ch`) starts here.
@@ -101,11 +102,11 @@ impl Parser {
                     return Ok(self.give_out(vec![(name, span), (ok, ok_span)], value, Span::new(start, self.prev_end), true, None));
                 };
                 let ok_var = self.declare(&ok, ok_span);
-                self.vars.insert(ok_var.clone(), VarInfo { source: ok, declared: Declared::No, readonly: None, span: ok_span });
-                let address = Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(ok_var.clone())) };
+                self.vars.insert(ok_var.as_str().into(), VarInfo { source: ok, declared: Declared::No, readonly: None, span: ok_span });
+                let address = Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(ok_var.as_str().into())) };
                 let got = self.channel_call(map, value_span, "get_ok", vec![(key, value_span), (address, value_span)], Span::new(span.start, self.prev_end));
                 let var = self.declare(&name, span);
-                self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
+                self.vars.insert(var.as_str().into(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
                 return Ok(vec![
                     IRNode::VarDecl(vec![local(&ok_var, None)]),
                     assign(&ok_var, Expr::Cast { expr: Part::new(int(0)), ty: Type::Bool }),
@@ -118,11 +119,11 @@ impl Parser {
             let channel = self.parse_factor()?;
             let channel_span = Span::new(start, self.prev_end);
             let ok_var = self.declare(&ok, ok_span);
-            self.vars.insert(ok_var.clone(), VarInfo { source: ok, declared: Declared::No, readonly: None, span: ok_span });
-            let address = Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(ok_var.clone())) };
+            self.vars.insert(ok_var.as_str().into(), VarInfo { source: ok, declared: Declared::No, readonly: None, span: ok_span });
+            let address = Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(ok_var.as_str().into())) };
             let received = self.channel_call(channel, channel_span, "receive_ok", vec![(address, channel_span)], Span::new(span.start, self.prev_end));
             let var = self.declare(&name, span);
-            self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
+            self.vars.insert(var.as_str().into(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
             return Ok(vec![
                 IRNode::VarDecl(vec![local(&ok_var, None)]),
                 assign(&ok_var, Expr::Cast { expr: Part::new(int(0)), ty: Type::Bool }),
@@ -132,7 +133,7 @@ impl Parser {
         }
         // (read as `let x = value`)
         self.cur_token = Token::Assign;
-        let (local, init) = self.declarator(name, span, None, Mutability::default())?;
+        let (local, init) = self.declarator(name.to_string(), span, None, Mutability::default())?;
         let mut nodes = vec![IRNode::VarDecl(vec![local])];
         nodes.extend(init);
         Ok(nodes)
@@ -150,7 +151,7 @@ impl Parser {
 
     /// Go's `for v := range x { ... }`: each value of channel `x`, or each index of array (list,
     /// string) `x`; `for i, v := range x`, each index and value; `for range x`, as many rounds.
-    pub(super) fn parse_go_range(&mut self, label: Option<String>) -> PResult<Vec<IRNode>> {
+    pub(super) fn parse_go_range(&mut self, label: Option<Name>) -> PResult<Vec<IRNode>> {
         let mut names = Vec::new();
         while !self.at_keyword("range") {
             names.push(self.identifier("a loop variable")?);
@@ -171,7 +172,7 @@ impl Parser {
         let made = match (names.next(), names.next()) {
             (Some(index), Some(value)) => self.for_each(label, index, Some(value), items, span, true),
             (one, _) => {
-                let first = one.unwrap_or_else(|| ("_".to_string(), span));
+                let first = one.unwrap_or_else(|| (("_").into(), span));
                 self.for_each(label, first, None, items, span, false)
             }
         };
@@ -188,7 +189,7 @@ impl Parser {
         // what each case works with, worked out once, before anything waits: its channel (and the
         // value it sends)
         let mut cases: Vec<(Case, Vec<IRNode>)> = Vec::new();
-        self.loops.push(Some(SWITCH.to_string()));
+        self.loops.push(Some(SWITCH.into()));
         self.flows.push(Flow::Loop);
         let read = self.select_cases(open, &mut cases);
         self.flows.push(Flow::EndLoop);
@@ -203,8 +204,8 @@ impl Parser {
         nodes.push(IRNode::VarDecl(vec![local(&chosen, Some(-1)), local(&ready, None), local(&ok, None), local(&seen, Some(0))]));
         nodes.push(assign(&ready, Expr::Cast { expr: Part::new(int(0)), ty: Type::Bool }));
         nodes.push(assign(&ok, Expr::Cast { expr: Part::new(int(0)), ty: Type::Bool }));
-        let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(v.to_string())) };
-        let method = |receiver: &str, name: &str, args: Vec<Expr>| Expr::Method { receiver: Part::new(Expr::Variable(receiver.to_string())), method: name.to_string(), args };
+        let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(v.into())) };
+        let method = |receiver: &str, name: &str, args: Vec<Expr>| Expr::Method { receiver: Part::new(Expr::Variable(receiver.into())), method: name.into(), args };
         let choose = |i: usize| vec![assign(&chosen, int(i as i64))];
         // what tries each case (but the default): it's chosen if it can go on (a nil channel never can)
         let mut tries: Vec<Vec<IRNode>> = Vec::new();
@@ -219,10 +220,10 @@ impl Parser {
                     nodes.push(assign(&held, channel));
                     let attempt = vec![
                         assign(&got, method(&held, "try_receive", vec![address(&ready), address(&ok)])),
-                        if_then(Expr::Variable(ready.clone()), choose(i)),
+                        if_then(Expr::Variable(ready.as_str().into()), choose(i)),
                     ];
-                    tries.push(vec![if_then(bin(Expr::Variable(held.clone()), Token::BangEqual, nothing()), attempt)]);
-                    for (name, given) in [(value, Expr::Variable(got)), (ok_name, Expr::Variable(ok.clone()))] {
+                    tries.push(vec![if_then(bin(Expr::Variable(held.as_str().into()), Token::BangEqual, nothing()), attempt)]);
+                    for (name, given) in [(value, Expr::Variable(got.into())), (ok_name, Expr::Variable(ok.as_str().into()))] {
                         if let Some((name, _)) = name {
                             binds.push(IRNode::VarDecl(vec![local(&name, None)]));
                             binds.push(assign(&name, given));
@@ -234,8 +235,8 @@ impl Parser {
                     nodes.push(IRNode::VarDecl(vec![local(&held, None), local(&sent, None)]));
                     nodes.push(assign(&held, channel));
                     nodes.push(assign(&sent, value));
-                    let attempt = vec![if_then(method(&held, "try_send", vec![Expr::Variable(sent)]), choose(i))];
-                    tries.push(vec![if_then(bin(Expr::Variable(held.clone()), Token::BangEqual, nothing()), attempt)]);
+                    let attempt = vec![if_then(method(&held, "try_send", vec![Expr::Variable(sent.into())]), choose(i))];
+                    tries.push(vec![if_then(bin(Expr::Variable(held.as_str().into()), Token::BangEqual, nothing()), attempt)]);
                 }
                 Case::Default => {}
             }
@@ -246,36 +247,36 @@ impl Parser {
         // first that goes on is chosen, else the default, else it waits for a channel to change
         let (first, k, at) = (self.hidden("first"), self.hidden("k"), self.hidden("at"));
         nodes.push(IRNode::VarDecl(vec![local(&first, None), local(&k, Some(0)), local(&at, Some(0))]));
-        nodes.push(assign(&first, Expr::Call { name: "__sf_select_first".to_string(), args: Vec::new() }));
+        nodes.push(assign(&first, Expr::Call { name: ("__sf_select_first").into(), args: Vec::new() }));
         let n = tries.len() as i64;
         let mut which: Option<Vec<IRNode>> = None;
         for (t, attempt) in tries.into_iter().enumerate().rev() {
-            let cond = bin(Expr::Variable(at.clone()), Token::EqualEqual, int(t as i64));
+            let cond = bin(Expr::Variable(at.as_str().into()), Token::EqualEqual, int(t as i64));
             which = Some(vec![IRNode::If { cond, then_branch: attempt, else_branch: which }]);
         }
-        let mut round = vec![assign(&seen, Expr::Call { name: "__sf_select_seen".to_string(), args: Vec::new() }), assign(&k, int(0))];
+        let mut round = vec![assign(&seen, Expr::Call { name: ("__sf_select_seen").into(), args: Vec::new() }), assign(&k, int(0))];
         if n > 0 {
-            let mut each = vec![assign(&at, bin(bin(Expr::Variable(first.clone()), Token::Plus, Expr::Variable(k.clone())), Token::Percent, int(n)))];
+            let mut each = vec![assign(&at, bin(bin(Expr::Variable(first.as_str().into()), Token::Plus, Expr::Variable(k.as_str().into())), Token::Percent, int(n)))];
             each.extend(which.unwrap_or_default());
-            let more = bin(bin(Expr::Variable(k.clone()), Token::Less, int(n)), Token::AndAnd, bin(Expr::Variable(chosen.clone()), Token::Less, int(0)));
-            round.push(IRNode::Loop { cond: Some(more), body: each, step: vec![assign(&k, bin(Expr::Variable(k.clone()), Token::Plus, int(1)))] });
-            round.push(if_then(bin(Expr::Variable(chosen.clone()), Token::GreaterEqual, int(0)), vec![IRNode::Break(0)]));
+            let more = bin(bin(Expr::Variable(k.as_str().into()), Token::Less, int(n)), Token::AndAnd, bin(Expr::Variable(chosen.as_str().into()), Token::Less, int(0)));
+            round.push(IRNode::Loop { cond: Some(more), body: each, step: vec![assign(&k, bin(Expr::Variable(k.as_str().into()), Token::Plus, int(1)))] });
+            round.push(if_then(bin(Expr::Variable(chosen.as_str().into()), Token::GreaterEqual, int(0)), vec![IRNode::Break(0)]));
         }
         // (the default is chosen when no other case can go on)
         if let Some(d) = default {
             round.extend(choose(d));
             round.push(IRNode::Break(0));
         }
-        round.push(IRNode::Call { name: "__sf_select_wait".to_string(), args: vec![Expr::Variable(seen.clone())] });
-        nodes.push(IRNode::Call { name: "__sf_select_begin".to_string(), args: Vec::new() });
+        round.push(IRNode::Call { name: ("__sf_select_wait").into(), args: vec![Expr::Variable(seen.as_str().into())] });
+        nodes.push(IRNode::Call { name: ("__sf_select_begin").into(), args: Vec::new() });
         nodes.push(IRNode::Loop { cond: None, body: round, step: Vec::new() });
-        nodes.push(IRNode::Call { name: "__sf_select_end".to_string(), args: Vec::new() });
+        nodes.push(IRNode::Call { name: ("__sf_select_end").into(), args: Vec::new() });
         // the chosen case's statements, in a loop that runs once, which `break` leaves
         let mut chain: Option<Vec<IRNode>> = None;
         for (i, binds, body) in arms.into_iter().rev() {
             let mut run = binds;
             run.extend(body);
-            let cond = bin(Expr::Variable(chosen.clone()), Token::EqualEqual, int(i as i64));
+            let cond = bin(Expr::Variable(chosen.as_str().into()), Token::EqualEqual, int(i as i64));
             chain = Some(vec![IRNode::If { cond, then_branch: run, else_branch: chain }]);
         }
         let mut inside = chain.unwrap_or_default();
@@ -312,11 +313,11 @@ impl Parser {
             // (the names it gives values, declared in the case's own block: their IR names)
             let case = match case {
                 Case::Receive { channel, value, ok } => {
-                    let name = |parser: &mut Self, given: Option<(String, Span)>| {
+                    let name = |parser: &mut Self, given: Option<(Name, Span)>| {
                         given.filter(|(n, _)| n != "_").map(|(n, span)| {
                             let var = parser.declare(&n, span);
-                            parser.vars.insert(var.clone(), VarInfo { source: n, declared: Declared::No, readonly: None, span });
-                            (var, span)
+                            parser.vars.insert(var.as_str().into(), VarInfo { source: n, declared: Declared::No, readonly: None, span });
+                            (Name::from(var), span)
                         })
                     };
                     let value = name(self, value);

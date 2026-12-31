@@ -6,6 +6,7 @@
 //! declared with a plain `let` takes any value; only values going into something with a written
 //! type (`int x`, `let x: int`, `auto x = ...`, `p: *int`, `-> int`) are compared with it.
 
+use crate::frontend::names::Name;
 use std::cell::RefCell;
 use crate::fast::{HashMap, HashSet, Pieces};
 
@@ -31,10 +32,10 @@ pub(crate) enum Declared {
 #[derive(Debug, Clone)]
 pub(crate) struct VarInfo {
     /// the name as written
-    pub source: String,
+    pub source: Name,
     pub declared: Declared,
     /// read-only (`const x`, ...): where that's written, and how
-    pub readonly: Option<(Span, String)>,
+    pub readonly: Option<(Span, Name)>,
     /// where its name is declared
     pub span: Span,
 }
@@ -43,7 +44,7 @@ pub(crate) struct VarInfo {
 #[derive(Debug, Clone)]
 pub(crate) struct FuncInfo {
     /// IR names of the parameters
-    pub params: Vec<String>,
+    pub params: Vec<Name>,
     /// where the return type is written (`-> int`, or the `int` in `int add(...)`)
     pub returns_span: Option<Span>,
     /// the `}` a function that gives a value may run into without having given one: always (`true`), or if none of
@@ -90,7 +91,7 @@ pub(crate) enum Check {
     Method { receiver: Part<Expr>, method: String, args: Vec<(Expr, Span)>, span: Span, call: Span, receiver_span: Span },
     /// a struct literal (see `Expr::StructLit`): each field's name (and where, if written) and
     /// value (and where); one without a name is checked where its value goes
-    StructLit { name: Option<String>, fields: Vec<(Option<(String, Span)>, Expr, Span)>, call: bool, span: Span, from: String },
+    StructLit { name: Option<Name>, fields: Vec<(Option<(Name, Span)>, Expr, Span)>, call: bool, span: Span, from: String },
     /// `base.name` or `base.name(...)` (`name` written at `span`) in function `from`: a `private`
     /// or `protected` member must be used where it may be
     Member { base: Part<Expr>, name: String, span: Span, from: String },
@@ -115,19 +116,19 @@ pub(crate) enum Check {
     Tried { func: String, span: Span },
     /// a `match` on `subject` (written at `span`): the enum values its cases take whole, and
     /// whether a case takes anything; between them they must take every value
-    Covers { subject: Expr, span: Span, variants: Vec<String>, all: bool },
+    Covers { subject: Expr, span: Span, variants: Vec<Name>, all: bool },
     /// `[a, _, b]` as a pattern for `subject`: an array of that many values (or more, with `..`)
     ArrayPattern { subject: Expr, count: usize, rest: bool, span: Span },
     /// a value of enum `enum_name` as a pattern for `subject`
     VariantPattern { subject: Expr, enum_name: String, span: Span },
     /// the parts of an enum value's data a pattern names (in order: `0`, `1`; or by field), and
     /// whether it leaves the rest out (`..`)
-    VariantParts { enum_name: String, variant: String, parts: Vec<(String, Span)>, rest: bool, span: Span },
+    VariantParts { enum_name: String, variant: String, parts: Vec<(Name, Span)>, rest: bool, span: Span },
     /// `Point { x, y }` as a pattern for `subject`
     StructPattern { subject: Expr, strukt: String, span: Span },
     /// an enum's value (written at `span`) with the data given for it: each with its field's
     /// name (and where) if written, and where the value is
-    Variant { enum_name: String, variant: String, args: Vec<(Option<(String, Span)>, Expr, Span)>, span: Span },
+    Variant { enum_name: String, variant: String, args: Vec<(Option<(Name, Span)>, Expr, Span)>, span: Span },
 }
 
 /// What a function does with its variables, in the order it's written: the type checker finds
@@ -170,7 +171,7 @@ pub(crate) enum Into {
     /// a variable (IR name)
     Var(String),
     /// argument `index` of a call to `func`
-    Arg(String, usize),
+    Arg(Name, usize),
     /// argument `index` of `receiver.method(...)`
     MethodArg { receiver: Expr, method: String, index: usize },
     /// `receiver` itself, in `receiver.method(...)`: taken if `method` is a function called as a
@@ -187,9 +188,9 @@ pub(crate) enum Into {
 pub(crate) fn check(
     nodes: &[IRNode],
     checks: &Pieces<Check>,
-    vars: &HashMap<String, VarInfo>,
-    functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
-    function_info: &HashMap<String, FuncInfo>,
+    vars: &HashMap<Name, VarInfo>,
+    functions: &HashMap<Name, (Vec<(Name, Type)>, Type)>,
+    function_info: &HashMap<Name, FuncInfo>,
     defs: &mut Defs,
     flows: &Pieces<Flow>,
     source: &[char],
@@ -216,10 +217,10 @@ pub(crate) fn check(
             _ => None,
         })
         .collect();
-    let literal_from: HashMap<usize, String> = checks
+    let literal_from: HashMap<usize, Name> = checks
         .iter()
         .filter_map(|c| match c {
-            Check::StructLit { span, from, .. } => Some((span.start, from.clone())),
+            Check::StructLit { span, from, .. } => Some((span.start, Name::from(from))),
             _ => None,
         })
         .collect();
@@ -307,19 +308,19 @@ pub(crate) fn check(
 }
 
 /// A field of a struct literal, as `Check::StructLit` keeps it.
-type LitField = (Option<(String, Span)>, Expr, Span);
+type LitField = (Option<(Name, Span)>, Expr, Span);
 
 struct Checker<'a> {
     types: &'a Types,
-    vars: &'a HashMap<String, VarInfo>,
-    functions: &'a HashMap<String, (Vec<(String, Type)>, Type)>,
-    function_info: &'a HashMap<String, FuncInfo>,
+    vars: &'a HashMap<Name, VarInfo>,
+    functions: &'a HashMap<Name, (Vec<(Name, Type)>, Type)>,
+    function_info: &'a HashMap<Name, FuncInfo>,
     defs: &'a Defs,
     source: &'a [char],
     /// struct literals in braces alone, by where they start
     anonymous: &'a HashMap<usize, (Vec<LitField>, Span)>,
     /// the function each struct literal is in, by where it starts
-    literal_from: &'a HashMap<usize, String>,
+    literal_from: &'a HashMap<usize, Name>,
     /// those whose struct is known from where they go
     resolved: RefCell<HashSet<usize>>,
     /// errors found besides the one each check returns
@@ -330,19 +331,19 @@ struct Checker<'a> {
 struct Expected {
     ty: Ty,
     span: Span,
-    label: String,
+    label: Name,
 }
 
 /// What a checker is given, for those of other threads.
 #[derive(Clone, Copy)]
 struct Program<'a> {
-    vars: &'a HashMap<String, VarInfo>,
-    functions: &'a HashMap<String, (Vec<(String, Type)>, Type)>,
-    function_info: &'a HashMap<String, FuncInfo>,
+    vars: &'a HashMap<Name, VarInfo>,
+    functions: &'a HashMap<Name, (Vec<(Name, Type)>, Type)>,
+    function_info: &'a HashMap<Name, FuncInfo>,
     defs: &'a Defs,
     source: &'a [char],
     anonymous: &'a HashMap<usize, (Vec<LitField>, Span)>,
-    literal_from: &'a HashMap<usize, String>,
+    literal_from: &'a HashMap<usize, Name>,
 }
 
 impl Program<'_> {
@@ -468,7 +469,7 @@ impl Checker<'_> {
                 }
                 self.mismatch(&expected.ty.pointee(), value, *span).map(|e| e.secondary(expected.span, expected.label))
             }
-            Check::Arg { value, span, func, .. } if func == "len" && !self.functions.contains_key(func) => {
+            Check::Arg { value, span, func, .. } if func == "len" && !self.functions.contains_key(func.as_str()) => {
                 let ty = self.types.of(value);
                 (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str && self.types.list_element(&ty).is_none() && self.types.map_types(&ty).is_none() && self.types.set_element(&ty).is_none() && self.types.queue_element(&ty).is_none() && self.types.channel_element(&ty).is_none() && super::matrices::kind(&ty).is_none()).then(|| {
                     let error = Diagnostic::error("`len` gives the length of an array or a string").label(*span, format!("this is `{}`", ty.name()));
@@ -477,7 +478,7 @@ impl Checker<'_> {
             }
             // a function given to a C function: one C can call as it is
             // (Rust's `drop(f)` lets go of it: see `lower`)
-            Check::Arg { value, span, func, .. } if !self.functions.contains_key(func) && func != "drop" && func != super::maps::KEPT && matches!(self.types.of(value), Ty::Fn(..)) => {
+            Check::Arg { value, span, func, .. } if !self.functions.contains_key(func.as_str()) && func != "drop" && func != super::maps::KEPT && matches!(self.types.of(value), Ty::Fn(..)) => {
                 let mut written = value;
                 while let Expr::At { expr, .. } = written {
                     written = expr;
@@ -499,7 +500,7 @@ impl Checker<'_> {
             // (what a map keeps of a key, of any type: see `maps::KEPT`)
             Check::Arg { func, .. } if func == super::maps::KEPT => None,
             Check::Arg { value, span, func, .. }
-                if !self.functions.contains_key(func) && self.types.of(value).is_record() && self.types.of(value).array().is_none() =>
+                if !self.functions.contains_key(func.as_str()) && self.types.of(value).is_record() && self.types.of(value).array().is_none() =>
             {
                 let ty = self.types.of(value);
                 let error = Diagnostic::error(format!("a `{}` can't be passed to `{func}`", ty.name())).label(*span, format!("this is `{}`", ty.name()));
@@ -509,7 +510,7 @@ impl Checker<'_> {
                 })
             }
             Check::Arg { func, index, value, span } => {
-                let param = self.function_info.get(func)?.params.get(*index)?;
+                let param = self.function_info.get(func.as_str())?.params.get(*index)?;
                 let expected = self.var_type(param)?;
                 self.mismatch(&expected.ty, value, *span).map(|e| e.secondary(expected.span, expected.label))
             }
@@ -539,14 +540,14 @@ impl Checker<'_> {
                 _ => None,
             },
             // (a lambda's value, where what it gives was said by where the lambda goes)
-            Check::Return { func, value, span } if func.starts_with("__sf_lambda") && self.function_info.get(func).is_some_and(|f| f.returns_span.is_none()) => {
+            Check::Return { func, value, span } if func.starts_with("__sf_lambda") && self.function_info.get(func.as_str()).is_some_and(|f| f.returns_span.is_none()) => {
                 let expected = self.types.returns(func);
                 let error = self.mismatch(&expected, value, *span)?;
                 Some(error.note(format!("a `{}` is wanted of this lambda, where it's used", expected.name())))
             }
             Check::Return { func, value, span } => {
-                let (_, returns) = self.functions.get(func)?;
-                let at = self.function_info.get(func)?.returns_span?;
+                let (_, returns) = self.functions.get(func.as_str())?;
+                let at = self.function_info.get(func.as_str())?.returns_span?;
                 let expected = Ty::from_declared(returns);
                 let error = self.mismatch(&expected, value, *span)?;
                 let error = error.secondary(at, format!("`{}` is declared to return `{}`", structs::display_name(func), returns.name()));
@@ -645,13 +646,13 @@ impl Checker<'_> {
                 })
             }
             Check::Tried { func, span } => {
-                let (_, returns) = self.functions.get(func)?;
+                let (_, returns) = self.functions.get(func.as_str())?;
                 let ty = Ty::from_declared(returns);
                 let shown = structs::display_name(func);
                 (!ty.is_ptr() && self.types.optional_inner(&ty).is_none() && !matches!(returns, Type::Infer)).then(|| {
                     let error = Diagnostic::error(format!("`?` gives nothing back from `{shown}`, which {}", if *returns == Type::Void { "returns no value".to_string() } else { format!("returns {}", a(&ty)) }))
                         .label(*span, "leaves the function if this is nothing");
-                    let error = match self.function_info.get(func).and_then(|f| f.returns_span) {
+                    let error = match self.function_info.get(func.as_str()).and_then(|f| f.returns_span) {
                         Some(at) => error.secondary(at, format!("`{shown}` is declared to return `{}`", returns.name())),
                         None => error,
                     };
@@ -775,15 +776,15 @@ impl Checker<'_> {
             // a variable without a type that holds a struct (or view) holds only that
             Declared::No => {
                 let ty = self.types.var(var);
-                ty.is_record().then(|| Expected { label: format!("`{}` holds a `{}`", info.source, ty.name()), ty, span: info.span })
+                ty.is_record().then(|| Expected { label: format!("`{}` holds a `{}`", info.source, ty.name()).into(), ty, span: info.span })
             }
             Declared::Type(ty, span) => {
-                Some(Expected { ty: Ty::from_declared(ty), span: *span, label: format!("`{}` is declared as `{}` here", info.source, ty.name()) })
+                Some(Expected { ty: Ty::from_declared(ty), span: *span, label: format!("`{}` is declared as `{}` here", info.source, ty.name()).into() })
             }
             Declared::Auto(_, span) => {
                 let ty = self.types.var(var);
                 (ty != Ty::Unknown).then(|| Expected {
-                    label: format!("`{}` gets its type, `{}`, from this value", info.source, ty.name()),
+                    label: format!("`{}` gets its type, `{}`, from this value", info.source, ty.name()).into(),
                     ty,
                     span: *span,
                 })
@@ -1341,7 +1342,7 @@ impl Checker<'_> {
     }
 
     /// A `match` on `subject` must take every value: each of an enum's, or anything (`_`).
-    fn covers(&self, subject: &Expr, span: Span, variants: &[String], all: bool) -> Option<Diagnostic> {
+    fn covers(&self, subject: &Expr, span: Span, variants: &[Name], all: bool) -> Option<Diagnostic> {
         if all {
             return None;
         }
@@ -1360,7 +1361,7 @@ impl Checker<'_> {
                 );
             }
         };
-        let missing: Vec<String> = self.defs.enum_def(name)?.variants.iter().filter(|v| !variants.contains(&v.name)).map(|v| v.name.clone()).collect();
+        let missing: Vec<Name> = self.defs.enum_def(name)?.variants.iter().filter(|v| !variants.contains(&v.name)).map(|v| v.name.clone()).collect();
         (!missing.is_empty()).then(|| {
             Diagnostic::error(format!("this `match` leaves out {}", list(&missing)))
                 .label(span, format!("{} can be {}", a(&ty), if missing.len() == 1 { "that" } else { "any of those" }))
@@ -1370,7 +1371,7 @@ impl Checker<'_> {
 
     /// The parts of an enum value's data that a pattern names: all of them (or `..`), each one
     /// the variant has.
-    fn variant_parts(&self, enum_name: &str, variant: &str, parts: &[(String, Span)], rest: bool, span: Span) -> Option<Diagnostic> {
+    fn variant_parts(&self, enum_name: &str, variant: &str, parts: &[(Name, Span)], rest: bool, span: Span) -> Option<Diagnostic> {
         let v = self.defs.enum_def(enum_name)?.variant(variant)?;
         for (name, at) in parts {
             if !v.fields.iter().any(|f| f.name == *name) {
@@ -1385,7 +1386,7 @@ impl Checker<'_> {
             }
         }
         (!rest && parts.len() < v.fields.len()).then(|| {
-            let left: Vec<String> = v.fields.iter().filter(|f| !parts.iter().any(|(p, _)| *p == f.name)).map(|f| if v.named { f.name.clone() } else { f.ty.name() }).collect();
+            let left: Vec<Name> = v.fields.iter().filter(|f| !parts.iter().any(|(p, _)| *p == f.name)).map(|f| if v.named { f.name.clone() } else { f.ty.name().into() }).collect();
             Diagnostic::error(format!("this pattern leaves out {} of `{variant}`", list(&left)))
                 .label(span, "not all of its data")
                 .help("name each part (`_` for one that doesn't matter), or end with `..` for the rest")
@@ -1394,7 +1395,7 @@ impl Checker<'_> {
 
     /// An enum's value with its data: as many values as the variant carries (by name, if it
     /// names them), each of its field's type.
-    fn variant(&self, enum_name: &str, variant: &str, args: &[(Option<(String, Span)>, Expr, Span)], span: Span) -> Option<Diagnostic> {
+    fn variant(&self, enum_name: &str, variant: &str, args: &[(Option<(Name, Span)>, Expr, Span)], span: Span) -> Option<Diagnostic> {
         let def = self.defs.enum_def(enum_name)?;
         let v = def.variant(variant)?;
         let shown = |f: &structs::Field| if v.named { format!("{}: {}", f.name, f.ty.name()) } else { f.ty.name() };
@@ -1418,7 +1419,7 @@ impl Checker<'_> {
                 Some((name, name_span)) => match v.fields.iter().find(|f| f.name == *name) {
                     Some(field) => field,
                     None => {
-                        let names: Vec<String> = v.fields.iter().map(|f| f.name.clone()).collect();
+                        let names: Vec<Name> = v.fields.iter().map(|f| f.name.clone()).collect();
                         let error = Diagnostic::error(format!("`{variant}` has no field `{name}`")).label(*name_span, "unknown field");
                         return Some(match closest(name, &names) {
                             Some(similar) => error.help(format!("a field with a similar name exists: `{similar}`")),
@@ -1445,7 +1446,7 @@ impl Checker<'_> {
         Some(if def.of_strings() && def.variants.iter().all(|v| v.text.as_deref() == Some(v.name.as_str())) {
             error.note(format!("a `{name}` is {}", def.variants.iter().map(|v| format!("\"{}\"", v.name)).collect::<Vec<_>>().join(" or ")))
         } else {
-            let names: Vec<String> = def.variants.iter().map(|v| v.name.clone()).collect();
+            let names: Vec<Name> = def.variants.iter().map(|v| v.name.clone()).collect();
             error.help(format!("name one of its values: {}", names.iter().map(|v| format!("`{name}::{v}`")).collect::<Vec<_>>().join(", ")))
         })
     }
@@ -1800,7 +1801,7 @@ impl Checker<'_> {
 
     /// The read-only variable whose struct `base` is part of (not through a pointer): its name,
     /// and where and how it's made read-only.
-    fn readonly_root(&self, base: &Expr) -> Option<(String, Span, String)> {
+    fn readonly_root(&self, base: &Expr) -> Option<(Name, Span, Name)> {
         if !self.types.of(base).is_record() {
             return None; // through a pointer
         }
@@ -1877,7 +1878,7 @@ impl Checker<'_> {
             return None;
         }
         let error = Diagnostic::error(format!("no field `{field}` on `{owner}`")).label(span, "unknown field");
-        let names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+        let names: Vec<Name> = fields.iter().map(|f| f.name.clone()).collect();
         Some(if self.types.method_target(&ty, field).is_found() {
             error.help(format!("`{field}` is a method: call it, `{text}.{field}()`"))
         } else if let Some(similar) = closest(field, &names) {
@@ -1965,7 +1966,7 @@ impl Checker<'_> {
             }
             // a function called as a method: the value is its first argument
             MethodTarget::Function(function) => {
-                let info = self.function_info.get(&function)?;
+                let info = self.function_info.get(function.as_str())?;
                 let mut params = info.params.iter().map(|p| match self.var_type(p) {
                     Some(e) => (e.ty, Some(e.span)),
                     None => (Ty::Unknown, None),
@@ -1982,7 +1983,7 @@ impl Checker<'_> {
             }
             // an array's function: the array and its length come first (see `arrays.sf`)
             MethodTarget::Array(function) => {
-                let info = self.function_info.get(&function)?;
+                let info = self.function_info.get(function.as_str())?;
                 info.params
                     .iter()
                     .skip(2)
@@ -2034,7 +2035,7 @@ impl Checker<'_> {
     fn no_method(&self, ty: &Ty, method: &str, text: &str, span: Span, receiver_span: Span) -> Diagnostic {
         let (owner, methods, fields) = match ty.record() {
             Some(Ty::Struct(name)) => {
-                let fields: Vec<String> = self.defs.strukt(&name).map(|s| s.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
+                let fields: Vec<Name> = self.defs.strukt(&name).map(|s| s.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
                 let mut methods = self.defs.method_names(&name);
                 for (s, t, _) in &self.defs.impls {
                     if *s == name && let Some(t) = self.defs.trait_def(t) {
@@ -2045,14 +2046,14 @@ impl Checker<'_> {
             }
             Some(Ty::View(name)) => {
                 let t = self.defs.trait_def(&name);
-                let methods: Vec<String> = t.map(|t| t.methods.iter().map(|m| m.name.clone()).collect()).unwrap_or_default();
-                let fields: Vec<String> = t.map(|t| t.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
+                let methods: Vec<Name> = t.map(|t| t.methods.iter().map(|m| m.name.clone()).collect()).unwrap_or_default();
+                let fields: Vec<Name> = t.map(|t| t.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
                 (name, methods, fields)
             }
             // a string's methods (a function by that name would have been called)
             _ if *ty == Ty::Str => {
                 let error = Diagnostic::error(format!("no method `{method}` on a string")).label(span, "unknown method");
-                let names: Vec<String> = super::strings::STRING_METHODS.iter().map(|m| m.to_string()).collect();
+                let names: Vec<Name> = super::strings::STRING_METHODS.iter().map(|m| m.to_string()).map(Name::from).collect();
                 return if super::strings::waits_for_lists(method) {
                     error.note("splitting and joining strings give and take lists, which Surf doesn't have yet").help("`s.find(sep)` and `s[a:b]` take a string apart by hand")
                 } else if let Some(similar) = closest(method, &names) {
@@ -2097,7 +2098,7 @@ impl Checker<'_> {
     /// their types; `Point(...)` (`call`) gives its constructor's arguments if it has one.
     fn literal(&self, strukt: &str, fields: &[LitField], call: bool, span: Span) -> Option<Diagnostic> {
         let def = self.defs.strukt(strukt)?;
-        let from = self.literal_from.get(&span.start).map_or("", String::as_str);
+        let from = self.literal_from.get(&span.start).map_or("", Name::as_str);
         if call && let Some(m) = self.defs.method(strukt, CONSTRUCTOR) {
             if !self.may_use(strukt, m.access, from) {
                 return Some(
@@ -2135,7 +2136,7 @@ impl Checker<'_> {
                 Some((name, name_span)) => match def.fields.iter().position(|f| f.name == *name) {
                     Some(i) => i,
                     None => {
-                        let names: Vec<String> = def.fields.iter().map(|f| f.name.clone()).collect();
+                        let names: Vec<Name> = def.fields.iter().map(|f| f.name.clone()).collect();
                         let error = Diagnostic::error(format!("`{strukt}` has no field `{name}`")).label(*name_span, "unknown field");
                         self.more.borrow_mut().push(match closest(name, &names) {
                             Some(similar) => error.help(format!("a field with a similar name exists: `{similar}`")),
@@ -2165,7 +2166,7 @@ impl Checker<'_> {
             set[index] = Some(*at);
             next = index + 1;
             let field = &def.fields[index];
-            let owner = self.defs.field_owner(strukt, &field.name).unwrap_or_else(|| strukt.to_string());
+            let owner = self.defs.field_owner(strukt, &field.name).unwrap_or_else(|| strukt.into());
             if !hidden_set && !self.may_use(&owner, field.access, from) {
                 hidden_set = true;
                 if self.of_library(&owner) {
@@ -2203,18 +2204,18 @@ impl Checker<'_> {
     fn moves<'f>(&self, flows: impl Iterator<Item = &'f Flow>) -> Vec<Diagnostic> {
         let mut errors = Vec::new();
         // where each variable moved out of was moved
-        let mut moved: HashMap<String, Span> = HashMap::default();
+        let mut moved: HashMap<Name, Span> = HashMap::default();
         // the rest of this branch isn't run (after `return`, `break`, `continue`)
         let mut gone = false;
         // the `if`s around: what was moved before it, and how each branch ended
-        let mut ifs: Vec<(HashMap<String, Span>, Vec<(HashMap<String, Span>, bool)>)> = Vec::new();
+        let mut ifs: Vec<(HashMap<Name, Span>, Vec<(HashMap<Name, Span>, bool)>)> = Vec::new();
         // the loops around: what was moved before each, and the variables declared in it
-        let mut loops: Vec<(HashMap<String, Span>, HashSet<String>, bool)> = Vec::new();
-        let mut reported: HashSet<String> = HashSet::default();
+        let mut loops: Vec<(HashMap<Name, Span>, HashSet<Name>, bool)> = Vec::new();
+        let mut reported: HashSet<Name> = HashSet::default();
         let drops = |var: &str| self.types.has_destructor(&self.types.var(var));
-        let source = |var: &str| self.vars.get(var).map_or_else(|| var.to_string(), |v| v.source.clone());
+        let source = |var: &str| self.vars.get(var).map_or_else(|| var.to_string(), |v| v.source.to_string());
         // moved in a loop: the next round has nothing to move
-        let in_round = |moved: &HashMap<String, Span>, loops: &[(HashMap<String, Span>, HashSet<String>, bool)], errors: &mut Vec<Diagnostic>, reported: &mut HashSet<String>| {
+        let in_round = |moved: &HashMap<Name, Span>, loops: &[(HashMap<Name, Span>, HashSet<Name>, bool)], errors: &mut Vec<Diagnostic>, reported: &mut HashSet<Name>| {
             let Some((before, declared, _)) = loops.last() else { return };
             for (var, at) in moved {
                 if !before.contains_key(var) && !declared.contains(var) && reported.insert(var.clone()) {
@@ -2237,14 +2238,14 @@ impl Checker<'_> {
                     reported.clear();
                 }
                 Flow::Declare(var) => {
-                    moved.remove(var);
+                    moved.remove(var.as_str());
                     if let Some((_, declared, _)) = loops.last_mut() {
-                        declared.insert(var.clone());
+                        declared.insert(var.as_str().into());
                     }
                 }
                 Flow::Use { var, span } if !gone => {
-                    if let Some(at) = moved.get(var)
-                        && reported.insert(var.clone())
+                    if let Some(at) = moved.get(var.as_str())
+                        && reported.insert(var.as_str().into())
                     {
                         let name = source(var);
                         // (into a `move` lambda: it has the value now)
@@ -2312,7 +2313,7 @@ impl Checker<'_> {
                 Flow::Move(_) => {}
                 Flow::Assign(var) => {
                     if !gone {
-                        moved.remove(var);
+                        moved.remove(var.as_str());
                     }
                 }
                 Flow::If => ifs.push((moved.clone(), Vec::new())),
@@ -2368,12 +2369,12 @@ impl Checker<'_> {
             }
             Into::MethodArg { receiver, method, index } => match self.types.method_target(&self.types.of(receiver), method) {
                 MethodTarget::Struct { method: m, .. } => self.function_info.get(&m.function).and_then(|f| f.params.get(index + 1).cloned()),
-                MethodTarget::Function(function) => self.function_info.get(&function).and_then(|f| f.params.get(index + 1).cloned()),
-                MethodTarget::Array(function) => self.function_info.get(&function).and_then(|f| f.params.get(index + 2).cloned()),
+                MethodTarget::Function(function) => self.function_info.get(function.as_str()).and_then(|f| f.params.get(index + 1).cloned()),
+                MethodTarget::Array(function) => self.function_info.get(function.as_str()).and_then(|f| f.params.get(index + 2).cloned()),
                 _ => None,
             },
             Into::Receiver { receiver, method } => match self.types.method_target(&self.types.of(receiver), method) {
-                MethodTarget::Function(function) => self.function_info.get(&function).and_then(|f| f.params.first().cloned()),
+                MethodTarget::Function(function) => self.function_info.get(function.as_str()).and_then(|f| f.params.first().cloned()),
                 _ => return false,
             },
         };
@@ -2438,7 +2439,7 @@ impl Checker<'_> {
         let info = self.function_info.get(&m.function)?;
         let (params, _) = self.functions.get(&m.function)?;
         let names: Vec<&str> = params.iter().skip(1).map(|(p, _)| p.as_str()).collect();
-        let vars: Vec<&String> = info.params.iter().skip(1).collect();
+        let vars: Vec<&Name> = info.params.iter().skip(1).collect();
         let mut given: Vec<bool> = vec![false; names.len()];
         let mut next = 0;
         for (name, value, at) in args {
@@ -2557,12 +2558,12 @@ impl Checker<'_> {
     }
 
     /// What struct `strukt` lacks to fit trait `interface` (nothing if it fits).
-    fn fits_trait(&self, strukt: &str, interface: &str) -> Vec<String> {
+    fn fits_trait(&self, strukt: &str, interface: &str) -> Vec<Name> {
         fit_problems(self.defs, self.types, strukt, interface)
     }
 
     /// What trait `have` lacks of trait `want`'s, for a view of `have` to be one of `want`.
-    fn includes(&self, have: &str, want: &str) -> Vec<String> {
+    fn includes(&self, have: &str, want: &str) -> Vec<Name> {
         let (Some(h), Some(w)) = (self.defs.trait_def(have), self.defs.trait_def(want)) else { return Vec::new() };
         let mut problems = Vec::new();
         for f in &w.fields {
@@ -2575,7 +2576,7 @@ impl Checker<'_> {
                 problems.push(format!("`{have}` doesn't list the method `{}` as `{want}` does", m.name));
             }
         }
-        problems
+        problems.into_iter().map(Name::from).collect()
     }
 
     /// Each struct that says it implements a trait fits it.
@@ -2826,7 +2827,7 @@ impl Checker<'_> {
                 }
                 // Rust's method, written outside an `impl` of the operator's trait
                 if let (Ty::Struct(s), Some(t), Some(m)) = (lt, rust_trait, &rust_method)
-                    && self.defs.methods.contains_key(&(s.to_string(), m.clone()))
+                    && self.defs.methods.contains_key(&(s.as_str().into(), m.as_str().into()))
                 {
                     return Some(
                         error
@@ -2848,7 +2849,7 @@ impl Checker<'_> {
 /// What struct `strukt` lacks to fit trait `interface` (nothing if it fits): each field the trait
 /// lists, of the same type, and each method (unless the trait has a default one), taking and
 /// returning the same types.
-pub(crate) fn fit_problems(defs: &Defs, types: &Types, strukt: &str, interface: &str) -> Vec<String> {
+pub(crate) fn fit_problems(defs: &Defs, types: &Types, strukt: &str, interface: &str) -> Vec<Name> {
     let (Some(s), Some(t)) = (defs.strukt(strukt), defs.trait_def(interface)) else { return Vec::new() };
     let mut problems = Vec::new();
     for f in &t.fields {
@@ -2893,7 +2894,7 @@ pub(crate) fn fit_problems(defs: &Defs, types: &Types, strukt: &str, interface: 
             ));
         }
     }
-    problems
+    problems.into_iter().map(Name::from).collect()
 }
 
 /// Arrays.
@@ -2985,11 +2986,11 @@ fn given(n: usize) -> String {
 }
 
 /// Names as a list: "`x`", "`x` and `y`", "`x`, `y` and `z`".
-fn list(names: &[String]) -> String {
-    let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+fn list(names: &[Name]) -> String {
+    let quoted: Vec<Name> = names.iter().map(|n| format!("`{n}`")).map(Name::from).collect();
     match quoted.split_last() {
         None => String::new(),
-        Some((last, [])) => last.clone(),
+        Some((last, [])) => last.to_string(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }

@@ -3,6 +3,7 @@
 //!
 //! Their names start with `__sf_`, which programs can't use.
 
+use crate::frontend::names::Name;
 use super::{Expr, Literal, Part, Token};
 use crate::backend::{Cpu, Os, Target};
 
@@ -144,14 +145,14 @@ pub enum MathFrom {
 }
 
 /// The function that C's math function `name` is in a program for `target` (none: the C library's).
-pub fn math_function(name: &str, target: Target, from: MathFrom) -> Option<String> {
+pub fn math_function(name: &str, target: Target, from: MathFrom) -> Option<Name> {
     let own = own_math(name)?;
     // (Windows' `_hypot` can't be imported by GoLink on 32-bit: it drops the underscore)
     let lacking = || target.os == Os::Windows && matches!(name, "exp2" | "expm1" | "log2" | "log1p" | "asinh" | "acosh" | "atanh" | "cbrt" | "hypot" | "rint");
     match from {
         MathFrom::CLibrary if !lacking() => None,
-        MathFrom::Shared(cpu) if SHARED.iter().any(|(f, _)| *f == name) => Some(shared_symbol(name, target, cpu)),
-        _ => Some(own.to_string()),
+        MathFrom::Shared(cpu) if SHARED.iter().any(|(f, _)| *f == name) => Some(shared_symbol(name, target, cpu).into()),
+        _ => Some(own.into()),
     }
 }
 
@@ -320,7 +321,7 @@ pub fn rust_method(name: &str) -> Option<(&'static str, usize)> {
 /// computes it: `x.sqrt()` is `sqrt(x)`, `x.log(b)` is `log(x) / log(b)`.
 pub fn float_method(receiver: Expr, method: &str, mut args: Vec<Expr>) -> Expr {
     let (function, _) = rust_method(method).expect("one of Rust's float methods");
-    let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.to_string(), args };
+    let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.into(), args };
     let times = |x: Expr, k: f64| Expr::Binary { left: Part::new(x), op: Token::Star, right: Part::new(Expr::Literal(Literal::Float(k))) };
     match function {
         "to_degrees" => times(receiver, 180.0 / std::f64::consts::PI),
@@ -454,9 +455,9 @@ const VARIABLE: &str = "=";
 impl Fact {
     /// The function's name, what it takes and what it gives, and nothing for its body (see `is_stub`).
     pub fn head(&self, name: &str) -> super::IRNode {
-        let params = self.takes.split(',').filter_map(|p| p.split_once(':')).map(|(p, ty)| (p.to_string(), type_of(ty))).collect();
-        let body = vec![super::IRNode::Call { name: super::generics::UNWRITTEN.to_string(), args: Vec::new() }];
-        super::IRNode::Function { name: name.to_string(), params, return_type: if self.gives.is_empty() { super::Type::Void } else { type_of(self.gives) }, body }
+        let params = self.takes.split(',').filter_map(|p| p.split_once(':')).map(|(p, ty)| (p.into(), type_of(ty))).collect();
+        let body = vec![super::IRNode::Call { name: super::generics::UNWRITTEN.into(), args: Vec::new() }];
+        super::IRNode::Function { name: name.into(), params, return_type: if self.gives.is_empty() { super::Type::Void } else { type_of(self.gives) }, body }
     }
 
     /// Whether what it gives is a float, or where one is.
@@ -677,7 +678,7 @@ mod tests {
     #[test]
     fn what_the_runtime_calls_is_known() {
         use super::super::{lending, loop_loans, lower, optimize, parser::Parser, structs::Defs, types::Types, IRNode, Type};
-        let named: Vec<(String, bool)> = [(SOURCE_WITHOUT_MATH, false), (&SOURCE[SOURCE_WITHOUT_MATH.len()..], true)]
+        let named: Vec<(Name, bool)> = [(SOURCE_WITHOUT_MATH, false), (&SOURCE[SOURCE_WITHOUT_MATH.len()..], true)]
             .into_iter()
             .flat_map(|(text, math)| text.lines().filter_map(move |l| l.strip_prefix("fn ").map(|rest| (rest[..rest.find('(').unwrap()].to_string(), math))))
             .collect();
@@ -686,11 +687,11 @@ mod tests {
         let [calls, small, calls_32] = [(8, false), (8, true), (4, false)].map(|(pointer, small)| {
             let (nodes, functions, _) = Parser::runtime(SOURCE, true);
             let (lowered, _) = lower::lower(nodes, &functions, &Defs::default(), pointer, small, false, if small { crate::frontend::known::Copies::Few } else { crate::frontend::known::Copies::Many });
-            let mut all: std::collections::HashMap<String, Vec<String>> = Default::default();
+            let mut all: std::collections::HashMap<Name, Vec<Name>> = Default::default();
             for n in &lowered {
                 let IRNode::Function { name, body, .. } = n else { continue };
                 let calls = std::cell::RefCell::new(Vec::new());
-                let add = |called: &String| {
+                let add = |called: &Name| {
                     if known.contains(called.as_str()) || typed_builtin(called) || [Target::WINDOWS_X64, Target::LINUX_X64].iter().any(|t| stand_in(called, *t).is_some()) {
                         calls.borrow_mut().push(called.clone());
                     }
@@ -715,7 +716,7 @@ mod tests {
         let head = |name: &str| nodes.iter().find_map(|n| if let IRNode::Function { name: n, params, return_type, .. } = n && n == name { Some((params, return_type)) } else { None }).unwrap();
         for (name, math) in &named {
             let (params, gives) = head(name);
-            let takes: Vec<String> = params.iter().map(|(p, ty)| format!("{p}:{}", ty.name())).collect();
+            let takes: Vec<Name> = params.iter().map(|(p, ty)| format!("{p}:{}", ty.name())).collect();
             let gives = if *gives == Type::Void { String::new() } else { gives.name() };
             let flags: String = [('m', *math), ('s', still.contains(name)), ('q', quiet.contains(name))].iter().filter(|(_, on)| *on).map(|(flag, _)| *flag).collect();
             text += &format!("{name};{flags};{};{gives};{}", takes.join(","), calls[name].join(" "));

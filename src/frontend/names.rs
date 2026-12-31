@@ -13,7 +13,7 @@ thread_local! {
 }
 
 /// A struct's, an enum's or a trait's name.
-#[derive(Clone, Copy, Eq)]
+#[derive(Clone, Copy, Eq, Default)]
 pub struct Name(&'static str);
 
 impl Name {
@@ -43,6 +43,18 @@ impl From<String> for Name {
 impl From<&String> for Name {
     fn from(text: &String) -> Name {
         text.as_str().into()
+    }
+}
+
+impl From<&&str> for Name {
+    fn from(text: &&str) -> Name {
+        (*text).into()
+    }
+}
+
+impl From<&Name> for Name {
+    fn from(name: &Name) -> Name {
+        *name
     }
 }
 
@@ -98,6 +110,36 @@ impl PartialEq<Name> for String {
 impl PartialEq<Name> for str {
     fn eq(&self, other: &Name) -> bool {
         self == other.0
+    }
+}
+
+impl PartialEq<Name> for &str {
+    fn eq(&self, other: &Name) -> bool {
+        *self == other.0
+    }
+}
+
+impl AsRef<str> for Name {
+    fn as_ref(&self) -> &str {
+        self.0
+    }
+}
+
+impl AsRef<std::path::Path> for Name {
+    fn as_ref(&self) -> &std::path::Path {
+        self.0.as_ref()
+    }
+}
+
+impl PartialOrd for Name {
+    fn partial_cmp(&self, other: &Name) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Name {
+    fn cmp(&self, other: &Name) -> std::cmp::Ordering {
+        self.0.cmp(other.0)
     }
 }
 

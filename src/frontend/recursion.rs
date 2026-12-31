@@ -25,6 +25,7 @@
 //! Only where the values of one round can't be looked at by another: every parameter and variable is a
 //! number or a pointer, and none has its address taken.
 
+use crate::frontend::names::Name;
 use crate::fast::HashMap;
 
 use super::ir::Local;
@@ -43,7 +44,7 @@ pub fn loops(program: &mut [IRNode], types: &mut Types, wide: bool, (deep, room,
         if name == "main" || !calls_itself(body, name) || params.last().is_some_and(|(p, _)| p == "__sf_ret") {
             continue;
         }
-        let vars: Vec<String> = params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).collect();
+        let vars: Vec<Name> = params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).map(Name::from).collect();
         let kinds: Vec<Ty> = vars.iter().map(|v| types.var(v).resolved()).collect();
         let gives = Ty::from_declared(return_type).resolved();
         let sums = match gives {
@@ -54,7 +55,7 @@ pub fn loops(program: &mut [IRNode], types: &mut Types, wide: bool, (deep, room,
         if !kinds.iter().all(|t| plain(t, wide)) || !(sums || gives == Ty::Void || plain(&gives, wide)) || !on_its_own(body, types, wide) {
             continue;
         }
-        let total = format!("{name}_.total{VAR_NAME_EXTENSION}");
+        let total = Name::from(format!("{name}_.total{VAR_NAME_EXTENSION}"));
         let mut r = Rounds { name, vars: &vars, kinds: &kinds, gives: &gives, sums, types, total: &total, adds: false, jumps: 0, fine: true };
         // (once to see whether there's anything to add up, and once to do it)
         r.block(&mut body.clone(), 0, true);
@@ -70,15 +71,15 @@ pub fn loops(program: &mut [IRNode], types: &mut Types, wide: bool, (deep, room,
             continue;
         }
         round.push(IRNode::Break(0));
-        let mut made: Vec<(String, Type)> = vars.iter().zip(&kinds).enumerate().map(|(i, (_, t))| (next(name, i), t.declared())).collect();
+        let mut made: Vec<(Name, Type)> = vars.iter().zip(&kinds).enumerate().map(|(i, (_, t))| (next(name, i).into(), t.declared())).collect();
         if adds {
-            made.push((total.clone(), return_type.clone()));
+            made.push((total.as_str().into(), return_type.clone()));
         }
         for (var, ty) in &made {
             types.declare(var, ty);
         }
         if deep > 0 && gives != Ty::Void && !super::runtime::is_runtime(name) {
-            let mut own: Vec<(String, Type)> = vars.iter().zip(&kinds).map(|(v, t)| (v.clone(), t.declared())).collect();
+            let mut own: Vec<(Name, Type)> = vars.iter().zip(&kinds).map(|(v, t)| (v.clone(), t.declared())).collect();
             own.extend(made.iter().filter(|(v, _)| *v != total).cloned());
             visit(&round, &mut |n| if let IRNode::VarDecl(locals) = n { own.extend(locals.iter().map(|l| (l.name.clone(), types.var(&l.name).declared()))) }, &mut |_| {});
             let once = round.clone();
@@ -112,7 +113,7 @@ const WITHIN: usize = 3;
 
 /// Function `name`, which calls itself but not as its last step, with what it does in place of those calls, as deep as it
 /// gets no bigger than `whole` (see `size`): fewer calls are left, one for each few of a tree's nodes.
-fn within(name: &str, vars: &[String], kinds: &[Ty], gives: &Ty, body: &mut Vec<IRNode>, types: &mut Types, whole: usize) {
+fn within(name: &str, vars: &[Name], kinds: &[Ty], gives: &Ty, body: &mut Vec<IRNode>, types: &mut Types, whole: usize) {
     let mut once = body.clone();
     let mut apart = Apart { name, vars, kinds, gives, types: &mut *types, made: Vec::new(), calls: 0 };
     apart.block(&mut once);
@@ -153,12 +154,12 @@ fn within(name: &str, vars: &[String], kinds: &[Ty], gives: &Ty, body: &mut Vec<
 /// A function's calls of itself, each being made a statement of its own: `v = f(..);`, or `f(..);` where it gives nothing.
 struct Apart<'a> {
     name: &'a str,
-    vars: &'a [String],
+    vars: &'a [Name],
     kinds: &'a [Ty],
     gives: &'a Ty,
     types: &'a mut Types,
     /// the variables they give their results to
-    made: Vec<(String, Type)>,
+    made: Vec<(Name, Type)>,
     calls: usize,
 }
 
@@ -227,8 +228,8 @@ impl Apart<'_> {
                 if *clean && name == self.name && *self.gives != Ty::Void && self.fine(args) {
                     self.calls += 1;
                     let to = format!("{}_.call{}{VAR_NAME_EXTENSION}", self.name, self.calls);
-                    self.made.push((to.clone(), self.gives.declared()));
-                    out.push(IRNode::Assign { name: to.clone(), value: std::mem::replace(e, Expr::Variable(to)) });
+                    self.made.push((to.as_str().into(), self.gives.declared()));
+                    out.push(IRNode::Assign { name: to.as_str().into(), value: std::mem::replace(e, Expr::Variable(to.into())) });
                 } else {
                     *clean = false;
                 }
@@ -258,11 +259,11 @@ fn still(dst: &Expr) -> bool {
 /// What a function does, being put in place of its calls of itself: `v = f(..);` and `f(..);`.
 struct Within<'a> {
     name: &'a str,
-    vars: &'a [String],
+    vars: &'a [Name],
     once: &'a [IRNode],
-    own: &'a [(String, Type)],
+    own: &'a [(Name, Type)],
     types: &'a mut Types,
-    made: Vec<(String, Type)>,
+    made: Vec<(Name, Type)>,
     copies: usize,
     deep: usize,
 }
@@ -301,14 +302,14 @@ impl Within<'_> {
     /// What the function does with `args`, what it gives given to `to`.
     fn put(&mut self, to: Option<&str>, args: Vec<Expr>, level: usize, out: &mut Vec<IRNode>) {
         self.copies += 1;
-        let names: HashMap<String, String> =
-            self.own.iter().enumerate().map(|(i, (v, _))| (v.clone(), format!("{}_.in{}x{i}{VAR_NAME_EXTENSION}", self.name, self.copies))).collect();
+        let names: HashMap<Name, Name> =
+            self.own.iter().enumerate().map(|(i, (v, _))| (*v, format!("{}_.in{}x{i}{VAR_NAME_EXTENSION}", self.name, self.copies).into())).collect();
         for (v, ty) in self.own {
             self.types.declare(&names[v], ty);
             self.made.push((names[v].clone(), ty.clone()));
         }
         for (arg, v) in args.into_iter().zip(self.vars) {
-            out.push(IRNode::Assign { name: names[v].clone(), value: arg });
+            out.push(IRNode::Assign { name: names[v.as_str()].clone(), value: arg });
         }
         let mut body = self.once.to_vec();
         renamed(&mut body, &names);
@@ -332,7 +333,7 @@ fn tailed(list: Vec<IRNode>, to: Option<&str>) -> Option<(Vec<IRNode>, bool)> {
         match node {
             IRNode::Return(value) => {
                 if let (Some(value), Some(to)) = (value, to) {
-                    out.push(IRNode::Assign { name: to.to_string(), value });
+                    out.push(IRNode::Assign { name: to.into(), value });
                 }
                 return Some((out, true));
             }
@@ -359,17 +360,17 @@ fn tailed(list: Vec<IRNode>, to: Option<&str>) -> Option<(Vec<IRNode>, bool)> {
 /// A function's rounds, being put in place of its calls of itself.
 struct Inside<'a> {
     name: &'a str,
-    vars: &'a [String],
+    vars: &'a [Name],
     kinds: &'a [Ty],
     gives: &'a Ty,
     /// what's done in one round
     once: &'a [IRNode],
     /// the variables a copy has of its own: the parameters, those kept aside, and those declared inside
-    own: &'a [(String, Type)],
+    own: &'a [(Name, Type)],
     /// where the function adds up what it gives, if it does
-    total: Option<&'a String>,
+    total: Option<&'a Name>,
     types: &'a mut Types,
-    made: &'a mut Vec<(String, Type)>,
+    made: &'a mut Vec<(Name, Type)>,
     copies: usize,
     room: usize,
     deep: usize,
@@ -421,21 +422,21 @@ impl Inside<'_> {
     fn put(&mut self, to: &str, args: &[Expr], added: bool, level: usize, out: &mut Vec<IRNode>) {
         self.room -= size(self.once);
         self.copies += 1;
-        let names: HashMap<String, String> =
-            self.own.iter().enumerate().map(|(i, (v, _))| (v.clone(), format!("{}_.in{}x{i}{VAR_NAME_EXTENSION}", self.name, self.copies))).collect();
+        let names: HashMap<Name, Name> =
+            self.own.iter().enumerate().map(|(i, (v, _))| (*v, format!("{}_.in{}x{i}{VAR_NAME_EXTENSION}", self.name, self.copies).into())).collect();
         for (v, ty) in self.own {
             self.types.declare(&names[v], ty);
             self.made.push((names[v].clone(), ty.clone()));
         }
         for (arg, v) in args.iter().zip(self.vars) {
-            out.push(IRNode::Assign { name: names[v].clone(), value: arg.clone() });
+            out.push(IRNode::Assign { name: names[v.as_str()].clone(), value: arg.clone() });
         }
         if self.total.is_some() && !added {
-            out.push(IRNode::Assign { name: to.to_string(), value: Expr::Literal(Literal::Int(0)) });
+            out.push(IRNode::Assign { name: to.into(), value: Expr::Literal(Literal::Int(0)) });
         }
         let mut names = names;
         if let Some(total) = self.total {
-            names.insert(total.clone(), to.to_string());
+            names.insert(total.clone(), to.into());
         }
         let mut body = self.once.to_vec();
         // (named first: `to` may be the very variable that a copy has one of its own for)
@@ -453,7 +454,7 @@ fn given(list: &mut Vec<IRNode>, to: &str, depth: usize) {
     for mut node in std::mem::take(list) {
         match &mut node {
             IRNode::Return(Some(value)) => {
-                out.push(IRNode::Assign { name: to.to_string(), value: value.clone() });
+                out.push(IRNode::Assign { name: to.into(), value: value.clone() });
                 out.push(IRNode::Break(depth));
                 continue;
             }
@@ -472,13 +473,13 @@ fn given(list: &mut Vec<IRNode>, to: &str, depth: usize) {
 }
 
 /// The variables of `list` called by their other names.
-fn renamed(list: &mut [IRNode], names: &HashMap<String, String>) {
-    fn name(v: &mut String, names: &HashMap<String, String>) {
-        if let Some(other) = names.get(v) {
+fn renamed(list: &mut [IRNode], names: &HashMap<Name, Name>) {
+    fn name(v: &mut Name, names: &HashMap<Name, Name>) {
+        if let Some(other) = names.get(v.as_str()) {
             v.clone_from(other);
         }
     }
-    fn expr(e: &mut Expr, names: &HashMap<String, String>) {
+    fn expr(e: &mut Expr, names: &HashMap<Name, Name>) {
         match e {
             Expr::Variable(v) | Expr::Bind { name: v, .. } => name(v, names),
             _ => {}
@@ -573,7 +574,7 @@ fn on_its_own(body: &[IRNode], types: &Types, wide: bool) -> bool {
 
 struct Rounds<'a> {
     name: &'a str,
-    vars: &'a [String],
+    vars: &'a [Name],
     kinds: &'a [Ty],
     gives: &'a Ty,
     /// whether what it gives can be added up
@@ -638,7 +639,7 @@ impl Rounds<'_> {
                 let mut terms = Vec::new();
                 self.terms(e, &mut terms);
                 for e in terms {
-                    out.push(IRNode::Assign { name: self.total.to_string(), value: self.with_total(e) });
+                    out.push(IRNode::Assign { name: self.total.into(), value: self.with_total(e) });
                 }
             }
             self.round(args, depth, out);
@@ -661,7 +662,7 @@ impl Rounds<'_> {
     }
 
     fn with_total(&self, e: &Expr) -> Expr {
-        Expr::Binary { left: Part::new(Expr::Variable(self.total.to_string())), op: Token::Plus, right: Part::new(e.clone()) }
+        Expr::Binary { left: Part::new(Expr::Variable(self.total.into())), op: Token::Plus, right: Part::new(e.clone()) }
     }
 
     /// Whether `value` (which the function returns) ends with a call of it.
@@ -724,10 +725,10 @@ impl Rounds<'_> {
             });
             if needed {
                 let aside = next(self.name, i);
-                out.push(IRNode::Assign { name: aside.clone(), value: arg.clone() });
-                later.push(IRNode::Assign { name: var.clone(), value: Expr::Variable(aside) });
+                out.push(IRNode::Assign { name: aside.as_str().into(), value: arg.clone() });
+                later.push(IRNode::Assign { name: var.as_str().into(), value: Expr::Variable(aside.into()) });
             } else {
-                out.push(IRNode::Assign { name: var.clone(), value: arg.clone() });
+                out.push(IRNode::Assign { name: var.as_str().into(), value: arg.clone() });
             }
         }
         out.extend(later);

@@ -68,7 +68,7 @@ impl Dialect {
     /// A 32-bit memory operand: `dword ptr [ebp-4]` (MASM) or `dword [ebp-4]`.
     pub fn dword(self, mem: &str) -> String {
         if let Some(register) = sized_register(mem, 4) {
-            return register;
+            return register.to_string();
         }
         match self.syntax {
             Syntax::Masm => format!("dword ptr {mem}"),
@@ -79,7 +79,7 @@ impl Dialect {
     /// A 16-bit memory operand: `word ptr [x]` (MASM) or `word [x]`.
     pub fn word(self, mem: &str) -> String {
         if let Some(register) = sized_register(mem, 2) {
-            return register;
+            return register.to_string();
         }
         match self.syntax {
             Syntax::Masm => format!("word ptr {mem}"),
@@ -90,7 +90,7 @@ impl Dialect {
     /// An 8-bit memory operand: `byte ptr [x]` (MASM) or `byte [x]`.
     pub fn byte(self, mem: &str) -> String {
         if let Some(register) = sized_register(mem, 1) {
-            return register;
+            return register.to_string();
         }
         match self.syntax {
             Syntax::Masm => format!("byte ptr {mem}"),
@@ -101,7 +101,7 @@ impl Dialect {
     /// A 64-bit memory operand: `qword ptr [x]` (MASM) or `qword [x]`.
     pub fn qword(self, mem: &str) -> String {
         if let Some(register) = sized_register(mem, 8) {
-            return register;
+            return register.to_string();
         }
         match self.syntax {
             Syntax::Masm => format!("qword ptr {mem}"),

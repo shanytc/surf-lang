@@ -8,6 +8,7 @@
 //! For the smallest program (`-Os`), and at `-O0`, a function is copied only if all it's ever given are a few that are named: the
 //! copies are then there in place of it.
 
+use crate::frontend::names::Name;
 use std::collections::VecDeque;
 
 use super::optimize::{children, children_mut, visit};
@@ -49,11 +50,11 @@ const SMALL_COPIES: usize = 4;
 
 /// What's known of a function that takes others.
 struct Taker<'a> {
-    params: &'a [(String, Type)],
+    params: &'a [(Name, Type)],
     returns: &'a Type,
     body: &'a [IRNode],
     /// its parameters' variables, for those that are functions
-    vars: Vec<Option<String>>,
+    vars: Vec<Option<Name>>,
     /// whether a copy can be made of it
     copied: bool,
     /// for each parameter: whether it's called here or where it's given on to
@@ -69,7 +70,7 @@ struct Taker<'a> {
 /// A function named where it's given: a lambda (`sees`: variables of the function around it) or one of the program's.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Named {
-    function: String,
+    function: Name,
     lambda: bool,
     sees: bool,
 }
@@ -180,14 +181,14 @@ pub fn copies(mut nodes: Vec<IRNode>, functions: &mut super::lower::Functions, d
     }
     // (what's said of the variables of what was there: a copy's name begins with that of what it's a copy of, so what's
     // said of the copies is added after the last of them, or each would double it)
-    let mut made: HashMap<&str, Vec<String>> = HashMap::default();
+    let mut made: HashMap<&str, Vec<Name>> = HashMap::default();
     for (from, node) in &new {
         if let IRNode::Function { name, .. } = node {
-            made.entry(from).or_default().push(format!("{name}_"));
+            made.entry(from).or_default().push(format!("{name}_").into());
         }
     }
-    let copied: HashSet<String> = made.keys().map(|from| from.to_string()).collect();
-    let made: Vec<(String, Vec<String>)> = made.into_iter().map(|(from, all)| (format!("{from}_"), all)).collect();
+    let copied: HashSet<Name> = made.keys().map(|from| from.to_string()).map(Name::from).collect();
+    let made: Vec<(Name, Vec<Name>)> = made.into_iter().map(|(from, all)| (format!("{from}_").into(), all)).collect();
     for set in [&mut defs.borrowed, &mut defs.lent] {
         let mut more = Vec::new();
         for v in set.iter() {
@@ -197,7 +198,7 @@ pub fn copies(mut nodes: Vec<IRNode>, functions: &mut super::lower::Functions, d
                 }
             }
         }
-        set.extend(more);
+        set.extend(more.into_iter().map(Name::from));
     }
     for (_, node) in new {
         let IRNode::Function { name, params, return_type, .. } = &node else { continue };
@@ -217,10 +218,10 @@ pub fn copies(mut nodes: Vec<IRNode>, functions: &mut super::lower::Functions, d
 /// `nodes` without those of the functions `copied` that nothing names any more, now that there are the copies: all that's done
 /// from here on would be done for each, and nothing calls them (see `optimize::drop_unreached`). (No lambda is written in one,
 /// which would be left without the variables it sees: see `taker`.)
-fn without_copied(mut nodes: Vec<IRNode>, copied: &HashSet<String>) -> Vec<IRNode> {
+fn without_copied(mut nodes: Vec<IRNode>, copied: &HashSet<Name>) -> Vec<IRNode> {
     // (a method is named without what it's of)
     let taker = |n: &IRNode| matches!(n, IRNode::Function { name, .. } if copied.contains(name) && structs::method_parts(name).is_none());
-    let mut named: HashSet<String> = HashSet::default();
+    let mut named: HashSet<Name> = HashSet::default();
     for part in crate::fast::parts(&nodes, |part| {
         let mut named = HashSet::default();
         for node in part {
@@ -249,7 +250,7 @@ fn without_copied(mut nodes: Vec<IRNode>, copied: &HashSet<String>) -> Vec<IRNod
             break;
         }
     }
-    let gone: HashSet<String> = left.into_iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.clone()) } else { None }).collect();
+    let gone: HashSet<Name> = left.into_iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.clone()) } else { None }).collect();
     nodes.retain(|n| !matches!(n, IRNode::Function { name, .. } if gone.contains(name)));
     nodes
 }
@@ -257,8 +258,8 @@ fn without_copied(mut nodes: Vec<IRNode>, copied: &HashSet<String>) -> Vec<IRNod
 /// Of lambdas that are the same (`|a: int, b: int| a < b`, in a library's function and in another), and see no variables of
 /// where they're written, one for all: so there's one copy too of a function given them.
 fn one_of_each_lambda(nodes: &mut Vec<IRNode>) {
-    let mut first: HashMap<String, String> = HashMap::default();
-    let mut same: HashMap<String, String> = HashMap::default();
+    let mut first: HashMap<Name, Name> = HashMap::default();
+    let mut same: HashMap<Name, Name> = HashMap::default();
     for node in nodes.iter() {
         // (one whose types aren't written may be of others where it's given)
         if let IRNode::Function { name, params, return_type, body } = node
@@ -269,9 +270,9 @@ fn one_of_each_lambda(nodes: &mut Vec<IRNode>) {
             let own = format!("{name}_");
             let all = format!("{params:?} {return_type:?} {value:?}").replace(&own, "_");
             if !all.contains("__sf_lambda") {
-                match first.get(&all) {
+                match first.get(all.as_str()) {
                     Some(one) => { same.insert(name.clone(), one.clone()); }
-                    None => { first.insert(all, name.clone()); }
+                    None => { first.insert(all.into(), name.clone()); }
                 }
             }
         }
@@ -280,7 +281,7 @@ fn one_of_each_lambda(nodes: &mut Vec<IRNode>) {
         return;
     }
     // (those that see variables are given these too: another's place isn't theirs)
-    let mut sees: HashSet<String> = HashSet::default();
+    let mut sees: HashSet<Name> = HashSet::default();
     let closure = |e: &Expr| match e {
         Expr::Call { name, args } if name == structs::CLOSURE => if let Some(Expr::Literal(Literal::String(function))) = args.first() { Some((function.clone(), args.len())) } else { None },
         _ => None,
@@ -296,7 +297,7 @@ fn one_of_each_lambda(nodes: &mut Vec<IRNode>) {
 }
 
 /// The lambdas of `same` in `e` the ones they're the same as.
-fn rename(e: &mut Expr, same: &HashMap<String, String>) {
+fn rename(e: &mut Expr, same: &HashMap<Name, Name>) {
     if let Expr::Call { name, args } = e
         && name == structs::CLOSURE
         && let Some(Expr::Literal(Literal::String(function))) = args.first_mut()
@@ -361,7 +362,7 @@ fn gives(body: &[IRNode], takers: &HashMap<&str, Taker>) -> bool {
 }
 
 /// The names of the functions `body` calls, or gives as values, added to `found`.
-fn calls(body: &[IRNode], found: &mut HashSet<String>) {
+fn calls(body: &[IRNode], found: &mut HashSet<Name>) {
     let mut stated = Vec::new();
     visit(
         body,
@@ -385,8 +386,8 @@ fn calls(body: &[IRNode], found: &mut HashSet<String>) {
     found.extend(stated);
 }
 
-fn taker<'a>(name: &str, params: &'a [(String, Type)], returns: &'a Type, body: &'a [IRNode]) -> Taker<'a> {
-    let vars: Vec<Option<String>> = params.iter().map(|(p, ty)| matches!(ty, Type::Function(..)).then(|| format!("{name}_{p}{VAR_NAME_EXTENSION}"))).collect();
+fn taker<'a>(name: &str, params: &'a [(Name, Type)], returns: &'a Type, body: &'a [IRNode]) -> Taker<'a> {
+    let vars: Vec<Option<Name>> = params.iter().map(|(p, ty)| matches!(ty, Type::Function(..)).then(|| format!("{name}_{p}{VAR_NAME_EXTENSION}").into())).collect();
     let none = vec![false; vars.len()];
     let mut t = Taker { params, returns, body, vars, copied: true, called: none.clone(), kept: none, own: Default::default(), given: Vec::new() };
     fn expr(e: &Expr, t: &mut Taker, size: &mut usize) {
@@ -482,29 +483,29 @@ fn taker<'a>(name: &str, params: &'a [(String, Type)], returns: &'a Type, body: 
 struct Made<'t, 'a> {
     takers: &'t HashMap<&'t str, Taker<'a>>,
     /// the copies asked for of each function: what each is given, and its name
-    asked: HashMap<String, Vec<(Vec<Option<Named>>, String)>>,
+    asked: HashMap<Name, Vec<(Vec<Option<Named>>, Name)>>,
     /// those still to be made
-    order: VecDeque<(String, Vec<Option<Named>>, String)>,
+    order: VecDeque<(Name, Vec<Option<Named>>, Name)>,
     /// see `Defs::known`
-    known: HashMap<String, String>,
+    known: HashMap<Name, Name>,
     /// the functions called by their names, with the types they're given as
-    types: HashMap<String, Type>,
+    types: HashMap<Name, Type>,
     /// the program, and the keys looked for in it (see `rules::key`)
     nodes: &'t [IRNode],
     defs: &'t Defs,
-    keys: HashMap<String, Option<Vec<IRNode>>>,
+    keys: HashMap<Name, Option<Vec<IRNode>>>,
 }
 
 impl Made<'_, '_> {
     /// The copies asked for, and those these ask for, each with the name of what it's a copy of.
-    fn rest(&mut self) -> Vec<(String, IRNode)> {
+    fn rest(&mut self) -> Vec<(Name, IRNode)> {
         let mut out = Vec::new();
         while let Some((from, given, name)) = self.order.pop_front() {
             let t = &self.takers[from.as_str()];
             let (old, now) = (format!("{from}_"), format!("{name}_"));
             let mut body = t.body.to_vec();
-            super::by_cpu::renamed(&mut body, false, &|v| v.strip_prefix(&old).filter(|rest| rest.ends_with(VAR_NAME_EXTENSION)).map(|rest| format!("{now}{rest}")));
-            let mut here: HashMap<String, Named> = HashMap::default();
+            super::by_cpu::renamed(&mut body, false, &|v| v.strip_prefix(&old).filter(|rest| rest.ends_with(VAR_NAME_EXTENSION)).map(|rest| format!("{now}{rest}")).map(Name::from));
+            let mut here: HashMap<Name, Named> = HashMap::default();
             let mut params = Vec::new();
             for (i, (param, ty)) in t.params.iter().enumerate() {
                 let Some(what) = &given[i] else {
@@ -517,9 +518,9 @@ impl Made<'_, '_> {
                     params.push((param.clone(), ty.clone()));
                 }
                 if what.sees {
-                    self.known.insert(var.clone(), what.function.clone());
+                    self.known.insert(var.as_str().into(), what.function.clone());
                 }
-                here.insert(var, what.clone());
+                here.insert(var.into(), what.clone());
             }
             self.body(&mut body, &here);
             out.push((from, IRNode::Function { name, params, return_type: t.returns.clone(), body }));
@@ -528,7 +529,7 @@ impl Made<'_, '_> {
     }
 
     /// The name of the function that gives the keys of values in the order of rule `what`, if it has any.
-    fn key(&mut self, what: &Named) -> Option<String> {
+    fn key(&mut self, what: &Named) -> Option<Name> {
         if what.sees {
             return None;
         }
@@ -548,13 +549,13 @@ impl Made<'_, '_> {
 
     /// The calls in `body` made calls of copies, where they give a function that's named (by itself, or by the
     /// parameter `here` says it for), and calls of those by their names.
-    fn body(&mut self, body: &mut [IRNode], here: &HashMap<String, Named>) {
+    fn body(&mut self, body: &mut [IRNode], here: &HashMap<Name, Named>) {
         self.statements(body, here);
         super::cells::exprs_mut(body, &mut |e| self.expr(e, here));
     }
 
     /// The calls that are statements in `body` (see `body`, which does the rest).
-    fn statements(&mut self, body: &mut [IRNode], here: &HashMap<String, Named>) {
+    fn statements(&mut self, body: &mut [IRNode], here: &HashMap<Name, Named>) {
         for node in body {
             match node {
                 IRNode::Call { name, args } => self.call(name, args, 0, here),
@@ -571,7 +572,7 @@ impl Made<'_, '_> {
         }
     }
 
-    fn expr(&mut self, e: &mut Expr, here: &HashMap<String, Named>) {
+    fn expr(&mut self, e: &mut Expr, here: &HashMap<Name, Named>) {
         for c in children_mut(e) {
             self.expr(c, here);
         }
@@ -603,7 +604,7 @@ impl Made<'_, '_> {
 
     /// The call `name(args)` made one of a copy of that function, if it gives one that's named. (`before`: how many it
     /// gets before `args`, a method what it's of.)
-    fn call(&mut self, name: &mut String, args: &mut Vec<Expr>, before: usize, here: &HashMap<String, Named>) {
+    fn call(&mut self, name: &mut Name, args: &mut Vec<Expr>, before: usize, here: &HashMap<Name, Named>) {
         let Some(t) = self.takers.get(name.as_str()).filter(|t| t.copied && args.len() + before == t.params.len()) else { return };
         let mut given: Vec<Option<Named>> = vec![None; before];
         given.extend(args.iter().zip(&t.called[before..]).map(|(a, called)| {
@@ -618,18 +619,18 @@ impl Made<'_, '_> {
         if given.iter().all(Option::is_none) {
             return;
         }
-        let all = self.asked.entry(name.clone()).or_default();
+        let all = self.asked.entry(name.as_str().into()).or_default();
         let copy = match all.iter().find(|(what, _)| *what == given) {
             Some((_, copy)) => copy.clone(),
             None => {
-                let mut copy = name.clone();
+                let mut copy = name.to_string();
                 for what in given.iter().flatten() {
                     copy.push_str(WITH);
                     copy.push_str(&what.function);
                 }
-                all.push((given.clone(), copy.clone()));
-                self.order.push_back((name.clone(), given.clone(), copy.clone()));
-                copy
+                all.push((given.clone(), copy.as_str().into()));
+                self.order.push_back((name.as_str().into(), given.clone(), copy.as_str().into()));
+                copy.into()
             }
         };
         let mut i = before;
@@ -637,6 +638,6 @@ impl Made<'_, '_> {
             i += 1;
             given[i - 1].as_ref().is_none_or(|what| what.sees || t.kept[i - 1])
         });
-        *name = copy;
+        *name = copy.as_str().into();
     }
 }

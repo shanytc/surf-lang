@@ -13,16 +13,17 @@
 //! name, then the variables of the function around it that its body uses. How those reach the
 //! body is `lower`'s work (see "functions as values" there).
 
+use crate::frontend::names::Name;
 use super::*;
 use crate::frontend::structs;
 
 /// A lambda's parameter: its name, where it's written, and its type if one is.
 pub(super) struct LambdaParam {
-    name: String,
+    name: Name,
     span: Span,
     ty: Option<(Type, Span)>,
     /// the names a tuple given is unpacked to, `|(k, v)|` (the parameter's name is then hidden)
-    parts: Vec<(String, Span)>,
+    parts: Vec<(Name, Span)>,
 }
 
 impl Parser {
@@ -255,7 +256,7 @@ impl Parser {
                 None
             };
             let span = Span::new(open.start, self.prev_end);
-            return Ok(LambdaParam { name: format!("tuple_{}_", open.start), span, ty, parts });
+            return Ok(LambdaParam { name: format!("tuple_{}_", open.start).into(), span, ty, parts });
         }
         if c_style && self.at_type_name() && matches!(self.peek(), Token::Identifier(_) | Token::Star) {
             let (ty, at) = self.parse_type()?;
@@ -287,7 +288,7 @@ impl Parser {
         self.lambda_count += 1;
         let name = format!("__sf_lambda{}", self.lambda_count);
         // the function around it waits: what's known of it comes back when the lambda ends
-        let outer_func = self.current_func.replace(name.clone());
+        let outer_func = self.current_func.replace(name.as_str().into());
         let outer_flows = std::mem::take(&mut self.flows);
         let outer_decls = std::mem::take(&mut self.decls);
         let outer_counts = std::mem::take(&mut self.name_counts);
@@ -317,7 +318,7 @@ impl Parser {
         self.hidden_count = outer_hidden;
         self.name_counts = outer_counts;
         let decls = std::mem::replace(&mut self.decls, outer_decls);
-        self.func_decls.entry(name.clone()).or_default().extend(decls);
+        self.func_decls.entry(name.as_str().into()).or_default().extend(decls);
         let flows = std::mem::replace(&mut self.flows, outer_flows);
         self.lifted_flows.append(flows);
         self.current_func = outer_func;
@@ -337,7 +338,7 @@ impl Parser {
             let own = format!("{name}_");
             // (a variable is also named where it's given a value, and where it's printed alone)
             let named = std::cell::RefCell::new(Vec::new());
-            let outer = |v: &String| !v.starts_with(&own) && !v.starts_with(GLOBAL_PREFIX);
+            let outer = |v: &Name| !v.starts_with(&own) && !v.starts_with(GLOBAL_PREFIX);
             crate::frontend::optimize::visit(
                 body,
                 &mut |node| match node {
@@ -383,9 +384,9 @@ impl Parser {
             });
         }
         self.lifted.push(node);
-        let mut args = vec![Expr::Literal(Literal::String(name))];
+        let mut args = vec![Expr::Literal(Literal::String(name.into()))];
         args.extend(captured.into_iter().map(Expr::Variable));
-        Expr::Call { name: structs::CLOSURE.to_string(), args }
+        Expr::Call { name: structs::CLOSURE.into(), args }
     }
 
     /// A function written inside another (`fn helper(x) { ... }`, Python's `def helper(x):`): a
@@ -396,7 +397,7 @@ impl Parser {
         self.advance(); // `fn`
         let (name, span) = self.identifier("a function name")?;
         let var = self.declare(&name, span);
-        self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
+        self.vars.insert(var.as_str().into(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
         let open = self.cur_span;
         self.advance(); // `(`
         let mut params = Vec::new();
@@ -413,7 +414,7 @@ impl Parser {
         let made = self.lambda(start, params, result);
         self.def_block = false;
         let value = made?;
-        Ok(vec![IRNode::VarDecl(vec![Local { name: var.clone(), ty: Type::Infer, init: None, data: None }]), IRNode::Assign { name: var, value }])
+        Ok(vec![IRNode::VarDecl(vec![Local { name: var.as_str().into(), ty: Type::Infer, init: None, data: None }]), IRNode::Assign { name: var.into(), value }])
     }
 
     /// Whether a lambda starts here, in any of its forms.
@@ -443,23 +444,23 @@ impl Parser {
     /// `call` (a call with `_` for some of its arguments: `add(5, _)`) as a function of the
     /// arguments left out: a lambda that takes them, in order, and makes the call. `holes` are
     /// the names standing for them in `call`, each with where its `_` is written.
-    pub(super) fn partial(&mut self, mut call: Expr, holes: Vec<(String, Span)>) -> Expr {
+    pub(super) fn partial(&mut self, mut call: Expr, holes: Vec<(Name, Span)>) -> Expr {
         self.lambda_count += 1;
         let name = format!("__sf_lambda{}", self.lambda_count);
-        let mut params = vec![(structs::ENV.to_string(), Type::Pointer(Box::new(Type::U8)))];
+        let mut params = vec![(Name::from(structs::ENV), Type::Pointer(Box::new(Type::U8)))];
         let mut vars = vec![format!("{name}_{}{VAR_NAME_EXTENSION}", structs::ENV)];
         for (i, (hole, span)) in holes.iter().enumerate() {
             let param = format!("hole{i}");
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
             replace_variable(&mut call, hole, &var);
-            self.vars.insert(var.clone(), VarInfo { source: "_".to_string(), declared: Declared::No, readonly: None, span: *span });
+            self.vars.insert(var.as_str().into(), VarInfo { source: ("_").into(), declared: Declared::No, readonly: None, span: *span });
             vars.push(var);
-            params.push((param, Type::Infer));
+            params.push((param.into(), Type::Infer));
         }
-        self.functions.insert(name.clone(), (params.clone(), Type::Infer));
-        self.function_info.insert(name.clone(), FuncInfo { params: vars, returns_span: None, runs_out: None });
+        self.functions.insert(name.as_str().into(), (params.clone(), Type::Infer));
+        self.function_info.insert(name.as_str().into(), FuncInfo { params: vars.into_iter().map(Name::from).collect(), returns_span: None, runs_out: None });
         self.lifted_flows.push(Flow::Function);
-        let node = IRNode::Function { name: name.clone(), params, return_type: Type::Infer, body: vec![IRNode::Return(Some(call))] };
+        let node = IRNode::Function { name: name.as_str().into(), params, return_type: Type::Infer, body: vec![IRNode::Return(Some(call))] };
         self.closure_of(name, node)
     }
 
@@ -474,9 +475,9 @@ impl Parser {
                 return arg;
             }
             let v = parser.hidden("given");
-            parser.hoisted.push(IRNode::VarDecl(vec![Local { name: v.clone(), ty: Type::Infer, init: None, data: None }]));
-            parser.hoisted.push(IRNode::Assign { name: v.clone(), value: arg });
-            Expr::Variable(v)
+            parser.hoisted.push(IRNode::VarDecl(vec![Local { name: v.as_str().into(), ty: Type::Infer, init: None, data: None }]));
+            parser.hoisted.push(IRNode::Assign { name: v.as_str().into(), value: arg });
+            Expr::Variable(v.into())
         };
         let call = match call {
             Expr::Call { name, args } => Expr::Call { name, args: args.into_iter().map(|a| now(self, a)).collect() },
@@ -488,23 +489,23 @@ impl Parser {
         };
         self.lambda_count += 1;
         let name = format!("__sf_lambda{}", self.lambda_count);
-        let params = vec![(structs::ENV.to_string(), Type::Pointer(Box::new(Type::U8)))];
+        let params = vec![(Name::from(structs::ENV), Type::Pointer(Box::new(Type::U8)))];
         let vars = vec![format!("{name}_{}{VAR_NAME_EXTENSION}", structs::ENV)];
-        self.functions.insert(name.clone(), (params.clone(), Type::Void));
-        self.function_info.insert(name.clone(), FuncInfo { params: vars, returns_span: None, runs_out: None });
+        self.functions.insert(name.as_str().into(), (params.clone(), Type::Void));
+        self.function_info.insert(name.as_str().into(), FuncInfo { params: vars.into_iter().map(Name::from).collect(), returns_span: None, runs_out: None });
         self.lifted_flows.push(Flow::Function);
         let stmt = match call {
             Expr::Call { name, args } => IRNode::Call { name, args },
             other => IRNode::Eval(other),
         };
-        let node = IRNode::Function { name: name.clone(), params, return_type: Type::Void, body: vec![stmt] };
+        let node = IRNode::Function { name: name.as_str().into(), params, return_type: Type::Void, body: vec![stmt] };
         self.closure_of(name, node)
     }
 
     /// The function made of a lambda (named `name`): its parameters declared, its body read.
     fn lambda_function(&mut self, name: &str, params: Vec<LambdaParam>, result: Option<(Type, Span)>) -> PResult<IRNode> {
         // (it takes the lambda's own value first, as every function called through a value does)
-        let mut all = vec![(structs::ENV.to_string(), Type::Pointer(Box::new(Type::U8)))];
+        let mut all = vec![(Name::from(structs::ENV), Type::Pointer(Box::new(Type::U8)))];
         let mut vars = vec![format!("{name}_{}{VAR_NAME_EXTENSION}", structs::ENV)];
         // (a tuple's values given names: each a variable, the value at its place)
         let mut unpacked = Vec::new();
@@ -517,22 +518,22 @@ impl Parser {
                 Some((ty, at)) => Declared::Type(ty.clone(), *at),
                 None => Declared::No,
             };
-            self.vars.insert(var.clone(), VarInfo { source: p.name.clone(), declared, readonly: None, span: p.span });
+            self.vars.insert(var.as_str().into(), VarInfo { source: p.name.clone(), declared, readonly: None, span: p.span });
             for (k, (part, span)) in p.parts.iter().enumerate() {
                 if part == "_" {
                     continue;
                 }
                 let named = self.declare(part, *span);
-                self.vars.insert(named.clone(), VarInfo { source: part.clone(), declared: Declared::No, readonly: None, span: *span });
+                self.vars.insert(named.as_str().into(), VarInfo { source: part.clone(), declared: Declared::No, readonly: None, span: *span });
                 unpacked.push(IRNode::VarDecl(vec![super::local(&named, None)]));
-                unpacked.push(super::assign(&named, Expr::Field { base: Part::new(Expr::Variable(var.clone())), field: format!("_{k}") }));
+                unpacked.push(super::assign(&named, Expr::Field { base: Part::new(Expr::Variable(var.as_str().into())), field: format!("_{k}").into() }));
             }
             vars.push(var);
             all.push((p.name, p.ty.map_or(Type::Infer, |(ty, _)| ty)));
         }
         let return_type = result.as_ref().map_or(Type::Void, |(ty, _)| ty.clone());
-        self.functions.insert(name.to_string(), (all.clone(), return_type));
-        self.function_info.insert(name.to_string(), FuncInfo { params: vars, returns_span: result.map(|(_, at)| at), runs_out: None });
+        self.functions.insert(name.into(), (all.clone(), return_type));
+        self.function_info.insert(name.into(), FuncInfo { params: vars.into_iter().map(Name::from).collect(), returns_span: result.map(|(_, at)| at), runs_out: None });
         let body = if self.cur_token == Token::LBrace {
             let open = self.cur_span;
             self.advance();
@@ -558,7 +559,7 @@ impl Parser {
         };
         let return_type = self.return_type.clone();
         unpacked.extend(body);
-        Ok(IRNode::Function { name: name.to_string(), params: all, return_type, body: unpacked })
+        Ok(IRNode::Function { name: name.into(), params: all, return_type, body: unpacked })
     }
 
     /// `return value`, for a lambda's value: what the lambda gives is what its value is, unless
@@ -575,7 +576,7 @@ impl Parser {
         if matches!(value, Expr::Call { .. }) && !self.calls.is_empty() {
             self.lambda_values.push((self.calls.len() - 1, func.clone()));
         }
-        self.checks.push(Check::Return { func, value: value.clone(), span });
+        self.checks.push(Check::Return { func: func.to_string(), value: value.clone(), span });
         self.flows.push(Flow::Exit { next_round: false });
         IRNode::Return(Some(value))
     }
@@ -592,7 +593,7 @@ impl Parser {
                     return Ok(stmts);
                 }
                 Token::EOF => return Err(Diagnostic::error("unclosed `{` in a lambda").label(open, "this `{` is never closed")),
-                _ => String::new(),
+                _ => String::new().into(),
             };
             let statement = self.at_declaration_start()
                 || self.at_match()
@@ -626,7 +627,7 @@ fn replace_variable(e: &mut Expr, from: &str, to: &str) {
     if let Expr::Variable(v) = e
         && v == from
     {
-        *v = to.to_string();
+        *v = to.into();
     }
     for inner in crate::frontend::optimize::children_mut(e) {
         replace_variable(inner, from, to);

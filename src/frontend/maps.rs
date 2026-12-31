@@ -15,6 +15,7 @@
 //! are its methods, and so are the comparisons (`a <= b` is `a.issubset(b)`); `a |= b` (written
 //! `a = a | b`) changes `a` itself, as Python's does (`a.update(b)`).
 
+use crate::frontend::names::Name;
 use crate::fast::HashMap;
 
 use super::ast::{Expr, Literal, Part, Type};
@@ -74,7 +75,7 @@ struct Ctx<'a> {
     returns: Ty,
     before: Vec<IRNode>,
     /// the function, and how many hidden variables it has so far
-    function: String,
+    function: Name,
     made: usize,
 }
 
@@ -129,10 +130,10 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
             let mut value = Expr::Unary { op: Token::Star, expr: Part::new(Expr::Binary { left: Part::new(all.clone()), op: Token::Plus, right: Part::new(at.clone()) }) };
             expr(&mut value, ctx);
             out.append(&mut ctx.before);
-            out.push(IRNode::VarDecl(vec![Local { name: tuple.clone(), ty: Type::Infer, init: None, data: None }]));
-            out.push(IRNode::Assign { name: tuple.clone(), value });
+            out.push(IRNode::VarDecl(vec![Local { name: tuple.as_str().into(), ty: Type::Infer, init: None, data: None }]));
+            out.push(IRNode::Assign { name: tuple.as_str().into(), value });
             for (k, name) in [first, second].into_iter().enumerate() {
-                let field = Expr::Field { base: Part::new(Expr::Variable(tuple.clone())), field: format!("_{k}") };
+                let field = Expr::Field { base: Part::new(Expr::Variable(tuple.as_str().into())), field: format!("_{k}").into() };
                 out.push(IRNode::Assign { name, value: field });
             }
             nodes.next();
@@ -165,10 +166,10 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
                 let mut right = (**right).clone();
                 expr(&mut right, ctx);
                 let place = ctx.unique();
-                let at = Expr::Unary { op: Token::Star, expr: Part::new(Expr::Variable(place.clone())) };
+                let at = Expr::Unary { op: Token::Star, expr: Part::new(Expr::Variable(place.as_str().into())) };
                 out.append(&mut ctx.before);
-                out.push(IRNode::VarDecl(vec![Local { name: place.clone(), ty: Type::Infer, init: None, data: None }]));
-                out.push(IRNode::Assign { name: place, value: slot });
+                out.push(IRNode::VarDecl(vec![Local { name: place.as_str().into(), ty: Type::Infer, init: None, data: None }]));
+                out.push(IRNode::Assign { name: place.into(), value: slot });
                 out.push(IRNode::Store { dst: at.clone(), value: Expr::Binary { left: Part::new(at), op: op.clone(), right: Part::new(right) } });
                 continue;
             }
@@ -190,15 +191,15 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
             let mut found = false;
             replace_reads(&mut value, map, key, &read, &mut found, ctx.types);
             if found && harmless(&value) {
-                out.push(IRNode::VarDecl(vec![Local { name: entry.clone(), ty: Type::Infer, init: None, data: None }]));
-                out.push(IRNode::Assign { name: entry.clone(), value: method((**map).clone(), "__entry__", vec![key.clone()]) });
+                out.push(IRNode::VarDecl(vec![Local { name: entry.as_str().into(), ty: Type::Infer, init: None, data: None }]));
+                out.push(IRNode::Assign { name: entry.as_str().into(), value: method((**map).clone(), "__entry__", vec![key.clone()]) });
                 let mut then_branch = marks.to_vec();
                 then_branch.extend([
-                    IRNode::VarDecl(vec![Local { name: read.clone(), ty: Type::Infer, init: None, data: None }]),
-                    IRNode::Assign { name: read, value: method((**map).clone(), "value_at", vec![Expr::Variable(entry.clone())]) },
+                    IRNode::VarDecl(vec![Local { name: read.as_str().into(), ty: Type::Infer, init: None, data: None }]),
+                    IRNode::Assign { name: read.into(), value: method((**map).clone(), "value_at", vec![Expr::Variable(entry.as_str().into())]) },
                     IRNode::Return(Some(value)),
                 ]);
-                let cond = Expr::Binary { left: Part::new(Expr::Variable(entry)), op: Token::GreaterEqual, right: Part::new(Expr::Literal(Literal::Int(0))) };
+                let cond = Expr::Binary { left: Part::new(Expr::Variable(entry.into())), op: Token::GreaterEqual, right: Part::new(Expr::Literal(Literal::Int(0))) };
                 let else_branch = else_branch.clone().map(|b| stmts(b, ctx));
                 out.push(IRNode::If { cond, then_branch, else_branch });
                 continue;
@@ -259,7 +260,7 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
             && let wanted = ctx.types.var(name)
             && let Some(owner) = map_type(&wanted)
         {
-            out.push(IRNode::Assign { name: name.clone(), value: Expr::Call { name: super::structs::method_function(owner, "new"), args: Vec::new() } });
+            out.push(IRNode::Assign { name: name.clone(), value: Expr::Call { name: super::structs::method_function(owner, "new").into(), args: Vec::new() } });
             let (key_type, value_type) = ctx.types.map_types(&wanted).unwrap_or((Ty::Unknown, Ty::Unknown));
             for pair in pairs(value).chunks(2) {
                 // (how it was made: Python's `defaultdict`, `OrderedDict`)
@@ -285,7 +286,7 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
             && let Some(owner) = set_type(&wanted)
         {
             let element = ctx.types.set_element(&wanted).unwrap_or(Ty::Unknown);
-            out.push(IRNode::Assign { name: name.clone(), value: Expr::Call { name: super::structs::method_function(owner, "new"), args: Vec::new() } });
+            out.push(IRNode::Assign { name: name.clone(), value: Expr::Call { name: super::structs::method_function(owner, "new").into(), args: Vec::new() } });
             for value in args {
                 let mut value = value.clone();
                 given(&mut value, &element, ctx);
@@ -307,7 +308,7 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
 /// `e` with each `map[key]` read in it made variable `read`, and `found` set if there's one.
 fn replace_reads(e: &mut Expr, map: &Expr, key: &Expr, read: &str, found: &mut bool, types: &Types) {
     if lookup(e, types).is_some_and(|(m, k)| same(m, map) && same(&k, key)) {
-        *e = Expr::Variable(read.to_string());
+        *e = Expr::Variable(read.into());
         *found = true;
         return;
     }
@@ -445,7 +446,7 @@ fn given(value: &mut Expr, wanted: &Ty, ctx: &mut Ctx) {
     if let Some(sure) = ctx.types.unboxed(value, wanted)
         && let Expr::Method { method, .. } = unmarked_mut(value)
     {
-        *method = sure.to_string();
+        *method = sure.into();
     }
     if let Expr::ArrayLit { elems, .. } = value
         && let Some(element) = ctx.types.list_element(wanted).or_else(|| wanted.array().map(|(element, _)| element))
@@ -466,9 +467,9 @@ fn given(value: &mut Expr, wanted: &Ty, ctx: &mut Ctx) {
         let mut fields = Vec::new();
         for (i, (mut value, ty)) in args.clone().into_iter().zip(field_types).enumerate() {
             given(&mut value, &ty, ctx);
-            fields.push((Some(format!("_{i}")), value));
+            fields.push((Some(format!("_{i}").into()), value));
         }
-        *value = Expr::StructLit { name: Some(tuple.to_string()), fields, call: false, at: 0, heap: super::ast::Heap::No };
+        *value = Expr::StructLit { name: Some(tuple.as_str().into()), fields, call: false, at: 0, heap: super::ast::Heap::No };
         return;
     }
     if (is_literal(value) || is_empty_braces(value))
@@ -500,7 +501,7 @@ fn made_generic(value: &mut Expr, wanted: &Ty, ctx: &mut Ctx) -> bool {
     for arg in &mut args {
         expr(arg, ctx);
     }
-    *value = Expr::Call { name, args };
+    *value = Expr::Call { name: name.into(), args };
     true
 }
 
@@ -521,8 +522,8 @@ fn generics_in(e: &mut Expr, ctx: &mut Ctx) {
             let named = ctx.types.method_named(&receiver, method, args.len(), args.first());
             let (function, before) = match ctx.types.method_target(&receiver, &named) {
                 MethodTarget::Struct { method, .. } => (method.function.clone(), 1),
-                MethodTarget::Function(function) => (function, 1),
-                MethodTarget::Array(function) => (function, 2),
+                MethodTarget::Function(function) => (function.into(), 1),
+                MethodTarget::Array(function) => (function.into(), 2),
                 _ => return,
             };
             let wanted = ctx.types.param_types(&function).unwrap_or_default();
@@ -531,7 +532,7 @@ fn generics_in(e: &mut Expr, ctx: &mut Ctx) {
             }
         }
         Expr::StructLit { name: Some(name), fields, .. } if fields.iter().any(|(_, value)| is_new(value)) => {
-            let types: Vec<(String, Ty)> = ctx.types.defs().strukt(name).map(|s| s.fields.iter().map(|f| (f.name.clone(), own(&f.ty))).collect()).unwrap_or_default();
+            let types: Vec<(Name, Ty)> = ctx.types.defs().strukt(name).map(|s| s.fields.iter().map(|f| (f.name.clone(), own(&f.ty))).collect()).unwrap_or_default();
             for (i, (field, value)) in fields.iter_mut().enumerate() {
                 let wanted = match field {
                     Some(field) => types.iter().find(|(name, _)| name == field),
@@ -576,8 +577,8 @@ fn made_set(written: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
     let element = ctx.types.set_element(&ty).unwrap_or(Ty::Unknown);
     let name = ctx.unique();
     ctx.types.made_var(&name, ty.clone());
-    let new = |function: &str, args: Vec<Expr>| Expr::Call { name: super::structs::method_function(&owner, function), args };
-    let mut made = vec![IRNode::VarDecl(vec![Local { name: name.clone(), ty: ty.declared(), init: None, data: None }])];
+    let new = |function: &str, args: Vec<Expr>| Expr::Call { name: super::structs::method_function(&owner, function).into(), args };
+    let mut made = vec![IRNode::VarDecl(vec![Local { name: name.as_str().into(), ty: ty.declared(), init: None, data: None }])];
     match unmarked(written) {
         // `set(xs)`: of a list's or an array's values, a set's, a map's keys
         Expr::Call { name: from, args } if set_from(from).is_some() => {
@@ -589,7 +590,7 @@ fn made_set(written: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
             } else if ctx.types.map_types(&of).is_some() {
                 new("from_list", vec![method(xs, "keys", Vec::new())])
             } else if of == Ty::Str {
-                new("from_list", vec![Expr::Call { name: "list_chars".to_string(), args: vec![xs] }])
+                new("from_list", vec![Expr::Call { name: ("list_chars").into(), args: vec![xs] }])
             } else if let Ty::Array(_, n) = of {
                 new("from", vec![xs, Expr::Literal(Literal::Int(n as i64))])
             } else {
@@ -599,7 +600,7 @@ fn made_set(written: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
             if set_from(from) == Some(0) {
                 return Some(value);
             }
-            made.push(IRNode::Assign { name: name.clone(), value });
+            made.push(IRNode::Assign { name: name.as_str().into(), value });
         }
         other => {
             let values: Vec<Expr> = match other {
@@ -607,11 +608,11 @@ fn made_set(written: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
                 Expr::StructLit { fields, .. } => fields.iter().map(|(_, value)| value.clone()).collect(),
                 _ => Vec::new(),
             };
-            made.push(IRNode::Assign { name: name.clone(), value: new("new", Vec::new()) });
+            made.push(IRNode::Assign { name: name.as_str().into(), value: new("new", Vec::new()) });
             for mut value in values {
                 given(&mut value, &element, ctx);
                 made.extend(std::mem::take(&mut ctx.before));
-                made.push(IRNode::Eval(method(Expr::Variable(name.clone()), "add", vec![value])));
+                made.push(IRNode::Eval(method(Expr::Variable(name.as_str().into()), "add", vec![value])));
             }
         }
     }
@@ -621,10 +622,10 @@ fn made_set(written: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
         _ => 0,
     };
     if how != 0 {
-        made.push(IRNode::Eval(method(Expr::Variable(name.clone()), "__made__", vec![Expr::Literal(Literal::Int(how))])));
+        made.push(IRNode::Eval(method(Expr::Variable(name.as_str().into()), "__made__", vec![Expr::Literal(Literal::Int(how))])));
     }
     ctx.before.extend(made);
-    Some(Expr::Variable(name))
+    Some(Expr::Variable(name.into()))
 }
 
 /// The method of a set that operator `op` is (`a | b` is `a.union(b)`), and whether what it
@@ -661,22 +662,22 @@ fn made(literal: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
     let name = ctx.unique();
     ctx.types.made_var(&name, wanted.clone());
     let mut made = vec![
-        IRNode::VarDecl(vec![Local { name: name.clone(), ty: wanted.declared(), init: None, data: None }]),
-        IRNode::Assign { name: name.clone(), value: Expr::Call { name: super::structs::method_function(owner, "new"), args: Vec::new() } },
+        IRNode::VarDecl(vec![Local { name: name.as_str().into(), ty: wanted.declared(), init: None, data: None }]),
+        IRNode::Assign { name: name.as_str().into(), value: Expr::Call { name: super::structs::method_function(owner, "new").into(), args: Vec::new() } },
     ];
     let (key_type, value_type) = ctx.types.map_types(wanted).unwrap_or((Ty::Unknown, Ty::Unknown));
     for pair in pairs.chunks(2) {
         if matches!(&pair[0], Expr::Variable(v) if v == MADE) {
-            made.push(IRNode::Eval(method(Expr::Variable(name.clone()), "__made__", vec![pair[1].clone()])));
+            made.push(IRNode::Eval(method(Expr::Variable(name.as_str().into()), "__made__", vec![pair[1].clone()])));
             continue;
         }
         let (mut key, mut value) = (pair[0].clone(), pair[1].clone());
         given(&mut key, &key_type, ctx);
         given(&mut value, &value_type, ctx);
-        made.push(IRNode::Eval(method(Expr::Variable(name.clone()), "__setitem__", vec![key, value])));
+        made.push(IRNode::Eval(method(Expr::Variable(name.as_str().into()), "__setitem__", vec![key, value])));
     }
     ctx.before.extend(made);
-    Some(Expr::Variable(name))
+    Some(Expr::Variable(name.into()))
 }
 
 /// Whether working `e` out can't change anything: variables, numbers, strings, arithmetic.
@@ -783,7 +784,7 @@ pub fn tuple_index(e: &Expr, n: usize) -> Option<usize> {
 }
 
 fn method(receiver: Expr, name: &str, args: Vec<Expr>) -> Expr {
-    Expr::Method { receiver: Part::new(receiver), method: name.to_string(), args }
+    Expr::Method { receiver: Part::new(receiver), method: name.into(), args }
 }
 
 /// `*(m.__at__(k))`: where `m[k]`'s value is, to be changed there.
@@ -882,12 +883,12 @@ fn rust_ways(e: &mut Expr, types: &Types) {
         {
             args[0] = (**lent).clone();
         }
-        *method = types.method_named(&types.of(receiver), method, args.len(), args.first());
+        *method = types.method_named(&types.of(receiver), method, args.len(), args.first()).into();
         return;
     }
     // (a list's: Rust's `.count()`, Python's `xs.count(x)`)
     if types.list_element(&types.of(receiver)).is_some() {
-        *method = types.method_named(&types.of(receiver), method, args.len(), args.first());
+        *method = types.method_named(&types.of(receiver), method, args.len(), args.first()).into();
         return;
     }
     if !is_map(receiver, types) {
@@ -899,7 +900,7 @@ fn rust_ways(e: &mut Expr, types: &Types) {
         lent_key(key, receiver, types);
     }
     let named = types.method_named(&types.of(receiver), method, args.len(), args.first());
-    *method = named;
+    *method = named.into();
 }
 
 /// `e` with each of its maps' brackets made a call, and each map written out made (see the top).
@@ -913,9 +914,9 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         let mut fields = Vec::new();
         for (i, mut value) in args.clone().into_iter().enumerate() {
             expr(&mut value, ctx);
-            fields.push((Some(format!("_{i}")), value));
+            fields.push((Some(format!("_{i}").into()), value));
         }
-        *e = Expr::StructLit { name: Some(tuple.to_string()), fields, call: false, at: 0, heap: super::ast::Heap::No };
+        *e = Expr::StructLit { name: Some(tuple.as_str().into()), fields, call: false, at: 0, heap: super::ast::Heap::No };
         return;
     }
     // a loop's pair of values (see `tuples::EACH_PART`): a map's key or value, or a tuple's
@@ -932,7 +933,7 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         } else {
             let mut value = Expr::Unary { op: Token::Star, expr: Part::new(Expr::Binary { left: Part::new(all), op: Token::Plus, right: Part::new(at) }) };
             expr(&mut value, ctx);
-            Expr::Field { base: Part::new(value), field: format!("_{k}") }
+            Expr::Field { base: Part::new(value), field: format!("_{k}").into() }
         };
         return;
     }
@@ -955,7 +956,7 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
     {
         let mut base = (**left).clone();
         expr(&mut base, ctx);
-        *e = Expr::Field { base: Part::new(base), field: format!("_{k}") };
+        *e = Expr::Field { base: Part::new(base), field: format!("_{k}").into() };
         return;
     }
     // `__sf_kept(x)` (a map's key, a set's value, as it's put in): a list, set or map as a copy
@@ -1060,7 +1061,7 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         let (mut left, mut right) = ((**left).clone(), (**right).clone());
         expr(&mut left, ctx);
         expr(&mut right, ctx);
-        *e = Expr::Call { name: function, args: vec![left, right] };
+        *e = Expr::Call { name: function.into(), args: vec![left, right] };
         return;
     }
     // a loop's value of a set (its value at place `i`, see `Parser::for_each`)
@@ -1130,8 +1131,8 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
     if let Expr::Field { base, field } = e
         && let Some((name, call)) = ctx.types.map_property(&ctx.types.of(base), field)
     {
-        let base = std::mem::replace(&mut **base, Expr::Variable(String::new()));
-        *e = if call { method(base, name, Vec::new()) } else { Expr::Field { base: Part::new(base), field: name.to_string() } };
+        let base = std::mem::replace(&mut **base, Expr::Variable(String::new().into()));
+        *e = if call { method(base, name, Vec::new()) } else { Expr::Field { base: Part::new(base), field: name.into() } };
     }
     if let Some((map, key)) = lookup(e, ctx.types) {
         let mut map = map.clone();
@@ -1190,9 +1191,9 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
                 let of = ctx.types.of(arg);
                 let function = |name: &str| super::structs::method_function(owner, name);
                 if ctx.types.list_element(&of).is_some() {
-                    *arg = Expr::Call { name: function("from_list"), args: vec![arg.clone()] };
+                    *arg = Expr::Call { name: function("from_list").into(), args: vec![arg.clone()] };
                 } else if let Ty::Array(_, n) = of {
-                    *arg = Expr::Call { name: function("from"), args: vec![arg.clone(), Expr::Literal(Literal::Int(n as i64))] };
+                    *arg = Expr::Call { name: function("from").into(), args: vec![arg.clone(), Expr::Literal(Literal::Int(n as i64))] };
                 }
             }
         }
