@@ -277,13 +277,17 @@ fn write_runtime(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>, defs: &Defs, 
     let mut wanted = super::optimize::wanted_of_runtime(out, pointer);
     if crate::ready::is_used() {
         for node in out.iter_mut() {
-            if let IRNode::Function { name, params, body, .. } = node
-                && runtime::is_stub(body)
-                && wanted.contains(name.as_str())
-                && let Some(ready) = crate::ready::get(name).filter(|ready| !ready.placed)
-            {
+            let IRNode::Function { name, params, body, .. } = node else { continue };
+            if !runtime::is_stub(body) || !wanted.contains(name.as_str()) {
+                continue;
+            }
+            // (its code's made ahead; or it's lowered)
+            if let Some(ready) = crate::ready::get(name).filter(|ready| !ready.placed) {
                 wanted.remove(name.as_str());
                 *body = ready.stand_in(params);
+            } else if let Some(lowered) = crate::ready::body(name) {
+                wanted.remove(name.as_str());
+                *node = lowered;
             }
         }
     }
@@ -322,6 +326,9 @@ fn write_runtime(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>, defs: &Defs, 
         {
             *node = written;
         }
+    }
+    if crate::ready::making() {
+        crate::ready::runtime_lowered(out.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if wanted.contains(name.as_str()))));
     }
     crate::fast::done("lowering: those lowered");
     [crate::small_c::UNKNOWN_FORMAT, crate::small_c::FLOATS].iter().filter(|name| functions.contains_key(**name)).map(|name| name.to_string()).collect()
@@ -2273,6 +2280,7 @@ impl Lowering<'_> {
         let whole = |at: Expr| deref(cast(at, pointer_to(bytes())));
         if ty.is_float() && matches!(name, "printf" | "sprintf") {
             self.printed.floats.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::ready::varies(&self.func);
         }
         if (ty.is_wide() || ty == Ty::U32) && c_double_function(name).is_some() {
             out.push(self.convert(a, &Ty::Float));
@@ -6067,6 +6075,7 @@ impl Lowering<'_> {
                     }
                     if !matches!(format, Some(Expr::Literal(_))) {
                         self.printed.unknown_format.store(true, std::sync::atomic::Ordering::Relaxed);
+                        crate::ready::varies(&self.func);
                     }
                 }
                 lowered

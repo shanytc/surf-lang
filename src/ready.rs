@@ -29,6 +29,30 @@ use crate::shared::VAR_NAME_EXTENSION;
 struct Table {
     bytes: &'static [u8],
     count: usize,
+    pool: &'static [u8],
+}
+
+/// Functions as they're lowered (see `saved`), each once for all settings, and where each is.
+#[derive(Default)]
+struct Pool {
+    bytes: Out,
+    places: HashMap<Vec<u8>, usize>,
+}
+
+impl Pool {
+    /// Where `function` is: one more than where it starts, as 0 is none.
+    fn place(&mut self, function: &[u8]) -> usize {
+        if function.is_empty() {
+            return 0;
+        }
+        if let Some(place) = self.places.get(function) {
+            return *place;
+        }
+        let place = self.bytes.0.len() + 1;
+        self.bytes.bytes(function);
+        self.places.insert(function.to_vec(), place);
+        place
+    }
 }
 
 static USED: OnceLock<Table> = OnceLock::new();
@@ -43,6 +67,7 @@ static QUEUES: AtomicBool = AtomicBool::new(true);
 static VARYING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static FACTS: Mutex<Option<Facts>> = Mutex::new(None);
 static LOWERED: Mutex<Vec<Lowered>> = Mutex::new(Vec::new());
+static POOL: Mutex<Option<Pool>> = Mutex::new(None);
 
 /// How a function uses a variable of the runtime's.
 pub const READ: u8 = 1;
@@ -170,8 +195,8 @@ pub struct Function {
     addresses: &'static [u8],
     /// whether a program that calls it has its body, and there's no code of it by its name
     own: bool,
-    /// one of the libraries' as it's lowered (see `saved`), without its body unless it's `own`; what `by_value::written` is of
-    /// it, if anything; and those of the libraries' it calls itself
+    /// it as it's lowered (see `saved`): one of the libraries', without its body unless it's `own`, or one of the runtime's a
+    /// program has the body of; what `by_value::written` is of it, if anything; and those of the libraries' it calls itself
     lowered: &'static [u8],
     wide: &'static [u8],
     needs: In,
@@ -212,12 +237,17 @@ impl Out {
 }
 
 impl Function {
-    fn read(bytes: &'static [u8]) -> Function {
+    fn read(bytes: &'static [u8], pool: &'static [u8]) -> Function {
         let mut from = In(bytes);
         let name = from.text();
         let flags = from.number();
         let mut part = || from.bytes();
-        let (params, variables, calls, symbols, code, addresses, lowered, wide, needs) = (part(), part(), part(), part(), part(), part(), part(), part(), part());
+        let (params, variables, calls, symbols, code, addresses, needs) = (part(), part(), part(), part(), part(), part(), part());
+        let mut pooled = || match from.number() {
+            0 => &[][..],
+            place => In(&pool[place - 1..]).bytes(),
+        };
+        let (lowered, wide) = (pooled(), pooled());
         Function { name, placed: flags & 1 != 0, by_value: flags & 2 != 0, library: flags >> 31 != 0, own: flags >> 27 & 1 != 0, lowered, wide, needs: In(needs), align: 1 << (flags >> 2 & 7), past: flags >> 5 & 0xffff, said: (flags >> 24 & 7) as u8, params, variables: In(variables), calls: In(calls), symbols: In(symbols), code, addresses }
     }
 
@@ -363,7 +393,16 @@ fn setting(bytes: &'static [u8], opt: Opt, cpu: Cpu) -> Option<&'static [u8]> {
     let mut from = In(bytes);
     let settings = from.number();
     let which = (0..settings).map(|_| (from.number(), from.number())).fold(None, |found, (setting, which)| if setting == number(opt, cpu) { Some(which) } else { found })?;
+    from.bytes();
     (0..=which).map(|_| from.bytes()).last()
+}
+
+/// The functions as they're lowered, of all settings (see `Pool`).
+fn pool(bytes: &'static [u8]) -> &'static [u8] {
+    let mut from = In(bytes);
+    let settings = from.number();
+    from.0 = &from.0[2 * 4 * settings..];
+    from.bytes()
 }
 
 fn number(opt: Opt, cpu: Cpu) -> usize {
@@ -373,7 +412,7 @@ fn number(opt: Opt, cpu: Cpu) -> usize {
 /// The one program this process makes, at `opt` for `cpu`, is to have the functions made ahead that it calls, of `all`.
 pub fn start(all: &'static [u8], opt: Opt, cpu: Cpu) {
     if let Some(bytes) = setting(all, opt, cpu) {
-        USED.get_or_init(|| Table { bytes: &bytes[4..], count: In(bytes).number() });
+        USED.get_or_init(|| Table { bytes: &bytes[4..], count: In(bytes).number(), pool: pool(all) });
     }
 }
 
@@ -393,7 +432,12 @@ pub fn is_used() -> bool {
 
 /// Function `name` of the runtime, if it's to be had made ahead.
 pub fn get(name: &str) -> Option<Function> {
-    find(used()?, name).filter(|f| !f.library)
+    find(used()?, name).filter(|f| !f.library && !f.own)
+}
+
+/// Function `name` of the runtime as it's lowered, if that's made ahead: for a program that has its body itself.
+pub fn body(name: &str) -> Option<IRNode> {
+    find(used()?, name).filter(|f| !f.library && !f.lowered.is_empty()).map(|f| saved::read(f.lowered))
 }
 
 /// Whether the program at hand is to have those of the libraries' too.
@@ -448,7 +492,7 @@ fn find(table: &Table, name: &str) -> Option<Function> {
         let at = In(&table.bytes[4 * middle..]).number();
         let bytes = &table.bytes[at..];
         match In(bytes).text().cmp(name) {
-            std::cmp::Ordering::Equal => return Some(Function::read(bytes)),
+            std::cmp::Ordering::Equal => return Some(Function::read(bytes, table.pool)),
             std::cmp::Ordering::Less => from = middle + 1,
             std::cmp::Ordering::Greater => to = middle,
         }
@@ -591,13 +635,15 @@ pub fn make(settings: &[(Opt, Cpu)]) -> Vec<u8> {
             different.push(made);
         }
     }
+    out.bytes(&POOL.lock().unwrap().take().unwrap_or_default().bytes.0);
     different.iter().for_each(|made| out.bytes(made));
     out.0
 }
 
-/// A function of the libraries as it's lowered (see `Function::lowered`).
+/// A function as it's lowered (see `Function::lowered`).
 struct Lowered {
     name: String,
+    library: bool,
     params: usize,
     whole: Result<Vec<u8>, String>,
     head: Vec<u8>,
@@ -638,9 +684,19 @@ pub fn lowered(program: &[IRNode], wide: &[(String, (Vec<(String, Type)>, Type))
         let said = by_value::written(name);
         let wide = wide.iter().find(|(name, _)| *name == said).map(|(name, (params, gives))| IRNode::Function { name: name.clone(), params: params.clone(), return_type: gives.clone(), body: Vec::new() });
         let wide = wide.map(|wide| saved::write(&wide).expect("numbers and nothing else")).unwrap_or_default();
-        all.push(Lowered { name: name.clone(), params: params.len(), whole, head, wide, needs: needs.into_iter().collect() });
+        all.push(Lowered { name: name.clone(), library: true, params: params.len(), whole, head, wide, needs: needs.into_iter().collect() });
     }
-    *LOWERED.lock().unwrap() = all;
+    LOWERED.lock().unwrap().extend(all);
+}
+
+/// Functions `written` of the runtime's, being made ahead, are lowered: these too are kept, for the programs that have their
+/// bodies.
+pub fn runtime_lowered<'n>(written: impl Iterator<Item = &'n IRNode>) {
+    let kept = written.filter_map(|node| match node {
+        IRNode::Function { name, params, .. } => Some(Lowered { name: name.clone(), library: false, params: params.len(), whole: saved::write(node), head: Vec::new(), wide: Vec::new(), needs: Vec::new() }),
+        _ => None,
+    });
+    LOWERED.lock().unwrap().extend(kept);
 }
 
 /// What `x64` found of a function, and its code.
@@ -688,12 +744,14 @@ pub fn keep(functions: &[New], varying: &[String], header: &str, footer: &str) -
         there.retain(|name| !more.contains(name));
     }
     let says = |name: &str| [(&facts.still, STILL), (&facts.quiet, QUIET), (&facts.readers, READER)].iter().map(|(all, fact)| if all.contains(name) { usize::from(*fact) } else { 0 }).sum::<usize>();
-    let more = |out: &mut Out, f: Option<&Lowered>, own: bool| {
+    let mut pool = POOL.lock().unwrap();
+    let pool = pool.get_or_insert_with(Default::default);
+    let mut more = |out: &mut Out, f: Option<&Lowered>, whole: bool| {
         let mut part = Out::default();
         f.iter().flat_map(|f| &f.needs).for_each(|n| part.bytes(n.as_bytes()));
-        out.bytes(f.map_or(&[], |f| if own { f.whole.as_ref().expect("a function that can be saved") } else { &f.head }));
-        out.bytes(f.map_or(&[], |f| &f.wide));
         out.bytes(&part.0);
+        out.number(f.map_or(0, |f| pool.place(if whole { f.whole.as_ref().expect("a function that can be saved") } else { &f.head })));
+        out.number(f.map_or(0, |f| pool.place(&f.wide)));
     };
     for f in &lowered {
         assert!(of_queues(&f.name) || !f.needs.iter().any(|n| of_queues(n)), "{} has to do with queues, and isn't seen to", f.name);
@@ -702,7 +760,7 @@ pub fn keep(functions: &[New], varying: &[String], header: &str, footer: &str) -
     for f in lowered.iter().filter(|f| there.contains(f.name.as_str()) && !coded(&f.name)) {
         let mut out = Out::default();
         out.bytes(f.name.as_bytes());
-        out.number(says(&f.name) << 24 | 1 << 27 | 1 << 31);
+        out.number(says(&f.name) << 24 | 1 << 27 | usize::from(f.library) << 31);
         let lent = facts.lent.get(&f.name);
         out.bytes(&(0..f.params).map(|i| if lent.is_some_and(|lent| lent.get(i) == Some(&true)) { LENT } else { 0 }).collect::<Vec<u8>>());
         (0..5).for_each(|_| out.bytes(&[]));
@@ -747,7 +805,8 @@ pub fn keep(functions: &[New], varying: &[String], header: &str, footer: &str) -
         out.bytes(&object.symbols.0);
         out.bytes(&object.code);
         out.bytes(&object.addresses.0);
-        more(&mut out, of_library.get(*name).copied().filter(|_| coded(name)), false);
+        let its = of_library.get(*name).copied().filter(|its| if its.library { coded(name) } else { f.placed && coded(name) && there.contains(name) && its.whole.is_ok() });
+        more(&mut out, its, its.is_some_and(|its| !its.library));
         all.push((kept_as(name), out.0));
     }
     all.sort();
