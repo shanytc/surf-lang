@@ -647,6 +647,10 @@ pub struct Parser {
     class_members: HashMap<Name, items::ClassMembers>,
     /// set while the program is read the first time, to find `class_members`
     first_pass: bool,
+    /// (all of it, not only what the program's own structs say: see `past_unneeded`)
+    first_whole: bool,
+    /// whether the program has structs of its own
+    own_structs: bool,
     /// Whether the bodies of the libraries' functions say nothing a read for the generics' copies looks for
     /// (see `generics::WRITTEN_OUT`).
     written_out: bool,
@@ -870,6 +874,8 @@ impl Parser {
             self_var: None,
             class_members: HashMap::default(),
             first_pass: false,
+            first_whole: false,
+            own_structs: false,
             written_out: false,
             assigned_fields: Vec::new(),
             flows: Pieces::default(),
@@ -987,11 +993,11 @@ impl Parser {
         }
         self.resolve_defs();
         if self.probing && !self.first_pass {
-            self.probed = self.generic_calls(&nodes);
-            let copies = self.operator_copies(&nodes);
+            let types = super::types::Types::infer_with(&nodes, HashMap::default(), &self.defs);
+            self.probed = self.generic_calls(&nodes, &types);
+            let copies = self.operator_copies(&nodes, &types);
             self.probed_copies.extend(copies);
             // an array that grows is a list: its copy of `List`
-            let types = super::types::Types::infer_with(&nodes, HashMap::default(), &self.defs);
             for (_, index) in &self.method_sites {
                 if let Some(Check::Method { receiver, method, args, .. }) = self.checks.get(*index) {
                     let values: Vec<Expr> = args.iter().map(|(value, _)| value.clone()).collect();
@@ -1177,7 +1183,7 @@ impl Parser {
     /// Every function, struct, trait and global of the file, as IR.
     fn parse_items(&mut self) -> Vec<IRNode> {
         let mut nodes = Vec::new();
-        let mut runs = self.runs();
+        let mut runs = if self.first_pass { VecDeque::new() } else { self.runs() };
         while self.cur_token != Token::EOF {
             // (a big program's functions, on several threads)
             let parts = if runs.is_empty() { VecDeque::new() } else { self.read_ahead(&mut runs) };
@@ -1206,6 +1212,9 @@ impl Parser {
     /// The next item of the file, as IR added to `nodes`.
     fn parse_item(&mut self, nodes: &mut Vec<IRNode>) {
         self.skip_visibility(); // Rust's `pub fn`, TypeScript's `export function`
+        if self.past_unneeded() {
+            return;
+        }
         let item = if self.at_keyword("fn") {
             self.parse_function().map(|f| vec![f])
         } else if self.at_enum_item() {
@@ -1730,9 +1739,8 @@ impl Parser {
     /// The copies the operators on structs in `nodes` need (see `Types::free_operator`): the
     /// struct a number on one side is made (`Matrix<float>` for `m * 2.5`) and the generic
     /// function of the operator for the two sides (`__mul__<int,float>`).
-    fn operator_copies(&self, nodes: &[IRNode]) -> Vec<Name> {
+    fn operator_copies(&self, nodes: &[IRNode], types: &super::types::Types) -> Vec<Name> {
         let Some(generics) = self.lexer.generics.as_ref() else { return Vec::new() };
-        let types = super::types::Types::infer_with(nodes, HashMap::default(), &self.defs);
         let mut copies: Vec<Name> = Vec::new();
         super::operators::each_expr(nodes, &mut |e| {
             // `-m`: the generic `__neg__`'s copy for it
@@ -1846,9 +1854,8 @@ impl Parser {
         nodes.iter().any(|n| matches!(n, IRNode::Function { name, params, .. } if name == function && params.iter().skip(1).any(|(_, ty)| matches!(ty, Type::Infer | Type::Auto))))
     }
 
-    fn generic_calls(&self, nodes: &[IRNode]) -> Vec<(Name, usize, Name, Vec<Name>)> {
+    fn generic_calls(&self, nodes: &[IRNode], types: &super::types::Types) -> Vec<(Name, usize, Name, Vec<Name>)> {
         let Some(generics) = self.lexer.generics.as_ref() else { return Vec::new() };
-        let types = super::types::Types::infer_with(nodes, HashMap::default(), &self.defs);
         let mut found = Vec::new();
         for call in &self.calls {
             // (`sum(xs)`, `sorted(xs)`: a list's function, called Python's way: see `lists.sf`)
@@ -1913,7 +1920,7 @@ impl Parser {
                 if let Some(element) = element {
                     for k in 1..values.len() {
                         if let Some(value) = &values[k]
-                            && let Some(gives) = self.lambda_gives(nodes, &types, value, &element)
+                            && let Some(gives) = self.lambda_gives(nodes, types, value, &element)
                         {
                             args[k] = Some(super::types::Ty::Fn(super::names::kept_list(vec![element]), super::names::kept(gives)).name().into());
                         }
@@ -2002,7 +2009,7 @@ impl Parser {
             }
             // (a channel made without saying what it carries: what's sent on it says)
             if matches!(call.name.as_str(), "channel_new" | "queue_new") {
-                if let Some(ty) = self.channel_carries(nodes, &types, call) {
+                if let Some(ty) = self.channel_carries(nodes, types, call) {
                     found.push((call.from.clone(), call.span.start, call.name, vec![Name::from(ty)]));
                 }
                 continue;
@@ -2084,7 +2091,7 @@ impl Parser {
             if let Some(element) = element {
                 let first = given.len() - args.len();
                 for (k, (value, _)) in args.iter().enumerate() {
-                    if let Some(gives) = self.lambda_gives(nodes, &types, value, &element) {
+                    if let Some(gives) = self.lambda_gives(nodes, types, value, &element) {
                         given[first + k] = Some(super::types::Ty::Fn(super::names::kept_list(vec![element]), super::names::kept(gives)).name().into());
                     }
                 }

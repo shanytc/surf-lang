@@ -176,7 +176,8 @@ impl Parser {
                                     && !(tokens.get(i + 2) == Some(&Token::LParen) && matches!(word(i + 3), Some("Enum" | "IntEnum" | "StrEnum" | "Flag" | "IntFlag")) && tokens.get(i + 4) == Some(&Token::RParen)) =>
                             {
                                 if let Some(name) = word(i + 1) {
-                                    self.struct_names.insert(name.into());
+                                    self.own_structs |= !self.in_library(stream.tokens()[i].1);
+self.struct_names.insert(name.into());
                                 }
                             }
                             "trait" | "interface" if declares => {
@@ -186,7 +187,8 @@ impl Parser {
                             }
                             "type" if tokens.get(i + 2) == Some(&Token::Assign) && tokens.get(i + 3) == Some(&Token::LBrace) => {
                                 if let Some(name) = word(i + 1) {
-                                    self.struct_names.insert(name.into());
+                                    self.own_structs |= !self.in_library(stream.tokens()[i].1);
+self.struct_names.insert(name.into());
                                 }
                             }
                             // `type Meters = float;` (Rust, TypeScript), `using Meters = float;` (C++)
@@ -198,7 +200,8 @@ impl Parser {
                             // `type Meters float` (Go): a new type
                             "type" if word(i + 2).is_some() || tokens.get(i + 2).is_some_and(|t| matches!(t, Token::Star)) => {
                                 if let Some(name) = word(i + 1) {
-                                    self.struct_names.insert(name.into());
+                                    self.own_structs |= !self.in_library(stream.tokens()[i].1);
+self.struct_names.insert(name.into());
                                     self.newtype_names.insert(name.into());
                                 }
                             }
@@ -235,7 +238,8 @@ impl Parser {
                                         j += 1;
                                     }
                                     if let Some(name) = word(j + 1) {
-                                        self.struct_names.insert(name.into());
+                                        self.own_structs |= !self.in_library(stream.tokens()[i].1);
+self.struct_names.insert(name.into());
                                         if let Some(tag) = tag.filter(|t| t != name) {
                                             self.struct_aliases.insert(tag.into(), name.into());
                                         }
@@ -1219,11 +1223,23 @@ impl Parser {
 
     /// Read the whole program once, to learn what each struct's methods can use by name alone:
     /// its fields (also those made in a constructor) and methods.
+    /// (Of the program's own structs: the libraries' methods say `self.` where they mean it.)
     pub(super) fn find_class_members(&mut self) {
-        let mut first = self.clone();
-        first.first_pass = true;
-        first.parse_items();
-        first.resolve_defs();
+        if !self.own_structs {
+            return;
+        }
+        let read = |whole: bool| {
+            let mut first = self.clone();
+            (first.first_pass, first.first_whole) = (true, whole);
+            first.parse_items();
+            first.resolve_defs();
+            first
+        };
+        let mut first = read(false);
+        // (one made from a struct of a library's has what that has)
+        if first.defs.bases.values().any(|(base, _)| first.defs.strukt(base).is_none()) {
+            first = read(true);
+        }
         for s in &first.defs.structs {
             let members = self.class_members.entry(s.name.clone()).or_default();
             members.fields.extend(s.fields.iter().map(|f| f.name.clone()));
@@ -1244,6 +1260,25 @@ impl Parser {
             }
             self.class_members.entry(s.name.clone()).or_default().base = first.defs.bases.get(&s.name).map(|(b, _)| b.clone());
         }
+    }
+
+    /// In the reading that finds what structs have, go past an item that says nothing of it: a function, and all that's a
+    /// library's. Whether it was one.
+    pub(super) fn past_unneeded(&mut self) -> bool {
+        if !self.first_pass || self.first_whole {
+            return false;
+        }
+        let library = self.in_library(self.cur_span);
+        if !library && !self.at_keyword("fn") {
+            return false;
+        }
+        let given = 1 + self.peeked.iter().filter(|(t, _)| *t != Token::EOF).count();
+        if !self.lexer.past_item(given, library) {
+            return false;
+        }
+        self.peeked.clear();
+        self.advance();
+        true
     }
 
     /// A field of the struct whose method is being read, used by name alone (`count` for

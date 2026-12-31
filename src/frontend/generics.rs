@@ -214,7 +214,7 @@ fn body(tokens: &[Tok], at: usize) -> Option<(usize, usize)> {
 /// Where the item that starts at `tokens[start]` ends (the index after its last token): after
 /// the `}` that closes its first `{`, or at a `;` before any `{` (`struct Wrapper<T>(T);`); for
 /// Python's `def name(...):`, before the first line that isn't indented more than the `def`.
-fn item_end(tokens: &[Tok], start: usize, input: &[char], head: usize) -> (usize, Option<usize>) {
+pub(super) fn item_end(tokens: &[Tok], start: usize, input: &[char], head: usize) -> (usize, Option<usize>) {
     let column = |pos: usize| {
         let line = input[..pos.min(input.len())].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1);
         pos - line

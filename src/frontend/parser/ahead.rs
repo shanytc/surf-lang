@@ -225,6 +225,8 @@ impl Parser {
             probing: self.probing,
             class_members: self.class_members.clone(),
             first_pass: self.first_pass,
+            first_whole: self.first_whole,
+            own_structs: self.own_structs,
             before: Some((before.clone(), 0)),
             ..Parser::from_stream(lexer)
         }

@@ -3112,6 +3112,31 @@ impl TokenStream {
         (token.clone(), *at)
     }
 
+    /// Go past the item whose first token was the first of the last `given`: the next one is what's after it. If it's not a
+    /// library's it's a function, and only gone past if it's easy to see where that ends: `fn name(...) -> type { ... }`.
+    /// Whether it was.
+    pub(crate) fn past_item(&mut self, given: usize, library: bool) -> bool {
+        let Some(at) = self.next.checked_sub(given) else { return false };
+        let tokens = &self.tokens[..self.end];
+        if !library {
+            let mut round = 0i32;
+            let body = (at + 2..tokens.len()).find(|&i| {
+                match tokens[i].0 {
+                    Token::LParen | Token::LBracket => round += 1,
+                    Token::RParen | Token::RBracket => round -= 1,
+                    _ => {}
+                }
+                round == 0 && matches!(tokens[i].0, Token::LBrace | Token::Colon | Token::SemiColon)
+            });
+            if !body.is_some_and(|i| tokens[i].0 == Token::LBrace) {
+                return false;
+            }
+        }
+        let (after, _) = super::generics::item_end(tokens, at, &self.input, at);
+        self.next = after.max(at + 1);
+        true
+    }
+
     /// Every token, the last being `Token::EOF`.
     pub fn tokens(&self) -> &[Tok] {
         &self.tokens
