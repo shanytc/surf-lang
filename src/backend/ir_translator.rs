@@ -389,8 +389,8 @@ impl IRTranslator {
         if let Some(way) = crate::incremental::way().and_then(|way| ways.get(way)).copied() {
             ways = vec![way];
         }
-        let made: Vec<(usize, (usize, usize), String, Vec<String>)> = x64::generate(nodes, functions, &others, dialect, opt, cpu, &types, &ways, &|way, asm, libs| {
-            let mut asm = peephole(asm);
+        // (each function's code is tidied as it's made: see `x64::CodeGen::tidied`)
+        let made: Vec<(usize, (usize, usize), String, Vec<String>)> = x64::generate(nodes, functions, &others, dialect, opt, cpu, &types, &ways, &|way, mut asm, libs| {
             // (one kept to be built again from is whole)
             if opt >= Opt::O1 && backend != Backend::FASM && crate::incremental::is_kept_whole(&asm) == Some(false) {
                 asm = crate::backend::fold::fold(asm, dialect.syntax == Syntax::Masm, &crate::ready::named());

@@ -881,9 +881,12 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
     if caught {
         let start = cg.out.len();
         cg.trap_handler();
+        let code = cg.tidied_from(start);
         if split {
-            runtime_code.push_str(&cg.out.split_off(start));
+            runtime_code.push_str(&code);
             runtime_symbols.push(dialect.function_symbol(common::TRAPPED));
+        } else {
+            cg.out.push_str(&code);
         }
     }
     let console = common::main_sets_utf8(dialect) && functions.contains_key("main");
@@ -891,14 +894,17 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
         let start = cg.out.len();
         cg.restore_console();
         cg.utf8_console();
+        let code = cg.tidied_from(start);
         if split {
-            runtime_code.push_str(&cg.out.split_off(start));
+            runtime_code.push_str(&code);
             runtime_symbols.push(dialect.function_symbol(common::RESTORE_CONSOLE));
             runtime_symbols.push(dialect.function_symbol(common::UTF8_CONSOLE));
+        } else {
+            cg.out.push_str(&code);
         }
     }
     if check_cpu {
-        let check = common::cpu_check(dialect, cpu.level());
+        let check = cg.tidied(common::cpu_check(dialect, cpu.level()));
         if split {
             runtime_code.push_str(&check);
             runtime_symbols.push(dialect.function_symbol(common::CPU_CHECK));
@@ -944,6 +950,10 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
         {
             let params = nodes.iter().find_map(|n| if let IRNode::Function { name, params, .. } = n { (name == "main").then_some(params.len()) } else { None });
             cg.out.insert_str(at + start.len(), &common::cpu_look(dialect, &flag, params.unwrap_or(0)));
+            // (`main` with that in it)
+            let end = cg.out[at..].find("\n\n").map_or(cg.out.len(), |end| at + end + 2);
+            let code = cg.tidied(cg.out[at..end].to_string());
+            cg.out.replace_range(at..end, &code);
         }
     }
     crate::fast::done("code: externs");
@@ -1816,8 +1826,9 @@ impl CodeGen<'_> {
                         continue;
                     }
                     cg.function(name, params, return_type, body);
+                    let code = std::mem::take(&mut cg.out);
                     let part = Arc::new(Made {
-                        out: std::mem::take(&mut cg.out),
+                        out: cg.tidied(code),
                         labels: std::mem::take(&mut cg.labels),
                         literals: std::mem::take(&mut cg.literals),
                         tables: cg.globals.split_off(globals),
@@ -1892,7 +1903,18 @@ impl CodeGen<'_> {
     fn function_code(&mut self, name: &str, params: &[(Name, Type)], return_type: &Type, body: &[IRNode]) -> Code {
         let start = self.out.len();
         self.function(name, params, return_type, body);
-        Code::Now(self.out.split_off(start))
+        Code::Now(self.tidied_from(start))
+    }
+
+    /// `code`, of whole functions, with its peephole clean-ups done: by the thread that made it, not once all are.
+    fn tidied(&self, code: String) -> String {
+        if self.opt >= Opt::O1 { crate::backend::peephole::optimize(&code, true) } else { code }
+    }
+
+    /// What was written from `start` on, taken out and tidied.
+    fn tidied_from(&mut self, start: usize) -> String {
+        let code = self.out.split_off(start);
+        self.tidied(code)
     }
 
     /// Have `made`'s code next: its labels, literals and tables are numbered on from those so far.
