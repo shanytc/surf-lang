@@ -144,12 +144,11 @@ impl Lower<'_, '_> {
                         }
                         // `if a[i] > m { m = a[i]; }`: the greatest, or the least
                         (Expr::Binary { left, op, right }, _) => {
-                            let shown = format!("{value:?}");
                             let how = match op {
-                                Token::Greater if is_it(right) && format!("{left:?}") == shown => Fold::Max,
-                                Token::Less if is_it(left) && format!("{right:?}") == shown => Fold::Max,
-                                Token::Less if is_it(right) && format!("{left:?}") == shown => Fold::Min,
-                                Token::Greater if is_it(left) && format!("{right:?}") == shown => Fold::Min,
+                                Token::Greater if is_it(right) && left.is_same(value) => Fold::Max,
+                                Token::Less if is_it(left) && right.is_same(value) => Fold::Max,
+                                Token::Less if is_it(right) && left.is_same(value) => Fold::Min,
+                                Token::Greater if is_it(left) && right.is_same(value) => Fold::Min,
                                 _ => return None,
                             };
                             let value = self.real_lanes(value, true, &mut plan, &changed)?;

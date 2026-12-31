@@ -1373,7 +1373,7 @@ fn added_to<'e>(e: &'e Expr, place: &Expr) -> Option<Vec<&'e Expr>> {
     let first = match (unmarked(left), place) {
         (Expr::Variable(v), Expr::Variable(name)) => v == name,
         (Expr::Binary { .. } | Expr::Variable(_), _) | (_, Expr::Variable(_)) => false,
-        (left, place) => format!("{left:?}") == format!("{place:?}"),
+        (left, place) => left.is_same(place),
     };
     let mut parts = if first { Vec::new() } else { added_to(left, place)? };
     parts.push(&**right);

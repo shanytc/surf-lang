@@ -173,8 +173,7 @@ impl<'e> Longs<'_, '_, '_, '_, 'e> {
 
     /// `e`, the same in every round.
     fn same(&mut self, e: &'e Expr) -> usize {
-        let shown = format!("{e:?}");
-        if let Some(found) = self.plan.values.iter().position(|v| matches!(v, LanesOf::Splat(x) if format!("{x:?}") == shown)) {
+        if let Some(found) = self.plan.values.iter().position(|v| matches!(v, LanesOf::Splat(x) if x.is_same(e))) {
             return found;
         }
         self.plan.values.push(LanesOf::Splat(e));
@@ -396,9 +395,8 @@ impl<'e> Longs<'_, '_, '_, '_, 'e> {
             Cc::G | Cc::Ge => (otherwise, then),
             _ => return None,
         };
-        let shown = |e: &Expr| format!("{:?}", uncast(e));
-        let turned = matches!(uncast(minus), Expr::Call { name, args } if name == "__sf_wide_neg" && scratch(&args[1]) && shown(&args[0]) == shown(x));
-        if !nought || !turned || shown(plain) != shown(x) {
+        let turned = matches!(uncast(minus), Expr::Call { name, args } if name == "__sf_wide_neg" && scratch(&args[1]) && uncast(&args[0]).is_same(uncast(x)));
+        if !nought || !turned || !uncast(plain).is_same(uncast(x)) {
             return None;
         }
         Some(self.at(x).map(|x| {
@@ -571,12 +569,11 @@ impl Lower<'_, '_> {
                     // `if a[i] > m { m = a[i]; }`: the greatest, or the least
                     if let (Some((cc, a, b, signed)), Given::At(x)) = (Longs::compared(cond), what) {
                         let is_it = |e: &Expr| wide_variable(e).is_some_and(|v| v == name);
-                        let shown = |e: &Expr| format!("{:?}", uncast(e));
                         let greatest = match cc {
-                            Cc::G | Cc::Ge if is_it(b) && shown(a) == shown(x) => Some(true),
-                            Cc::L | Cc::Le if is_it(a) && shown(b) == shown(x) => Some(true),
-                            Cc::L | Cc::Le if is_it(b) && shown(a) == shown(x) => Some(false),
-                            Cc::G | Cc::Ge if is_it(a) && shown(b) == shown(x) => Some(false),
+                            Cc::G | Cc::Ge if is_it(b) && uncast(a).is_same(uncast(x)) => Some(true),
+                            Cc::L | Cc::Le if is_it(a) && uncast(b).is_same(uncast(x)) => Some(true),
+                            Cc::L | Cc::Le if is_it(b) && uncast(a).is_same(uncast(x)) => Some(false),
+                            Cc::G | Cc::Ge if is_it(a) && uncast(b).is_same(uncast(x)) => Some(false),
                             _ => None,
                         };
                         if let Some(greatest) = greatest {
@@ -605,14 +602,13 @@ impl Lower<'_, '_> {
                         {
                             let (cc, a, b, signed) = Longs::compared(cond)?;
                             let is_it = |e: &Expr| wide_variable(e).is_some_and(|v| v == name);
-                            let shown = |e: &Expr| format!("{:?}", uncast(e));
                             // (the element taken where it's more, or the variable where it's less)
                             let (x, taken) = if is_it(otherwise) { (&**then, true) } else if is_it(then) { (&**otherwise, false) } else { return None };
                             let more = match cc {
-                                Cc::G | Cc::Ge if is_it(b) && shown(a) == shown(x) => true,
-                                Cc::L | Cc::Le if is_it(a) && shown(b) == shown(x) => true,
-                                Cc::L | Cc::Le if is_it(b) && shown(a) == shown(x) => false,
-                                Cc::G | Cc::Ge if is_it(a) && shown(b) == shown(x) => false,
+                                Cc::G | Cc::Ge if is_it(b) && uncast(a).is_same(uncast(x)) => true,
+                                Cc::L | Cc::Le if is_it(a) && uncast(b).is_same(uncast(x)) => true,
+                                Cc::L | Cc::Le if is_it(b) && uncast(a).is_same(uncast(x)) => false,
+                                Cc::G | Cc::Ge if is_it(a) && uncast(b).is_same(uncast(x)) => false,
                                 _ => return None,
                             };
                             longs.longest(name, x, Longest { greatest: more == taken, unsigned: !signed })?;

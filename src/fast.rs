@@ -270,47 +270,109 @@ impl Task {
 /// The threads that wait for something to do: starting one for each thing takes longer than many of the things.
 struct Pool {
     tasks: VecDeque<Task>,
-    /// how many threads wait
+    /// how many threads wait asleep
     waiting: usize,
+    /// how many wait awake (see `soon`)
+    awake: usize,
+    /// how many are being made
+    coming: usize,
     /// how many there are
     made: usize,
 }
-static POOL: Mutex<Pool> = Mutex::new(Pool { tasks: VecDeque::new(), waiting: 0, made: 0 });
+static POOL: Mutex<Pool> = Mutex::new(Pool { tasks: VecDeque::new(), waiting: 0, awake: 0, coming: 0, made: 0 });
 static MORE: Condvar = Condvar::new();
+/// How many tasks there are to begin, for those that wait awake.
+static THERE: AtomicUsize = AtomicUsize::new(0);
+
+/// How long a thread waits awake: a build's steps are a few tens of microseconds each, one right after the other, and to
+/// wake a thread that sleeps takes as long as many of them.
+const AWAKE: std::time::Duration = std::time::Duration::from_micros(200);
+
+/// How many threads of the pool wait awake at once: as many as a small program's steps are done by, and no more than half of
+/// the machine's processors (the others are for what's being done).
+fn most_awake() -> usize {
+    static MOST: OnceLock<usize> = OnceLock::new();
+    *MOST.get_or_init(|| std::thread::available_parallelism().map_or(0, |n| n.get() / 2).min(7))
+}
+
+/// Whether `so` comes to hold soon: looked at again and again, awake.
+fn soon(so: impl Fn() -> bool) -> bool {
+    if so() {
+        return true;
+    }
+    if most_awake() == 0 {
+        return false;
+    }
+    let start = std::time::Instant::now();
+    loop {
+        for _ in 0..32 {
+            std::hint::spin_loop();
+            if so() {
+                return true;
+            }
+        }
+        if start.elapsed() > AWAKE {
+            return so();
+        }
+    }
+}
 
 /// Give `tasks` to threads, one each: those that wait, and new ones if they're too few. (There may be no more of
 /// them: what waits for a task no thread has begun does it itself.)
 fn give(tasks: impl Iterator<Item = Task>) {
     let mut pool = POOL.lock().unwrap();
-    let before = pool.tasks.len();
     pool.tasks.extend(tasks);
-    let given = pool.tasks.len() - before;
-    let new = pool.tasks.len().saturating_sub(pool.waiting).min(MOST_KEPT - pool.made);
+    THERE.store(pool.tasks.len(), Ordering::Release);
+    // (those awake see them by themselves)
+    let left = pool.tasks.len().saturating_sub(pool.awake + pool.coming);
+    let woken = left.min(pool.waiting);
+    let new = (left - woken).min(MOST_KEPT - pool.made);
     pool.made += new;
+    pool.coming += new;
     drop(pool);
-    (0..given.saturating_sub(new)).for_each(|_| MORE.notify_one());
-    for _ in 0..new {
-        // (with room for code nested deeply)
-        let made = std::thread::Builder::new().stack_size(if cfg!(target_pointer_width = "64") { 256 << 20 } else { 16 << 20 }).spawn(|| {
-            let mut pool = POOL.lock().unwrap();
-            loop {
-                match pool.tasks.pop_front() {
-                    Some(task) => {
-                        drop(pool);
-                        task.work();
-                        pool = POOL.lock().unwrap();
-                    }
-                    None => {
-                        pool.waiting += 1;
-                        pool = MORE.wait(pool).unwrap();
-                        pool.waiting -= 1;
-                    }
+    (0..woken).for_each(|_| MORE.notify_one());
+    make(new);
+}
+
+/// Make `n` threads more: the first here, which makes half of the others itself, and so on (making one takes longer than most of
+/// what they're made for).
+fn make(n: usize) {
+    if n == 0 {
+        return;
+    }
+    // (with room for code nested deeply)
+    let made = std::thread::Builder::new().stack_size(if cfg!(target_pointer_width = "64") { 256 << 20 } else { 16 << 20 }).spawn(move || {
+        make((n - 1) / 2);
+        make(n - 1 - (n - 1) / 2);
+        let mut pool = POOL.lock().unwrap();
+        pool.coming -= 1;
+        loop {
+            if let Some(task) = pool.tasks.pop_front() {
+                THERE.store(pool.tasks.len(), Ordering::Release);
+                drop(pool);
+                task.work();
+                pool = POOL.lock().unwrap();
+                continue;
+            }
+            if pool.awake < most_awake() {
+                pool.awake += 1;
+                drop(pool);
+                let there = soon(|| THERE.load(Ordering::Acquire) > 0);
+                pool = POOL.lock().unwrap();
+                pool.awake -= 1;
+                if there || !pool.tasks.is_empty() {
+                    continue;
                 }
             }
-        });
-        if made.is_err() {
-            POOL.lock().unwrap().made -= 1;
+            pool.waiting += 1;
+            pool = MORE.wait(pool).unwrap();
+            pool.waiting -= 1;
         }
+    });
+    if made.is_err() {
+        let mut pool = POOL.lock().unwrap();
+        pool.made -= n;
+        pool.coming -= n;
     }
 }
 
@@ -318,7 +380,9 @@ fn give(tasks: impl Iterator<Item = Task>) {
 fn take_back(is: impl Fn(&Task) -> bool) -> Option<Task> {
     let mut pool = POOL.lock().unwrap();
     let at = pool.tasks.iter().position(is)?;
-    pool.tasks.remove(at)
+    let task = pool.tasks.remove(at);
+    THERE.store(pool.tasks.len(), Ordering::Release);
+    task
 }
 
 /// What `abreast` has its threads do.
@@ -370,8 +434,10 @@ pub fn abreast<R: Send>(n: usize, work: impl Fn(usize) -> R + Sync) -> Vec<R> {
     while let Some(task) = take_back(|task| matches!(task, Task::Part { job, .. } if *job == at)) {
         task.work();
     }
-    while job.left.load(Ordering::Acquire) > 0 {
-        std::thread::park();
+    if !soon(|| job.left.load(Ordering::Acquire) == 0) {
+        while job.left.load(Ordering::Acquire) > 0 {
+            std::thread::park();
+        }
     }
     job.results.into_iter().map(|r| r.into_inner().unwrap().expect("every part is done").unwrap_or_else(|e| resume_unwind(e))).collect()
 }
@@ -387,6 +453,8 @@ pub fn aside<T: Send + 'static>(value: T, items: usize) {
 struct Given<R> {
     result: Mutex<Option<std::thread::Result<R>>>,
     done: Condvar,
+    /// whether it's there
+    is: std::sync::atomic::AtomicBool,
 }
 
 /// Something done while other things are: on a thread of its own, or already (see `begin`, `Together::start`).
@@ -406,6 +474,7 @@ impl<R> Later<'_, R> {
         if let Some(task) = take_back(|task| matches!(task, Task::Own { id, .. } if *id == self.id())) {
             task.work();
         }
+        soon(|| self.given.is.load(Ordering::Acquire));
         let mut result = self.given.result.lock().unwrap();
         loop {
             match result.take() {
@@ -418,13 +487,14 @@ impl<R> Later<'_, R> {
 
 /// `work` as a task with `share` of the threads, and where what it gives will be.
 fn later<'s, R: Send + 's>(share: usize, work: impl FnOnce() -> R + Send + 's) -> (Box<dyn FnOnce() + Send + 's>, Later<'s, R>) {
-    let given = Arc::new(Given { result: Mutex::new(None), done: Condvar::new() });
+    let given = Arc::new(Given { result: Mutex::new(None), done: Condvar::new(), is: false.into() });
     let to = given.clone();
     let task = Box::new(move || {
         let was = SHARE.replace(share);
         let result = catch_unwind(AssertUnwindSafe(work));
         SHARE.set(was);
         *to.result.lock().unwrap() = Some(result);
+        to.is.store(true, Ordering::Release);
         to.done.notify_all();
     });
     (task, Later { given, scope: PhantomData })
@@ -441,7 +511,7 @@ pub fn begin<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> La
 pub struct Together<'s, 'e> {
     share: usize,
     /// how many of them aren't done
-    left: Arc<(Mutex<usize>, Condvar)>,
+    left: Arc<(AtomicUsize, Mutex<()>, Condvar)>,
     /// which tasks they are
     ids: Mutex<Vec<usize>>,
     scope: PhantomData<Cell<&'s &'e ()>>,
@@ -457,13 +527,16 @@ impl<'s> Together<'s, '_> {
         }
         // SAFETY: `together` waits for every task started before what they borrow is gone
         let task = unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + 's>, Box<dyn FnOnce() + Send + 'static>>(task) };
-        *self.left.0.lock().unwrap() += 1;
+        self.left.0.fetch_add(1, Ordering::Relaxed);
         self.ids.lock().unwrap().push(later.id());
         let left = self.left.clone();
         let work = Box::new(move || {
             task();
-            *left.0.lock().unwrap() -= 1;
-            left.1.notify_all();
+            if left.0.fetch_sub(1, Ordering::Release) == 1 {
+                // (with the lock: who waits has looked before, or looks after)
+                drop(left.1.lock().unwrap());
+                left.2.notify_all();
+            }
         });
         give(std::iter::once(Task::Own { id: later.id(), work }));
         later
@@ -475,17 +548,19 @@ impl<'s> Together<'s, '_> {
 pub fn together<'e, R>(items: usize, count: usize, work: impl for<'s> FnOnce(&Together<'s, 'e>) -> R) -> R {
     let threads = threads(items, FEW);
     let share = if threads < 2 { 0 } else { (2 * threads).div_ceil(count.max(1)).max(1) };
-    let at_once = Together { share, left: Arc::new((Mutex::new(0), Condvar::new())), ids: Mutex::new(Vec::new()), scope: PhantomData };
+    let at_once = Together { share, left: Arc::new((AtomicUsize::new(0), Mutex::new(()), Condvar::new())), ids: Mutex::new(Vec::new()), scope: PhantomData };
     let result = catch_unwind(AssertUnwindSafe(|| work(&at_once)));
     let ids = std::mem::take(&mut *at_once.ids.lock().unwrap());
     while let Some(task) = take_back(|task| matches!(task, Task::Own { id, .. } if ids.contains(id))) {
         task.work();
     }
-    let mut left = at_once.left.0.lock().unwrap();
-    while *left > 0 {
-        left = at_once.left.1.wait(left).unwrap();
+    let (left, lock, none) = &*at_once.left;
+    if !soon(|| left.load(Ordering::Acquire) == 0) {
+        let mut waits = lock.lock().unwrap();
+        while left.load(Ordering::Acquire) > 0 {
+            waits = none.wait(waits).unwrap();
+        }
     }
-    drop(left);
     result.unwrap_or_else(|e| resume_unwind(e))
 }
 

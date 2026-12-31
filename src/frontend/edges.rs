@@ -379,7 +379,7 @@ impl Edges {
         let most = between.above.iter().filter_map(number).max();
         above.extend(most.map(int));
         for e in between.above.iter().filter(|e| number(e).is_none()) {
-            if !above.iter().any(|a| format!("{a:?}") == format!("{e:?}")) {
+            if !above.iter().any(|a| a.is_same(e)) {
                 above.push(e.clone());
             }
         }

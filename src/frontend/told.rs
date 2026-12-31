@@ -28,7 +28,7 @@ pub fn build_in(nodes: &mut [IRNode], functions: &Functions) -> Option<Functions
     let mut kept: HashMap<Name, i64> = HashMap::default();
     // (one told a constant may tell the next)
     for _ in 0..6 {
-        let told = told(nodes, now.as_ref().unwrap_or(functions), &kept);
+        let (told, touched) = told(nodes, now.as_ref().unwrap_or(functions), &kept);
         if told.is_empty() {
             break;
         }
@@ -43,7 +43,9 @@ pub fn build_in(nodes: &mut [IRNode], functions: &Functions) -> Option<Functions
                 }
             }
         }
-        let wide = crate::fast::parts_mut(nodes, |part| {
+        // (only what's told something, and what calls that, has anything to change in it)
+        let mut touched: Vec<&mut IRNode> = nodes.iter_mut().zip(touched).filter(|(_, touched)| *touched).map(|(n, _)| n).collect();
+        let wide = crate::fast::parts_mut(&mut touched, |part| {
             let mut wide: Vec<(Name, i64)> = Vec::new();
             for node in part {
                 let IRNode::Function { name, params, body, .. } = node else { continue };
@@ -97,6 +99,16 @@ enum Constant {
     Value(Expr),
     /// a 64-bit number, and whether the function changes what it was given
     Wide(i64, bool),
+}
+
+impl Constant {
+    fn is_same(&self, other: &Constant) -> bool {
+        match (self, other) {
+            (Constant::Value(a), Constant::Value(b)) => a.is_same(b),
+            (Constant::Wide(a, _), Constant::Wide(b, _)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// What parameter `param` of `function` is called in it.
@@ -260,40 +272,48 @@ fn written_through(body: &[IRNode]) -> HashSet<Name> {
 }
 
 /// What each function is told the same by every call of it: which of its parameters, and what. (`kept`: variables that
-/// always hold a 64-bit number.)
-fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<Name, i64>) -> HashMap<Name, Vec<(usize, Constant)>> {
+/// always hold a 64-bit number.) And of each of `nodes`, whether it's one of those functions, or calls one.
+fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<Name, i64>) -> (HashMap<Name, Vec<(usize, Constant)>>, Vec<bool>) {
     // (what's known of each parameter: nothing said yet, one constant, or more than one thing)
     enum Said {
         Nothing,
-        One(Constant, Name),
+        One(Constant),
         More,
     }
-    let mut said: HashMap<&str, (&[(Name, Type)], Vec<Said>)> = HashMap::default();
-    // (which are 64-bit numbers, handed over by their place)
-    let wide = |name: &str, i: usize, (param, ty): &(Name, Type)| is_place(ty) && functions.get(written(name).as_str()).and_then(|(all, _)| all.get(i)).is_some_and(|(p, t)| p == param && is_wide(t));
-    let changes = crate::fast::parts(nodes, |part| {
-        let changes = part.iter().map(|n| match n {
-            IRNode::Function { name, params, body, .. } if !params.is_empty() && !body.is_empty() && !crate::ready::stands_in(body) && may(name) => Some(changed(body)),
-            _ => None,
-        });
-        changes.collect::<Vec<_>>()
-    });
-    for (n, changed) in nodes.iter().zip(changes.into_iter().flatten()) {
-        if let (IRNode::Function { name, params, .. }, Some(changed)) = (n, changed) {
-            said.insert(name, (params, params.iter().map(|(p, _)| if changed.contains(variable(name, p).as_str()) { Said::More } else { Said::Nothing }).collect()));
+    /// A function, by its place in `nodes`: what's said to it, and by which.
+    struct Asked<'a> {
+        at: usize,
+        params: &'a [(Name, Type)],
+        said: Vec<Said>,
+        by: Vec<usize>,
+    }
+    let mut asked: HashMap<&str, Asked> = HashMap::default();
+    for (at, n) in nodes.iter().enumerate() {
+        if let IRNode::Function { name, params, body, .. } = n
+            && !params.is_empty()
+            && !body.is_empty()
+            && !crate::ready::stands_in(body)
+            && may(name)
+        {
+            asked.insert(name, Asked { at, params, said: params.iter().map(|_| Said::Nothing).collect(), by: Vec::new() });
         }
     }
-    for n in nodes {
+    // (which are 64-bit numbers, handed over by their place)
+    let wide = |name: &str, i: usize, (param, ty): &(Name, Type)| is_place(ty) && functions.get(written(name).as_str()).and_then(|(all, _)| all.get(i)).is_some_and(|(p, t)| p == param && is_wide(t));
+    for (at, n) in nodes.iter().enumerate() {
         let IRNode::Function { name: caller, body, .. } = n else { continue };
         each_call(body, &mut |name, args| {
             // (one whose address is kept is called from anywhere)
             if name == FN_ADDRESS {
                 if let Some(Expr::Literal(Literal::String(function))) = args.first() {
-                    said.remove(function.as_str());
+                    asked.remove(function.as_str());
                 }
                 return;
             }
-            let Some((params, said)) = said.get_mut(name) else { return };
+            let Some(Asked { params, said, by, .. }) = asked.get_mut(name) else { return };
+            if by.last() != Some(&at) {
+                by.push(at);
+            }
             if args.len() != params.len() {
                 said.iter_mut().for_each(|s| *s = Said::More);
                 return;
@@ -308,37 +328,41 @@ fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<Name, i64>) -> H
                 } else {
                     constant(arg, ty).map(Constant::Value)
                 };
-                let one = one.map(|e| (format!("{e:?}"), e));
                 *said = match (std::mem::replace(said, Said::More), one) {
-                    (Said::Nothing, Some((text, e))) => Said::One(e, text.into()),
-                    (Said::One(e, before), Some((text, _))) if text == before => Said::One(e, before),
+                    (Said::Nothing, Some(one)) => Said::One(one),
+                    (Said::One(before), Some(one)) if before.is_same(&one) => Said::One(before),
                     _ => Said::More,
                 };
             }
         });
     }
-    let mut all: HashMap<Name, Vec<(usize, Constant)>> = said
-        .into_iter()
-        .filter_map(|(name, (_, said))| {
-            let constants: Vec<(usize, Constant)> = said.into_iter().enumerate().filter_map(|(i, s)| if let Said::One(e, _) = s { Some((i, e)) } else { None }).collect();
-            (!constants.is_empty()).then(|| (Name::from(name), constants))
-        })
-        .collect();
-    // (whether each function told a 64-bit number changes it)
-    for n in nodes {
-        if let IRNode::Function { name, params, body, .. } = n
-            && let Some(constants) = all.get_mut(name)
-            && constants.iter().any(|(_, c)| matches!(c, Constant::Wide(..)))
-        {
+    let mut all: HashMap<Name, Vec<(usize, Constant)>> = HashMap::default();
+    let mut touched = vec![false; nodes.len()];
+    for (name, Asked { at, params, said, by }) in asked {
+        let mut constants: Vec<(usize, Constant)> = said.into_iter().enumerate().filter_map(|(i, s)| if let Said::One(e) = s { Some((i, e)) } else { None }).collect();
+        if constants.is_empty() {
+            continue;
+        }
+        let IRNode::Function { body, .. } = &nodes[at] else { continue };
+        // (one that sets a parameter needs it: looked at only here, as few are told anything)
+        let changed = changed(body);
+        constants.retain(|(i, _)| !changed.contains(variable(name, &params[*i].0).as_str()));
+        if constants.is_empty() {
+            continue;
+        }
+        // (whether it changes the 64-bit numbers it's told)
+        if constants.iter().any(|(_, c)| matches!(c, Constant::Wide(..))) {
             let through = written_through(body);
-            for (i, constant) in constants {
+            for (i, constant) in &mut constants {
                 if let Constant::Wide(_, changes) = constant {
                     *changes = through.contains(variable(name, &params[*i].0).as_str());
                 }
             }
         }
+        by.into_iter().chain([at]).for_each(|n| touched[n] = true);
+        all.insert(name.into(), constants);
     }
-    all
+    (all, touched)
 }
 
 /// The variables `body` sets, takes the address of, or prints as they are.

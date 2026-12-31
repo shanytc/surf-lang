@@ -77,6 +77,55 @@ impl std::hash::Hash for Literal {
     }
 }
 
+impl Expr {
+    /// Whether `self` and `other` are written the same (as shown by `{:?}`, which takes many times as long).
+    pub fn is_same(&self, other: &Expr) -> bool {
+        same(self, other, true)
+    }
+
+    /// Whether they're written the same, wherever that is: where a division and an index are in the source aside.
+    pub fn is_same_elsewhere(&self, other: &Expr) -> bool {
+        same(self, other, false)
+    }
+}
+
+/// See `Expr::is_same`; `places`: and where they're written.
+fn same(a: &Expr, b: &Expr, places: bool) -> bool {
+    let part = |a: &Part<Expr>, b: &Part<Expr>| Arc::ptr_eq(&a.0, &b.0) || same(a, b, places);
+    match (a, b) {
+        (Expr::Variable(a), Expr::Variable(b)) => a == b,
+        (Expr::Literal(a), Expr::Literal(b)) => match (a, b) {
+            (Literal::Int(a), Literal::Int(b)) => a == b,
+            (Literal::Float(a), Literal::Float(b)) => a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+            (Literal::String(a), Literal::String(b)) => a == b,
+            (Literal::Char(a), Literal::Char(b)) => a == b,
+            _ => false,
+        },
+        (Expr::Binary { left: a, op: x, right: c }, Expr::Binary { left: b, op: y, right: d }) => x == y && part(a, b) && part(c, d),
+        (Expr::Unary { op: x, expr: a }, Expr::Unary { op: y, expr: b }) => x == y && part(a, b),
+        (Expr::Cast { expr: a, ty: x }, Expr::Cast { expr: b, ty: y }) => x == y && part(a, b),
+        (Expr::Call { name: x, args: a }, Expr::Call { name: y, args: b }) => x == y && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b, places)),
+        (Expr::At { expr: a, at: x }, Expr::At { expr: b, at: y }) | (Expr::Bounds { index: a, at: x }, Expr::Bounds { index: b, at: y }) => (!places || x == y) && part(a, b),
+        // (what's left is rare)
+        _ if std::mem::discriminant(a) != std::mem::discriminant(b) => false,
+        _ if places => format!("{a:?}") == format!("{b:?}"),
+        _ => without_places(&format!("{a:?}")) == without_places(&format!("{b:?}")),
+    }
+}
+
+/// An expression as shown by `{:?}`, but for where its divisions and indexes are written.
+pub fn without_places(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("at: \"") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 5..];
+        rest = after.find('"').map_or("", |end| &after[end + 1..]);
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Whether a struct literal is made by `new`, and so maybe on the heap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Heap {

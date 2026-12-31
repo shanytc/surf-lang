@@ -82,7 +82,8 @@ fn without_unnamed(asm: &str, masm: bool, ahead: &[String]) -> Option<String> {
             if said(line).is_some() {
                 continue;
             }
-            for (_, word) in words(line) {
+            // (no other names are asked for)
+            for (_, word) in words(line).filter(|(_, word)| word.starts_with("sf_") || word.starts_with("lit")) {
                 if inside.is_none_or(|(name, _)| name != word) && in_text.is_none_or(|(name, _)| name != word) {
                     said_in.push((word, in_text.or(inside).map(|(_, i)| i)));
                 }
@@ -158,87 +159,30 @@ fn one_of_each(asm: String, masm: bool) -> String {
     if known.len() != functions.len() {
         return asm;
     }
-    // (each function's labels, by their place; one named elsewhere too, by a table say, keeps its function)
-    let labels: Vec<HashMap<&str, usize>> = functions.iter().map(|f| f.lines.iter().filter_map(|l| l.strip_suffix(':')).enumerate().map(|(i, l)| (l, i)).collect()).collect();
-    let mut inside = 0;
-    let mut own: HashMap<&str, usize> = HashMap::default();
-    for (f, labels) in functions.iter().zip(&labels) {
-        inside += labels.len();
-        own.extend(labels.keys().map(|l| (*l, 0)));
-        for word in f.whole.split(|c| !is_name(c)).filter(|w| labels.contains_key(w)) {
-            *own.get_mut(word).expect("just put in") += 1;
-        }
+    // (most are like no other at first sight: nothing more to do for them)
+    let maybe = perhaps_alike(&functions);
+    // (each one's labels, by their place)
+    let labels: Vec<HashMap<&str, usize>> = functions.iter().zip(&maybe).map(|(f, maybe)| f.lines.iter().filter(|_| *maybe).filter_map(|l| l.strip_suffix(':')).enumerate().map(|(i, l)| (l, i)).collect()).collect();
+    // (and of those, the ones that aren't even if none has to be kept apart: a program with none at all that are is the usual
+    // one, and whose address is kept needn't be looked for in it)
+    // (a call of one that only goes on in another is a call of that: `alike_and_free` finds them out one by one)
+    let on = |f: &Function| match &f.lines[..] {
+        [only] => only.strip_prefix("    jmp ").and_then(|name| known.get(name)).copied(),
+        _ => None,
+    };
+    let mut goes = known.clone();
+    for f in functions.iter().filter(|f| f.lines.len() == 1) {
+        let end = std::iter::successors(on(f), |n| on(&functions[*n])).take(functions.len()).last();
+        end.into_iter().for_each(|end| _ = goes.insert(f.name, end));
     }
-    if own.len() != inside {
+    let nearly = alike(&functions, &labels, &goes, &vec![false; functions.len()], &maybe);
+    let mut count = vec![0usize; functions.len()];
+    nearly.iter().for_each(|first| count[*first] += 1);
+    let maybe: Vec<bool> = functions.iter().zip(&nearly).map(|(f, first)| count[*first] > 1 || matches!(&f.lines[..], [only] if only.starts_with("    jmp "))).collect();
+    let same = if maybe.contains(&true) { alike_and_free(&asm, &functions, &labels, &known, &maybe) } else { Some((0..functions.len()).collect()) };
+    let Some(same) = same else {
         return asm;
-    }
-    let mut taken: HashSet<&str> = HashSet::default();
-    for line in asm.lines() {
-        for word in line.split(|c| !is_name(c)).filter(|w| !w.is_empty()) {
-            if let Some(n) = own.get_mut(word) {
-                *n = n.wrapping_sub(1);
-            }
-            // (a function of the program's own whose address is kept is told from the others by it)
-            if let Some(i) = known.get(word)
-                && line.starts_with("    ")
-                && !line.starts_with("    call ")
-                && !line.starts_with("    j")
-                && !word.starts_with("sf___sf_")
-            {
-                taken.insert(functions[*i].name);
-            }
-        }
-    }
-    let alone: Vec<bool> = functions.iter().zip(&labels).map(|(f, labels)| taken.contains(f.name) || f.name == "main" || labels.keys().any(|l| own[l] != 0)).collect();
-
-    // the function each is another name of
-    let mut same = alike(&functions, &labels, &known, &alone);
-    loop {
-        let mut changed = false;
-        let mut seen: HashMap<String, usize> = HashMap::default();
-        for (i, f) in functions.iter().enumerate() {
-            if same[i] != i {
-                continue;
-            }
-            let to = |name: &str| known.get(name).map(|n| same[*n]);
-            // (nothing but a jump to another)
-            let on = match &f.lines[..] {
-                [only] if !alone[i] => only.strip_prefix("    jmp ").and_then(to).filter(|n| *n != i && functions[*n].runtime == f.runtime),
-                _ => None,
-            };
-            let first = on.or_else(|| {
-                let mut code = String::with_capacity(f.whole.len() + 1);
-                code.push(if f.runtime { '1' } else { '0' });
-                for line in &f.lines {
-                    let mut from = 0;
-                    for (at, word) in words(line) {
-                        let place = match labels[i].get(word) {
-                            _ if alone[i] => None,
-                            Some(n) => Some(format!("@{n}")),
-                            None => to(word).map(|n| if n == i { "@@".to_string() } else { format!("@@{n}") }),
-                        };
-                        if let Some(place) = place {
-                            code.push_str(&line[from..at]);
-                            code.push_str(&place);
-                            from = at + word.len();
-                        }
-                    }
-                    code.push_str(&line[from..]);
-                    code.push('\n');
-                }
-                Some(*seen.entry(code).or_insert(i)).filter(|n| *n != i && !alone[i])
-            });
-            if let Some(first) = first {
-                same[i] = first;
-                // (those that were another name of this one)
-                same.iter_mut().filter(|s| **s == i).for_each(|s| *s = first);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    };
 
     // what goes right after each: the function it ends going on in, if that's after no other
     let mut after: Vec<Option<usize>> = vec![None; functions.len()];
@@ -287,18 +231,106 @@ fn one_of_each(asm: String, masm: bool) -> String {
     out
 }
 
+/// The function each of `functions` is another name of, itself if it's none: one with the same code, or the one it does nothing
+/// but go on in. Not one whose address is kept, nor one with a label that's named elsewhere too, by a table say. (Only those of
+/// `maybe` are looked at. `None`: labels of two are named the same.)
+fn alike_and_free(asm: &str, functions: &[Function], labels: &[HashMap<&str, usize>], known: &HashMap<&str, usize>, maybe: &[bool]) -> Option<Vec<usize>> {
+    let mut inside = 0;
+    let mut own: HashMap<&str, usize> = HashMap::default();
+    for (f, labels) in functions.iter().zip(labels).filter(|(_, labels)| !labels.is_empty()) {
+        inside += labels.len();
+        own.extend(labels.keys().map(|l| (*l, 0)));
+        for (_, word) in words(f.whole).filter(|(_, w)| labels.contains_key(w)) {
+            *own.get_mut(word).expect("just put in") += 1;
+        }
+    }
+    if own.len() != inside {
+        return None;
+    }
+    let mut taken: HashSet<&str> = HashSet::default();
+    let asked: HashSet<&str> = functions.iter().zip(maybe).filter(|(_, maybe)| **maybe).map(|(f, _)| f.name).collect();
+    for line in asm.lines().filter(|_| !asked.is_empty()) {
+        for (_, word) in words(line) {
+            if let Some(n) = own.get_mut(word) {
+                *n = n.wrapping_sub(1);
+            }
+            // (a function of the program's own whose address is kept is told from the others by it)
+            if line.starts_with("    ")
+                && !line.starts_with("    call ")
+                && !line.starts_with("    j")
+                && !word.starts_with("sf___sf_")
+                && let Some(name) = asked.get(word)
+            {
+                taken.insert(name);
+            }
+        }
+    }
+    let alone: Vec<bool> = functions.iter().zip(labels).map(|(f, labels)| taken.contains(f.name) || f.name == "main" || labels.keys().any(|l| own[l] != 0)).collect();
+
+    // the function each is another name of
+    let mut same = alike(functions, labels, known, &alone, maybe);
+    loop {
+        let mut changed = false;
+        let mut seen: HashMap<String, usize> = HashMap::default();
+        for (i, f) in functions.iter().enumerate() {
+            if same[i] != i || !maybe[i] {
+                continue;
+            }
+            let to = |name: &str| known.get(name).map(|n| same[*n]);
+            // (nothing but a jump to another)
+            let on = match &f.lines[..] {
+                [only] if !alone[i] => only.strip_prefix("    jmp ").and_then(to).filter(|n| *n != i && functions[*n].runtime == f.runtime),
+                _ => None,
+            };
+            let first = on.or_else(|| {
+                let mut code = String::with_capacity(f.whole.len() + 1);
+                code.push(if f.runtime { '1' } else { '0' });
+                for line in &f.lines {
+                    let mut from = 0;
+                    for (at, word) in words(line) {
+                        let place = match labels[i].get(word) {
+                            _ if alone[i] => None,
+                            Some(n) => Some(format!("@{n}")),
+                            None => to(word).map(|n| if n == i { "@@".to_string() } else { format!("@@{n}") }),
+                        };
+                        if let Some(place) = place {
+                            code.push_str(&line[from..at]);
+                            code.push_str(&place);
+                            from = at + word.len();
+                        }
+                    }
+                    code.push_str(&line[from..]);
+                    code.push('\n');
+                }
+                Some(*seen.entry(code).or_insert(i)).filter(|n| *n != i && !alone[i])
+            });
+            if let Some(first) = first {
+                same[i] = first;
+                // (those that were another name of this one)
+                same.iter_mut().filter(|s| **s == i).for_each(|s| *s = first);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    Some(same)
+}
+
 /// The first function each of `functions` is the same as, itself if it's the first: with the same code but for its labels'
 /// names, and calls of functions that are the same. (All with the same code are the same at first, whatever they call; then those
 /// that call what isn't the same are told apart, until none is. The other way round, two that call each other would never be the
 /// same as two others that do.)
-fn alike(functions: &[Function], labels: &[HashMap<&str, usize>], known: &HashMap<&str, usize>, alone: &[bool]) -> Vec<usize> {
+/// (Only those that may be the same as another by `perhaps_alike`, `maybe`, are looked at.)
+fn alike(functions: &[Function], labels: &[HashMap<&str, usize>], known: &HashMap<&str, usize>, alone: &[bool], maybe: &[bool]) -> Vec<usize> {
     let mut kinds: HashMap<String, usize> = HashMap::default();
     let mut calls: Vec<Vec<usize>> = Vec::with_capacity(functions.len());
     let mut kind: Vec<usize> = Vec::with_capacity(functions.len());
     for (i, f) in functions.iter().enumerate() {
         let (mut code, mut called) = (String::with_capacity(f.whole.len() + 1), Vec::new());
         code.push(if f.runtime { '1' } else { '0' });
-        if alone[i] {
+        if alone[i] || !maybe[i] {
             code.push_str(f.name);
         } else {
             for line in &f.lines {
@@ -347,10 +379,47 @@ fn alike(functions: &[Function], labels: &[HashMap<&str, usize>], known: &HashMa
     kind.iter().enumerate().map(|(i, k)| *first.entry(*k).or_insert(i)).collect()
 }
 
+/// Whether each of `functions` may come to be the same as another: it's one jump, or there's another in its object with as many
+/// lines, the same instructions on them (what they're done with may be named another way: see `alike`).
+fn perhaps_alike(functions: &[Function]) -> Vec<bool> {
+    let first: Vec<(bool, usize, u64)> = functions
+        .iter()
+        .map(|f| {
+            let all = f.lines.iter().fold(0u64, |all, line| {
+                // (a line with a label on it is as any other of these)
+                let instruction = line.strip_prefix("    ").map_or("", |line| line.split(' ').next().unwrap_or(line));
+                instruction.bytes().fold(all.rotate_left(7) ^ 1, |all, c| (all ^ u64::from(c)).wrapping_mul(0x517c_c1b7_2722_0a95))
+            });
+            (f.runtime, f.lines.len(), all)
+        })
+        .collect();
+    let mut count: HashMap<(bool, usize, u64), usize> = HashMap::default();
+    first.iter().for_each(|f| *count.entry(*f).or_default() += 1);
+    first.iter().map(|f| f.1 == 1 || count[f] > 1).collect()
+}
+
 /// The words of `line` that may be names, and where they are.
 fn words(line: &str) -> impl Iterator<Item = (usize, &str)> {
-    let start = line.as_ptr() as usize;
-    line.split(|c| !is_name(c)).filter(|w| w.len() > 1 && !w.as_bytes()[0].is_ascii_digit()).map(move |w| (w.as_ptr() as usize - start, w))
+    let bytes = line.as_bytes();
+    let part = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        loop {
+            while at < bytes.len() && !part(bytes[at]) {
+                at += 1;
+            }
+            let start = at;
+            while at < bytes.len() && part(bytes[at]) {
+                at += 1;
+            }
+            if start == at {
+                return None;
+            }
+            if at - start > 1 && !bytes[start].is_ascii_digit() {
+                return Some((start, &line[start..at]));
+            }
+        }
+    })
 }
 
 #[cfg(test)]

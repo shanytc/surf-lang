@@ -963,12 +963,11 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
                             }
                         }
                         (Expr::Binary { left, op, right }, _) => {
-                            let shown = format!("{value:?}");
                             let greatest = match op {
-                                Token::Greater | Token::GreaterEqual if is_it(right) && format!("{left:?}") == shown => true,
-                                Token::Less | Token::LessEqual if is_it(left) && format!("{right:?}") == shown => true,
-                                Token::Less | Token::LessEqual if is_it(right) && format!("{left:?}") == shown => false,
-                                Token::Greater | Token::GreaterEqual if is_it(left) && format!("{right:?}") == shown => false,
+                                Token::Greater | Token::GreaterEqual if is_it(right) && left.is_same(value) => true,
+                                Token::Less | Token::LessEqual if is_it(left) && right.is_same(value) => true,
+                                Token::Less | Token::LessEqual if is_it(right) && left.is_same(value) => false,
+                                Token::Greater | Token::GreaterEqual if is_it(left) && right.is_same(value) => false,
                                 _ => return None,
                             };
                             let x = self.value(value)?;

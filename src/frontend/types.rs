@@ -3176,7 +3176,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 {
                     if self.var(v) == Ty::Unknown {
                         let added = match value {
-                            Expr::Binary { left: read, right: added, .. } if format!("{read:?}") == format!("{dst:?}") => self.of(added),
+                            Expr::Binary { left: read, right: added, .. } if read.is_same(dst) => self.of(added),
                             _ => t.clone(),
                         };
                         let key = self.of(index);

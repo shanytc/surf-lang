@@ -71,6 +71,7 @@ use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, Part, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::{HashMap, HashSet};
+use crate::frontend::without_places;
 use numbers::{ByNumber, NumberSet};
 
 /// A virtual register.
@@ -2153,6 +2154,14 @@ struct Swap<'a> {
     sets: Vec<(Name, i64)>,
 }
 
+/// Whether `a` and `b` are written the same, or neither is there.
+fn same_or_none(a: Option<&Expr>, b: Option<&Expr>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.is_same(b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
 /// An array a loop reads or writes, as `vector_plan` finds it: `pointer[counter + by + plus]`
 /// (`plus`, if there is one, the same all through the loop).
 struct ArrayRef<'e> {
@@ -2174,8 +2183,7 @@ struct ArrayRef<'e> {
 impl ArrayRef<'_> {
     /// Whether it's a number of elements from `other`, all through the loop: in the same array, from the same place in it.
     fn is_beside(&self, other: &Self) -> bool {
-        let shown = |r: &Self| format!("{:?} {:?}", r.pointer, r.plus);
-        self.plus.is_some() && (self.stride, self.bytes) == (other.stride, other.bytes) && self.root == other.root && shown(self) == shown(other)
+        self.plus.is_some() && (self.stride, self.bytes) == (other.stride, other.bytes) && self.root == other.root && same_or_none(self.plus, other.plus) && self.pointer.is_same(other.pointer)
     }
 }
 
@@ -2405,20 +2413,6 @@ fn flags(nodes: &[IRNode]) -> HashSet<Name> {
     walk(nodes, &mut declared, &mut other);
     declared.retain(|name| !other.contains(name));
     declared
-}
-
-/// `text` (an expression written out by `Debug`) without where its parts are written (`at:
-/// "prog.sf:5:7"`): what's the same but for that is the same.
-fn without_places(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("at: \"") {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 5..];
-        rest = after.find('"').map_or("", |end| &after[end + 1..]);
-    }
-    out.push_str(rest);
-    out
 }
 
 /// The comparison that holds exactly when `op` doesn't (ints and pointers: no NaN).
@@ -7023,8 +7017,8 @@ impl<'c, 'a> Lower<'c, 'a> {
         };
         let written = range_of(self, &jam.written);
         for read in &jam.reads {
-            let apart = !own(self, &read.0) ^ !own(self, &jam.written.0) && format!("{:?}", read.0) != format!("{:?}", jam.written.0);
-            let both_own = own(self, &read.0) && own(self, &jam.written.0) && format!("{:?}", read.0) != format!("{:?}", jam.written.0);
+            let apart = !own(self, &read.0) ^ !own(self, &jam.written.0) && !read.0.is_same(&jam.written.0);
+            let both_own = own(self, &read.0) && own(self, &jam.written.0) && !read.0.is_same(&jam.written.0);
             if apart || both_own {
                 continue;
             }
@@ -9898,7 +9892,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         };
         // (one splat for each value)
         if let LanesOf::Splat(x) = value
-            && let Some(found) = plan.values.iter().position(|v| matches!(v, LanesOf::Splat(y) if format!("{y:?}") == format!("{x:?}")))
+            && let Some(found) = plan.values.iter().position(|v| matches!(v, LanesOf::Splat(y) if y.is_same(x)))
         {
             return Some(found);
         }
@@ -9973,7 +9967,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let pointer = match pointer {
             Expr::Call { name, args } if name == NONNULL => match &args[..] {
                 [p, Expr::Literal(Literal::String(at))] if self.invariant(p, changed) => {
-                    if !plan.nulls.iter().any(|(q, _)| format!("{q:?}") == format!("{p:?}")) {
+                    if !plan.nulls.iter().any(|(q, _)| q.is_same(p)) {
                         plan.nulls.push((p, at.as_str()));
                     }
                     p
@@ -10009,7 +10003,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         };
         let (root, bytes, pointed) = self.root(pointer, changed)?;
         let same = |r: &ArrayRef| {
-            r.root == root && r.bytes == bytes && r.stride == stride && r.by == by && r.len == len && format!("{:?}", r.plus) == format!("{plus:?}") && format!("{:?}", r.pointer) == format!("{pointer:?}")
+            r.root == root && r.bytes == bytes && r.stride == stride && r.by == by && r.len == len && same_or_none(r.plus, plus) && r.pointer.is_same(pointer)
         };
         if let Some(found) = plan.refs.iter().position(same) {
             return Some(found);
@@ -10576,7 +10570,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                         // (`m = m > x ? m : x`)
                         Expr::Ternary { cond, then, otherwise } if plan.size != 1 && self.min_max(value, cond, then, otherwise) && (is_it(then) || is_it(otherwise)) => {
                             let Expr::Binary { left, op, .. } = &**cond else { unreachable!("a comparison") };
-                            let same = |a: &Expr, b: &Expr| without_places(&format!("{a:?}")) == without_places(&format!("{b:?}"));
+                            let same = |a: &Expr, b: &Expr| a.is_same_elsewhere(b);
                             let greater = matches!(op, Token::Greater | Token::GreaterEqual) == same(then, left);
                             let other = if is_it(then) { otherwise } else { then };
                             if self.cg.types.of(other).resolved() != Ty::Int || !matches!(op, Token::Greater | Token::GreaterEqual | Token::Less | Token::LessEqual) {
@@ -10641,12 +10635,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                         // `if (x > s) s = x`, `if (s < x) s = x`: the greatest (and the least the
                         // other way round)
                         (Expr::Binary { left, op, right }, _) if plan.size != 1 && self.cg.types.of(value).resolved() == Ty::Int => {
-                            let shown = format!("{value:?}");
                             let how = match op {
-                                Token::Greater | Token::GreaterEqual if is_it(right) && format!("{left:?}") == shown => Fold::Max,
-                                Token::Less | Token::LessEqual if is_it(left) && format!("{right:?}") == shown => Fold::Max,
-                                Token::Less | Token::LessEqual if is_it(right) && format!("{left:?}") == shown => Fold::Min,
-                                Token::Greater | Token::GreaterEqual if is_it(left) && format!("{right:?}") == shown => Fold::Min,
+                                Token::Greater | Token::GreaterEqual if is_it(right) && left.is_same(value) => Fold::Max,
+                                Token::Less | Token::LessEqual if is_it(left) && right.is_same(value) => Fold::Max,
+                                Token::Less | Token::LessEqual if is_it(right) && left.is_same(value) => Fold::Min,
+                                Token::Greater | Token::GreaterEqual if is_it(left) && right.is_same(value) => Fold::Min,
                                 _ => return None,
                             };
                             let value = self.lanes(value, &mut plan, &changed)?;
@@ -10700,7 +10693,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             for i in 0..plan.refs.len() {
                 for j in i + 1..plan.refs.len() {
                     let (a, b) = (&plan.refs[i], &plan.refs[j]);
-                    if (written.contains(&i) || written.contains(&j)) && a.root == b.root && format!("{:?}", a.plus) == format!("{:?}", b.plus) {
+                    if (written.contains(&i) || written.contains(&j)) && a.root == b.root && same_or_none(a.plus, b.plus) {
                         let apart = (a.bytes + a.by * 8) - (b.bytes + b.by * 8);
                         if (-1..=1).any(|m: i64| (apart + m * stride * 8).abs() < 8) {
                             return None;
@@ -10742,7 +10735,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 if a.root == b.root && a.stride != b.stride {
                     return false;
                 }
-                if a.root == b.root && format!("{:?}", a.plus) == format!("{:?}", b.plus) {
+                if a.root == b.root && same_or_none(a.plus, b.plus) {
                     let apart = (a.bytes + a.by * i64::from(plan.size)) - (b.bytes + b.by * i64::from(plan.size));
                     // (elements further on than those written, only read: `s[i] = s[i + 1] ^ ..` reads them
                     // before any is written, one at a time or several; from the end, those further down)
@@ -10809,7 +10802,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     fn two_lists(&self, plan: &Plan, a: usize, b: usize) -> Option<bool> {
         let (x, y) = (&plan.refs[a], &plan.refs[b]);
         let whole = |r: &ArrayRef| crate::frontend::list_loops::whole_list(&r.root);
-        (whole(x) && whole(y) && x.root != y.root && x.bytes == y.bytes).then(|| x.stride == y.stride && x.by == y.by && format!("{:?}", x.plus) == format!("{:?}", y.plus))
+        (whole(x) && whole(y) && x.root != y.root && x.bytes == y.bytes).then(|| x.stride == y.stride && x.by == y.by && same_or_none(x.plus, y.plus))
     }
 
     /// Before the rounds of `plan`: nothing to test where arrays `a` and `b` are two lists' (see `two_lists`) and the
@@ -10835,7 +10828,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         if x.root == y.root {
             // (the same start: known apart unless what's added differs)
-            return format!("{:?}", x.plus) != format!("{:?}", y.plus);
+            return !same_or_none(x.plus, y.plus);
         }
         // (different variables in memory never overlap, nor does an array of the function's own
         // that nothing else knows the address of with what a pointer points to)
@@ -10859,7 +10852,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// go, what's in every lane, what's folded. (A loop through 13 arrays is done one element at a time.)
     fn has_registers(&self, plan: &Plan) -> bool {
         let shown = |e: &Expr| format!("{e:?}");
-        let same = |r: &ArrayRef, q: &ArrayRef| r.is_beside(q) || r.plus.is_none() && q.plus.is_none() && shown(r.pointer) == shown(q.pointer);
+        let same = |r: &ArrayRef, q: &ArrayRef| r.is_beside(q) || r.plus.is_none() && q.plus.is_none() && r.pointer.is_same(q.pointer);
         let starts = plan.refs.iter().enumerate().filter(|(n, r)| plan.float || !plan.refs[..*n].iter().any(|q| same(r, q))).count();
         let (mut whole, mut real): (HashSet<String>, HashSet<String>) = Default::default();
         for value in &plan.values {
@@ -11276,7 +11269,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut firsts = Vec::new();
         // (of places a number of elements from each other, `row * w + x - 1` and `row * w + x + 1`: the last one says how far
         // the rounds can go, the first one from where on)
-        let beside = |a: &ArrayRef, b: &ArrayRef| a.stride == b.stride && a.len == b.len && format!("{:?}", a.plus) == format!("{:?}", b.plus);
+        let beside = |a: &ArrayRef, b: &ArrayRef| a.stride == b.stride && a.len == b.len && same_or_none(a.plus, b.plus);
         for (n, r) in plan.refs.iter().enumerate() {
             let beyond = |further: &dyn Fn(i64, i64) -> bool| r.stride == 1 && plan.refs.iter().enumerate().any(|(m, q)| (further(q.by, r.by) || q.by == r.by && m < n) && beside(q, r));
             let (least, most) = match r.len {

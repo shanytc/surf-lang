@@ -153,7 +153,7 @@ impl Lower<'_, '_> {
                 }
                 continue;
             }
-            if found.is_some() || from.stride != 1 || from.bytes != to.bytes || format!("{:?}", from.pointer) != format!("{:?}", to.pointer) {
+            if found.is_some() || from.stride != 1 || from.bytes != to.bytes || !from.pointer.is_same(to.pointer) {
                 return None;
             }
             let by = to.by - from.by;
@@ -162,7 +162,7 @@ impl Lower<'_, '_> {
                 e => made(int(0), Token::Minus, e.clone()),
             };
             let apart = match (to.plus, from.plus) {
-                (a, b) if format!("{a:?}") == format!("{b:?}") => None,
+                (a, b) if same_or_none(a, b) => None,
                 (None, Some(b)) => Some(less(b)),
                 (Some(a), None) => Some(a.clone()),
                 (Some(a), Some(b)) => Some(made(a.clone(), Token::Minus, b.clone())),

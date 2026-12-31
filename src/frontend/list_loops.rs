@@ -80,18 +80,21 @@ pub fn whole_list(name: &str) -> bool {
 /// through lists made quick: for the shorter code (`small`), no loop is made twice, and nothing
 /// outside loops is touched.
 pub fn list_loops(mut nodes: Vec<IRNode>, pointer: i64, small: bool) -> Vec<IRNode> {
-    let lists = crate::fast::parts(&nodes, |part| {
+    let lists = |node: &IRNode| {
         let mut lists = false;
-        each_expr(part, &mut |e| lists |= matches!(e, Expr::Call { name, .. } if name == AT));
+        each_expr(std::slice::from_ref(node), &mut |e| lists |= matches!(e, Expr::Call { name, .. } if name == AT));
         lists
-    });
+    };
+    let lists: Vec<bool> = crate::fast::parts(&nodes, |part| part.iter().map(lists).collect::<Vec<_>>()).concat();
     if !lists.contains(&true) {
         return nodes;
     }
     let quiet = quiet_functions(&nodes);
-    crate::fast::parts_mut(&mut nodes, |part| {
+    // (one that reads no value of a list stays as it is)
+    let mut those: Vec<&mut IRNode> = nodes.iter_mut().zip(lists).filter(|(_, lists)| *lists).map(|(node, _)| node).collect();
+    crate::fast::parts_mut(&mut those, |part| {
         for node in part {
-            if let IRNode::Function { name, params, body, .. } = node {
+            if let IRNode::Function { name, params, body, .. } = &mut **node {
                 let mut taken = HashSet::default();
                 each_expr(body, &mut |e| {
                     if let Expr::Unary { op: Token::Ampersand, expr } = e
@@ -407,7 +410,7 @@ fn quiet_functions(nodes: &[IRNode]) -> HashSet<Name> {
 
 /// Whether `a` and `b` are written the same.
 pub(super) fn same(a: &Expr, b: &Expr) -> bool {
-    format!("{a:?}") == format!("{b:?}")
+    a.is_same(b)
 }
 
 pub(super) fn int(n: i64) -> Expr {

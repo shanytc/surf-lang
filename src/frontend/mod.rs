@@ -52,5 +52,5 @@ pub mod clib;
 pub use lexer::Lexer;
 pub use parser::{Parser, GLOBALS_FUNCTION};
 pub use ir::{Data, IRNode, Local};
-pub use ast::{Expr, Heap, Literal, Part, PrintArg, Type};
+pub use ast::{Expr, Heap, Literal, Part, PrintArg, Type, without_places};
 pub use token::Token;
