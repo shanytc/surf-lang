@@ -504,6 +504,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     }
     if recorded {
         incremental::keep();
+        toolchain::program_is(&output);
     }
     let compiled = || compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), o.emit == Emit::Exe, o.verbose);
     let mut made = compiled();
@@ -517,6 +518,9 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         surf_lang::fast::done(if made.is_ok() { "a big one: made again, whole" } else { "not made: made again, whole" });
         surf_lang::ready::stop();
         made = compiled();
+    }
+    if made.is_err() {
+        toolchain::not_written();
     }
     let (ir, asm, libs) = made?;
     (*folder).clone()?;
@@ -634,6 +638,8 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
             return build(o);
         }
     }
+    // (another linker may write the program)
+    toolchain::not_written();
     let made = toolchain::assemble_parts(backend, target, assembler, &parts, runtime, &asm_path, &obj_path)?;
     let runtime_obj = toolchain::runtime_object(&obj_path);
     surf_lang::fast::done("assembled");
@@ -770,6 +776,7 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
                 return Err(parser.unknown_calls(&missing));
             }
         }
+        toolchain::open_early();
         parser.stand_ins(&mut ir);
         if !checks {
             surf_lang::frontend::optimize::remove_checks(&mut ir);

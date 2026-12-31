@@ -548,7 +548,7 @@ pub fn small_program(texts: &[String], runtime: Option<&str>, libs: &[String], e
         linked(&objects, ready.as_ref(), None, own_c, exe).ok().filter(|p| p.len() <= program.len())
     });
     crate::fast::done("loops moved into the room left");
-    std::fs::write(exe, better.unwrap_or(program)).ok()
+    write_program(exe, &better.unwrap_or(program)).ok()
 }
 
 /// The program `exe` for 64-bit Linux, all of it made here: `texts` and `runtime` (see `objects_of`) are for the assembler
@@ -590,7 +590,67 @@ fn small_c(libs: &[String]) -> Option<crate::small_c::Forms> {
 
 fn link_here<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::Linked>, exports: Option<&[String]>, small_c: Option<crate::small_c::Forms>, exe: &Path) -> Result<(), String> {
     let program = linked(objects, ready, exports, small_c, exe)?;
-    std::fs::write(exe, program).map_err(|e| format!("cannot write {}: {e}", exe.display()))
+    write_program(exe, &program).map_err(|e| format!("cannot write {}: {e}", exe.display()))
+}
+
+/// The file of the program being built: its path, and once it's opened, the file and whether it's a new one.
+type Opened = crate::fast::Later<'static, Option<(std::fs::File, bool)>>;
+thread_local! {
+    static PROGRAM: std::cell::RefCell<Option<(PathBuf, Option<Opened>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The program is going to be `exe`, linked here: `open_early` may open it.
+pub fn program_is(exe: &Path) {
+    // (a build that starts over)
+    not_written();
+    PROGRAM.set(Some((exe.to_path_buf(), None)));
+}
+
+/// Have the program's file opened while its code is made, which takes Windows longer than writing it. There are no errors in
+/// the program any more; what's in the file stays until there's another program to put there.
+pub fn open_early() {
+    PROGRAM.with_borrow_mut(|program| {
+        if let Some((exe, opened @ None)) = program {
+            let exe = exe.clone();
+            *opened = Some(crate::fast::begin(move || {
+                let open = |new: bool| std::fs::OpenOptions::new().write(true).create_new(new).open(&exe).ok().map(|file| (file, new));
+                open(false).or_else(|| open(true))
+            }));
+        }
+    });
+}
+
+/// The file `open_early` opened, if it could: it's no longer waiting for the program.
+fn opened() -> Option<(PathBuf, std::fs::File, bool)> {
+    let (exe, opened) = PROGRAM.take()?;
+    let (file, new) = opened?.get()?;
+    Some((exe, file, new))
+}
+
+/// The program isn't written to the file `open_early` opened, if it did: closed, and gone if it wasn't there before.
+pub fn not_written() {
+    if let Some((exe, file, new)) = opened() {
+        drop(file);
+        if new {
+            let _ = std::fs::remove_file(exe);
+        }
+    }
+}
+
+/// Write `program` to the file `exe`.
+fn write_program(exe: &Path, program: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    match opened() {
+        Some((path, mut file, new)) if path == exe => {
+            let before = if new { 0 } else { file.metadata()?.len() };
+            file.write_all(program)?;
+            if before > program.len() as u64 {
+                file.set_len(program.len() as u64)?;
+            }
+            Ok(())
+        }
+        _ => std::fs::write(exe, program),
+    }
 }
 
 /// The bytes of the program `exe` made of `objects`.
