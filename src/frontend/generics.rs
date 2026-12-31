@@ -1887,7 +1887,9 @@ fn uses(mut tokens: Vec<Tok>, templates: &HashMap<Name, Template>, made: &mut Ma
         // (`x.max`: a field or a method of that name; after `->` comes a function's result type)
         let member = matches!(out.last().map(|(t, _)| t), Some(Token::Dot));
         let listed = matches!(tokens.get(i + 1).map(|(t, _)| t), Some(Token::Less | Token::LBracket)).then(|| close_of(&tokens, i + 1)).flatten().filter(|&close| {
-            close > i + 2 && (!template.function || tokens.get(close + 1).is_some_and(|(t, _)| *t == Token::LParen))
+            // (a function called with its types, or given to another, `sort(from, to, less<int>)`: nothing's compared with a `)`)
+            let given = tokens[i + 1].0 == Token::Less;
+            close > i + 2 && (!template.function || tokens.get(close + 1).is_some_and(|(t, _)| *t == Token::LParen || given && matches!(t, Token::RParen | Token::Comma | Token::SemiColon)))
         });
         let given: Vec<Vec<Tok>> = match listed {
             _ if member => {

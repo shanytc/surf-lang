@@ -1,0 +1,34 @@
+// Generic functions given to others with their types (`larger<int>`), as C++ and Rust write them, beside variables of the
+// same names compared with `<` and `>`.
+#include <algorithm>
+#include <vector>
+
+template <typename T> bool larger(T a, T b) { return a > b; }
+fn twice<T>(x: T) -> T { return x + x; }
+fn apply(f: fn(int) -> int, x: int) -> int { return f(x); }
+fn both<T>(x: T, f: fn(T) -> T, g: fn(T) -> T) -> T { return g(f(x)); }
+
+int main() {
+    std::vector<int> v = {5, 3, 9, 1, 7, 2};
+    std::sort(v.begin(), v.end(), larger<int>);
+    for (int i = 0; i < 6; i++) { printf("%d ", v[i]); }
+    std::nth_element(v.begin(), v.begin() + 2, v.end());
+    printf("%d\n", v[2]);
+    std::partial_sort(v.begin(), v.begin() + 3, v.end());
+    printf("%d %d %d\n", v[0], v[1], v[2]);
+    std::vector<int64_t> p;
+    for (int i = 1; i < 5; i++) { p.push_back(i); }
+    int n = 0;
+    do { n++; } while (std::next_permutation(p.begin(), p.end()));
+    std::prev_permutation(p.begin(), p.end());
+    printf("%d %d %d %d %d\n", n, (int)p[0], (int)p[1], (int)p[2], (int)p[3]);
+    printf("%d %d\n", apply(twice<int>, 21), both<int>(5, twice<int>, twice<int>));
+    let f = twice<int>;
+    printf("%d\n", f(4));
+    int count = 3;
+    int n3[3] = {4, 5, 6};
+    int apply = 1;
+    printf("%d %d\n", apply < count, count > apply);
+    if (apply < count) { printf("%d\n", n3[apply]); }
+    return 0;
+}

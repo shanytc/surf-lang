@@ -453,11 +453,15 @@ fn __sf_put_first<T>(at: *T, stop: *T, by: T, less: fn(T, T) -> bool) -> *T {
 
 // ---------------------------------------------------------------------------------- C++'s, each by how many values it's given
 
+// (the order without a rule given, by name: what's made for it is the same in every program, and made ahead)
+fn __sf_less<T>(a: T, b: T) -> bool { return a < b; }
+fn __sf_more<T>(a: T, b: T) -> bool { return b < a; }
+
 fn std_sort_2<T>(from: *T, to: *T) { array_sort<T>(from, (to - from) as int); }
 fn std_sort_3<T>(from: *T, to: *T, less: fn(T, T) -> bool) { __sf_sort_less<T>(from, to, less); }
 fn std_stable_sort_2<T>(from: *T, to: *T) { array_sort<T>(from, (to - from) as int); }
 fn std_stable_sort_3<T>(from: *T, to: *T, less: fn(T, T) -> bool) { __sf_sort_less<T>(from, to, less); }
-fn std_nth_element_3<T>(from: *T, place: *T, to: *T) { std_nth_element_4<T>(from, place, to, |a: T, b: T| a < b); }
+fn std_nth_element_3<T>(from: *T, place: *T, to: *T) { std_nth_element_4<T>(from, place, to, __sf_less<T>); }
 fn std_nth_element_4<T>(from: *T, place: *T, to: *T, less: fn(T, T) -> bool) {
     if place < to { __sf_nth<T>(from, (to - from) as int, (place - from) as int, less); }
 }
@@ -476,7 +480,7 @@ fn std_is_sorted_until_2<T>(from: *T, to: *T) -> *T {
 // best so far, which most aren't less than; those that are go behind them, and when there are as many again the best are
 // picked out.)
 fn std_partial_sort_3<T>(from: *T, mid: *T, to: *T) {
-    __sf_least_first<T>(from, mid, to, |a: T, b: T| a < b);
+    __sf_least_first<T>(from, mid, to, __sf_less<T>);
     array_sort<T>(from, (mid - from) as int);
 }
 fn std_partial_sort_4<T>(from: *T, mid: *T, to: *T, less: fn(T, T) -> bool) {
@@ -513,7 +517,7 @@ fn __sf_least_first<T>(from: *T, mid: *T, to: *T, less: fn(T, T) -> bool) {
 
 // The next order of the values, as words in a dictionary follow each other; false, and the first order again, after the
 // last one.
-fn std_next_permutation_2<T>(from: *T, to: *T) -> bool { return std_next_permutation_3<T>(from, to, |a: T, b: T| a < b); }
+fn std_next_permutation_2<T>(from: *T, to: *T) -> bool { return std_next_permutation_3<T>(from, to, __sf_less<T>); }
 fn std_next_permutation_3<T>(from: *T, to: *T, less: fn(T, T) -> bool) -> bool {
     // (only the last two values change every other time, and only the last three two times in three of the rest: numbers
     // are told apart and put in place at once)
@@ -554,7 +558,7 @@ fn __sf_next_order<T>(from: *T, to: *T, less: fn(T, T) -> bool) -> bool {
     array_reverse<T>(from + (i + 1), n - i - 1);
     return i >= 0;
 }
-fn std_prev_permutation_2<T>(from: *T, to: *T) -> bool { return std_next_permutation_3<T>(from, to, |a: T, b: T| b < a); }
+fn std_prev_permutation_2<T>(from: *T, to: *T) -> bool { return std_next_permutation_3<T>(from, to, __sf_more<T>); }
 fn std_prev_permutation_3<T>(from: *T, to: *T, less: fn(T, T) -> bool) -> bool { return std_next_permutation_3<T>(from, to, |a: T, b: T| less(b, a)); }
 
 fn std_find_3<T>(from: *T, to: *T, value: T) -> *T {

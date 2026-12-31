@@ -108,6 +108,22 @@ const KINDS: [Kind; 7] = [Kind::Function, Kind::Variable, Kind::Outside, Kind::L
 /// The copies of the libraries' functions that programs use most, made ahead with the runtime's: what this one has. (What it tells
 /// a function is a variable's: a constant would be built into it, see `told`.)
 const COMMON: &str = "from collections import deque
+#include <algorithm>
+#include <numeric>
+#include <vector>
+#define RANGES(T, v, w, k, x) \\
+    std::vector<T> v(k); \\
+    T x = v[0]; \\
+    std::sort(v.begin(), v.end()); \\
+    std::stable_sort(v.begin(), v.end()); \\
+    std::vector<T> w(v.begin(), v.end()); \\
+    std::nth_element(w.begin(), w.begin() + k, w.end()); \\
+    std::partial_sort(v.begin(), v.begin() + k, v.end()); \\
+    v.erase(std::unique(v.begin(), v.end()), v.end()); \\
+    x += (T)std::next_permutation(v.begin(), v.end()); \\
+    std::reverse(v.begin(), v.end()); \\
+    x += std::accumulate(v.begin(), v.end(), x) + *std::max_element(v.begin(), v.end()) + *std::min_element(v.begin(), v.end()); \\
+    x += (T)std::count(v.begin(), v.end(), x) + (T)std::is_sorted(v.begin(), v.end());
 
 fn main() {
     let u64s: list[u64] = [];
@@ -129,6 +145,10 @@ fn main() {
     let wide: dict[u64, u64] = {};
     let queue: deque[int] = deque([1, 2]);
     print(counts.len(), numbers.len(), wide.len(), queue.len(), bytes.len(), bools.len());
+    let k = ints.len();
+    RANGES(int, some_ints, other_ints, k, an_int)
+    RANGES(i64, some_i64s, other_i64s, k, an_i64)
+    RANGES(double, some_doubles, other_doubles, k, a_double)
 }
 ";
 
@@ -681,7 +701,7 @@ pub fn lowered(program: &[IRNode], wide: &[(Name, (Vec<(Name, Type)>, Type))]) {
     let mut all = Vec::new();
     for node in program {
         let IRNode::Function { name, params, return_type, body } = node else { continue };
-        if name == "main" || !functions.contains(name.as_str()) {
+        if name == "main" || name == crate::frontend::GLOBALS_FUNCTION || !functions.contains(name.as_str()) {
             continue;
         }
         let (mut needs, mut strange) = (std::collections::BTreeSet::new(), None);
@@ -745,8 +765,11 @@ pub fn keep(functions: &[New], varying: &[Name], header: &str, footer: &str) -> 
     let facts = FACTS.lock().unwrap().take().unwrap_or_default();
     let kept_as = |name: &str| if told.contains(name) || ready[name].library && ready[name].placed { format!("{name}{FOR_THESE}") } else { name.to_string() };
     names.sort_by_key(|name| kept_as(name));
-    let mut all: Vec<(String, Vec<u8>)> = Vec::new();
+    // (a lambda has a number for its name, which is another's in another program: so has a copy of a function for one. The
+    // libraries give functions with names)
+    assert!(!names.iter().any(|name| name.contains("__sf_lambda")), "a function made ahead for a lambda");
     let lowered = std::mem::take(&mut *LOWERED.lock().unwrap());
+    let mut all: Vec<(String, Vec<u8>)> = Vec::new();
     // (those there's code of by their names, and those a program has the bodies of; not what calls any other: that may be
     // another in another program)
     let varying: HashSet<&Name> = varying.iter().collect();

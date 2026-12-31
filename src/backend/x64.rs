@@ -546,7 +546,7 @@ pub fn make_ready(nodes: &[IRNode], functions: &Functions, dialect: Dialect, opt
     let all: Vec<(&str, &Vec<(Name, Type)>, &Type, &Vec<IRNode>)> = nodes
         .iter()
         .filter_map(|n| match n {
-            IRNode::Function { name, params, return_type, body } if name != "main" => Some((name.as_str(), params, return_type, body)),
+            IRNode::Function { name, params, return_type, body } if name != "main" && name != crate::frontend::GLOBALS_FUNCTION => Some((name.as_str(), params, return_type, body)),
             _ => None,
         })
         .collect();
