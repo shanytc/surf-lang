@@ -2,7 +2,7 @@ use crate::frontend::names::Name;
 use super::{ast::{Expr, Literal, PrintArg, Type}};
 
 /// A variable declared by a [`IRNode::VarDecl`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub struct Local {
     pub name: Name,
     pub ty: Type,
@@ -14,7 +14,7 @@ pub struct Local {
 }
 
 /// What a global that starts with constants holds at first (see `Local::data`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub enum Data {
     /// its first bytes (the rest are 0)
     Bytes(Vec<u8>),
@@ -22,7 +22,7 @@ pub enum Data {
     /// its start, or with no name, the number itself (a short string's value); the rest are 0
     Addresses(Vec<(Name, i64)>),
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub enum IRNode {
     Function {
         name: Name,

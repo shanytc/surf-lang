@@ -312,7 +312,7 @@ fn parts_loop(out: &mut Vec<super::ir::IRNode>) -> Option<()> {
 /// loop, and made empty where it was declared (`RESET`), so the place its bytes took is used
 /// again, not freed and made anew each round. Not in a function with lambdas (a lambda made in
 /// the loop may keep the round's variable), nor for a variable whose address is taken.
-pub fn reused(nodes: Vec<super::ir::IRNode>, defs: &super::structs::Defs) -> Vec<super::ir::IRNode> {
+pub fn reused(nodes: Vec<super::ir::IRNode>, defs: &super::structs::Defs, known: &mut super::types::Known) -> Vec<super::ir::IRNode> {
     use super::ast::{Expr, Literal};
     use super::ir::IRNode;
     // (whether a body has an empty string at all: most have none, and the types aren't needed)
@@ -336,7 +336,7 @@ pub fn reused(nodes: Vec<super::ir::IRNode>, defs: &super::structs::Defs) -> Vec
     if !crate::fast::any(&nodes, |n| matches!(n, IRNode::Function { name, body, .. } if wanted(name, body))) {
         return nodes;
     }
-    let types = super::types::Types::infer_with(&nodes, crate::fast::HashMap::default(), defs);
+    let types = known.types(&nodes, defs);
     fn closures(body: &[IRNode]) -> bool {
         let mut found = false;
         super::optimize::visit(body, &mut |_| {}, &mut |e| found |= matches!(e, Expr::Call { name, .. } if name == super::structs::CLOSURE));
@@ -403,7 +403,7 @@ pub fn reused(nodes: Vec<super::ir::IRNode>, defs: &super::structs::Defs) -> Vec
         .map(|node| match node {
             IRNode::Function { name, params, return_type, body } if wanted(&name, &body) => {
                 let whole = body.clone();
-                IRNode::Function { name, params, return_type, body: through(body, &types, &whole) }
+                IRNode::Function { name, params, return_type, body: through(body, types, &whole) }
             }
             other => other,
         })

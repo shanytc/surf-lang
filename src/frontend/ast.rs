@@ -13,6 +13,12 @@ impl<T: std::fmt::Debug> std::fmt::Debug for Part<T> {
     }
 }
 
+impl<T: std::hash::Hash> std::hash::Hash for Part<T> {
+    fn hash<H: std::hash::Hasher>(&self, hasher: &mut H) {
+        self.0.hash(hasher);
+    }
+}
+
 impl<T: Clone> Part<T> {
     pub fn new(whole: T) -> Self {
         Part(Arc::new(whole))
@@ -58,8 +64,21 @@ pub enum Literal {
     Char(u32),
 }
 
+// (a float by its bits)
+impl std::hash::Hash for Literal {
+    fn hash<H: std::hash::Hasher>(&self, hasher: &mut H) {
+        std::mem::discriminant(self).hash(hasher);
+        match self {
+            Literal::Int(n) => n.hash(hasher),
+            Literal::Float(x) => x.to_bits().hash(hasher),
+            Literal::String(text) => text.hash(hasher),
+            Literal::Char(c) => c.hash(hasher),
+        }
+    }
+}
+
 /// Whether a struct literal is made by `new`, and so maybe on the heap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Heap {
     /// not by `new`: a value
     No,
@@ -70,7 +89,7 @@ pub enum Heap {
     Yes,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub enum Expr {
     Literal(Literal),           //  5 or 3.14 or "abc"
     Variable(Name),           //  x
@@ -171,14 +190,14 @@ pub enum Expr {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub enum PrintArg {
     Literal(Literal),
     Variable(Name),
     Expr(Expr),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub enum Type {
     Int,
     Float,

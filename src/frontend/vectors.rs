@@ -20,7 +20,7 @@
 
 use crate::frontend::names::Name;
 use super::structs::Defs;
-use super::types::{Ty, Types};
+use super::types::{Known, Ty, Types};
 use super::PrintArg;
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::HashMap;
@@ -342,10 +342,11 @@ struct Expand<'t> {
 
 /// The program `nodes` (with functions `functions` and structs `defs`) with its vectors turned into
 /// arrays, and what's done with them into calls of functions made for it.
-pub fn expand(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs) -> (Vec<IRNode>, Functions, Defs) {
+pub fn expand(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, known: &mut Known) -> (Vec<IRNode>, Functions, Defs) {
     if !used(&nodes, defs) {
         return (nodes, functions.clone(), defs.clone());
     }
+    known.forget();
     let types = Types::infer_with(&nodes, HashMap::default(), defs);
     let mut x = Expand { types: &types, functions: functions.clone(), made: Vec::new(), sites: 0 };
     for (_, (params, result)) in x.functions.iter_mut() {

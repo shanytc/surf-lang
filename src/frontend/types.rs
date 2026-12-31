@@ -12,7 +12,7 @@
 //! compares values with the types written for them.
 
 use super::structs::{self, Defs, Method, MethodSig, TraitDef};
-use super::{Expr, Heap, IRNode, Literal, Part, PrintArg, Token, Type};
+use super::{Expr, Heap, IRNode, Literal, Local, Part, PrintArg, Token, Type};
 use super::names::{Name, kept, kept_list};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::{HashMap, HashSet};
@@ -672,6 +672,77 @@ struct Visits {
 /// How many functions are worth a thread of their own (see `fast::threads`).
 const LEAST: usize = 200;
 
+/// Whether `node` is a lambda's function.
+fn is_lambda(node: &IRNode) -> bool {
+    matches!(node, IRNode::Function { name, .. } if name.starts_with("__sf_lambda"))
+}
+
+/// The types of a program that's changed step by step, kept from one step to the next: only what a step changed is looked at
+/// again.
+#[derive(Default)]
+pub struct Known {
+    found: Option<(Types, Marks)>,
+}
+
+/// What a program was as its types were worked out: a number for each function, and one for its globals, that's another if
+/// anything in it is.
+struct Marks {
+    functions: HashMap<Name, u64>,
+    globals: u64,
+}
+
+impl Marks {
+    fn of(nodes: &[IRNode]) -> Marks {
+        use std::hash::{Hash, Hasher};
+        let found = crate::fast::parts(nodes, |part| {
+            let mark = |n: &IRNode| {
+                let mut hasher = crate::fast::Fast::default();
+                n.hash(&mut hasher);
+                (if let IRNode::Function { name, .. } = n { Some(*name) } else { None }, hasher.finish())
+            };
+            part.iter().map(mark).collect::<Vec<_>>()
+        });
+        let mut marks = Marks { functions: HashMap::default(), globals: 0 };
+        marks.functions.reserve(nodes.len());
+        for (name, mark) in found.into_iter().flatten() {
+            match name {
+                Some(name) => _ = marks.functions.insert(name, mark),
+                None => marks.globals = marks.globals.rotate_left(5) ^ mark,
+            }
+        }
+        marks
+    }
+}
+
+impl Known {
+    /// The types of the program, `nodes` as it is now, for several threads to have.
+    pub fn types(&mut self, nodes: &[IRNode], defs: &Defs) -> &Types {
+        let marks = Marks::of(nodes);
+        let after = self.found.take().and_then(|(types, before)| types.after(nodes, defs, &before, &marks));
+        #[cfg(debug_assertions)]
+        if let Some(after) = &after {
+            after.is_as(&Types::infer_with(nodes, HashMap::default(), defs));
+        }
+        let types = after.unwrap_or_else(|| {
+            let mut types = Types::infer_with(nodes, HashMap::default(), defs);
+            types.share();
+            types
+        });
+        &self.found.insert((types, marks)).0
+    }
+
+    /// The program is another from here on, with other types.
+    pub fn forget(&mut self) {
+        self.found = None;
+    }
+
+    /// `types`, the last time they're asked for.
+    pub fn last(mut self, nodes: &[IRNode], defs: &Defs) -> Types {
+        self.types(nodes, defs);
+        self.found.expect("just worked out").0
+    }
+}
+
 /// See `Types::outer`.
 #[derive(Debug, Default)]
 struct Outer {
@@ -800,53 +871,8 @@ impl Types {
             }
         }
 
-        let autos: Vec<(Name, Expr)> = t.autos.iter().map(|(v, e)| (v.clone(), e.clone())).collect();
-        // first what addresses, declarations, calls and assignments say; then, for the pointers
-        // still to anything, what's stored through them
-        // (a function is looked at again only if that may find something: see `Visits`)
-        let names: HashSet<&str> = nodes.iter().filter_map(|n| match n { IRNode::Function { name, .. } => Some(name.as_str()), _ => None }).collect();
-        let alone = !names.iter().any(|n| n.starts_with("__sf_lambda"));
-        // (the runtime's own functions, whose types are all written, have nothing to learn from others, nor of the
-        // program's lambdas: each is looked at on its own whatever else is found)
-        let own: Vec<bool> = nodes.iter().map(|n| matches!(n, IRNode::Function { name, .. } if super::runtime::is_runtime(name) && super::runtime::written(name))).collect();
-        let mut visits = vec![Visits::default(); nodes.len()];
-        for hints in [false, true] {
-            t.hints = hints;
-            for _ in 0..64 {
-                t.changed = false;
-                for (var, init) in &autos {
-                    let ty = t.of(init);
-                    t.set(var, ty);
-                }
-                for ((n, visit), own) in nodes.iter().zip(&mut visits).zip(&own) {
-                    match n {
-                        IRNode::Function { name, body, .. } => {
-                            if visit.done && (*own || visit.shared == t.found_shared) && !(hints && visit.hintable) {
-                                continue;
-                            }
-                            t.current = (alone || *own).then(|| name.clone());
-                            t.found_here = false;
-                            t.unsure = false;
-                            t.asked.borrow_mut().clear();
-                            t.hintable.set(false);
-                            visit.shared = t.found_shared;
-                            for stmt in body {
-                                t.stmt(name, stmt);
-                            }
-                            // (once is enough if what it says of each variable was found before any other asked)
-                            let done = !t.found_here || t.current.is_some() && !t.unsure;
-                            *visit = Visits { done, hintable: !hints && t.hintable.get(), ..*visit };
-                            t.current = None;
-                        }
-                        IRNode::VarDecl(_) => t.stmt("", n),
-                        _ => {}
-                    }
-                }
-                if !t.changed {
-                    break;
-                }
-            }
-        }
+        let alone = !nodes.iter().any(|n| is_lambda(n));
+        t.look(nodes, alone);
         if let Some(tied) = &tied
             && !t.apart(all, tied)
         {
@@ -854,6 +880,178 @@ impl Types {
         }
         t.finish_fields();
         Some(t)
+    }
+
+    /// Whether these are what `anew` are, worked out from nothing.
+    #[cfg(debug_assertions)]
+    fn is_as(&self, anew: &Types) {
+        for (var, ty) in anew.vars.iter().chain(anew.outer.iter().flat_map(|o| &o.vars)) {
+            assert!(self.var_now(var) == *ty, "internal error: `{var}` is a {:?}, not a {ty:?}", self.var_now(var));
+            assert!(self.is_fixed(var) == anew.is_fixed(var), "internal error: whether the type of `{var}` is written");
+        }
+        for (name, ty) in &*anew.returns {
+            assert!(self.returns.get(name) == Some(ty), "internal error: `{name}` gives a {ty:?}");
+        }
+        assert!(self.returns.len() == anew.returns.len() && self.params == anew.params && self.fixed_returns == anew.fixed_returns && self.fields == anew.fields, "internal error: other functions or fields");
+        assert!(self.vectors == anew.vectors && self.defs.vectors == anew.defs.vectors, "internal error: vectors");
+        let sorted = |t: &Types| {
+            let mut all: Vec<Name> = t.hinted.iter().chain(&t.new_maps).chain(&t.new_sets).chain(t.new_generics.keys()).copied().collect();
+            all.sort();
+            all
+        };
+        let (own, others) = (sorted(self), sorted(anew));
+        assert!(others.iter().all(|name| own.contains(name)), "internal error: {own:?}, not {others:?}");
+    }
+
+    /// Look at `nodes` until no look finds more. `alone`: the program has no lambdas, whose variables others see.
+    fn look(&mut self, nodes: &[&IRNode], alone: bool) {
+        let autos: Vec<(Name, Expr)> = self.autos.iter().map(|(v, e)| (v.clone(), e.clone())).collect();
+        // first what addresses, declarations, calls and assignments say; then, for the pointers
+        // still to anything, what's stored through them
+        // (a function is looked at again only if that may find something: see `Visits`)
+        // (the runtime's own functions, whose types are all written, have nothing to learn from others, nor of the
+        // program's lambdas: each is looked at on its own whatever else is found)
+        let own: Vec<bool> = nodes.iter().map(|n| matches!(n, IRNode::Function { name, .. } if super::runtime::is_runtime(name) && super::runtime::written(name))).collect();
+        let mut visits = vec![Visits::default(); nodes.len()];
+        for hints in [false, true] {
+            self.hints = hints;
+            for _ in 0..64 {
+                self.changed = false;
+                for (var, init) in &autos {
+                    let ty = self.of(init);
+                    self.set(var, ty);
+                }
+                for ((n, visit), own) in nodes.iter().zip(&mut visits).zip(&own) {
+                    match n {
+                        IRNode::Function { name, body, .. } => {
+                            if visit.done && (*own || visit.shared == self.found_shared) && !(hints && visit.hintable) {
+                                continue;
+                            }
+                            self.current = (alone || *own).then(|| name.clone());
+                            self.found_here = false;
+                            self.unsure = false;
+                            self.asked.borrow_mut().clear();
+                            self.hintable.set(false);
+                            visit.shared = self.found_shared;
+                            for stmt in body {
+                                self.stmt(name, stmt);
+                            }
+                            // (once is enough if what it says of each variable was found before any other asked)
+                            let done = !self.found_here || self.current.is_some() && !self.unsure;
+                            *visit = Visits { done, hintable: !hints && self.hintable.get(), ..*visit };
+                            self.current = None;
+                        }
+                        IRNode::VarDecl(_) => self.stmt("", n),
+                        _ => {}
+                    }
+                }
+                if !self.changed {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// These types for the program `nodes`, some of whose functions are other than they were when these were worked out: those
+    /// are looked at again, and no others. `None` if that isn't all there is to do: if one says another thing than before of
+    /// what others see, or so many are that it's done sooner on several threads.
+    fn after(mut self, nodes: &[IRNode], defs: &Defs, before: &Marks, now: &Marks) -> Option<Types> {
+        if before.globals != now.globals {
+            return None;
+        }
+        let changed: Vec<&IRNode> = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if before.functions.get(name) != now.functions.get(name))).collect();
+        if changed.len() > LEAST {
+            return None;
+        }
+        // (what's known, all in one place, which nothing found from here on changes)
+        let mut outer = self.outer.take().map_or_else(Outer::default, |all| Arc::try_unwrap(all).unwrap_or_else(|all| Outer { vars: all.vars.clone(), fixed: all.fixed.clone() }));
+        outer.vars.extend(self.vars.drain());
+        outer.fixed.extend(self.fixed.drain());
+        self.made.borrow_mut().clear();
+        self.known.borrow_mut().clear();
+        let vectors = self.defs.vectors;
+        self.defs = Arc::new(Defs { vectors, ..defs.clone() });
+        for gone in before.functions.keys().filter(|name| !now.functions.contains_key(*name)) {
+            Arc::make_mut(&mut self.params).remove(gone);
+            Arc::make_mut(&mut self.returns).remove(gone);
+            Arc::make_mut(&mut self.fixed_returns).remove(gone);
+        }
+        for node in &changed {
+            let IRNode::Function { name, params, return_type, .. } = node else { continue };
+            let mut scoped = Vec::with_capacity(params.len());
+            for (param, declared) in params {
+                let (var, ty) = (Name::from([name, "_", param, VAR_NAME_EXTENSION].concat()), Ty::from_declared(declared));
+                let whole = !declared.has_holes();
+                match outer.vars.get(&var) {
+                    Some(known) if whole && *known != ty => return None,
+                    Some(_) => {}
+                    None if ty != Ty::Unknown => _ = outer.vars.insert(var, ty),
+                    None => {}
+                }
+                if whole {
+                    outer.fixed.insert(var);
+                }
+                scoped.push(var);
+            }
+            let (gives, whole) = (Ty::from_declared(return_type), !return_type.has_holes());
+            match self.returns.get(name) {
+                Some(known) if whole && *known != gives => return None,
+                Some(_) => {}
+                None => _ = Arc::make_mut(&mut self.returns).insert(*name, gives),
+            }
+            if whole && !self.fixed_returns.contains(name) {
+                Arc::make_mut(&mut self.fixed_returns).insert(*name);
+            }
+            if self.params.get(name) != Some(&scoped) {
+                Arc::make_mut(&mut self.params).insert(*name, scoped);
+            }
+        }
+        // (their own variables may be of other types now: a list of a text's words that's the text itself, as a loop makes each
+        // when it comes to it. But one that others see too, a lambda or a copy with the names of what it's a copy of, isn't)
+        let alone = !nodes.iter().any(is_lambda);
+        let mut seen: Vec<(Name, Ty)> = Vec::new();
+        for node in &changed {
+            let IRNode::Function { name, body, .. } = node else { continue };
+            let own = alone && super::known::copied(name).is_none();
+            super::optimize::visit(
+                body,
+                &mut |n| {
+                    let IRNode::VarDecl(locals) = n else { return };
+                    for Local { name: var, .. } in locals {
+                        if let Some(ty) = outer.vars.remove(var).filter(|_| !own) {
+                            seen.push((*var, ty));
+                        }
+                        outer.fixed.remove(var);
+                        self.hinted.remove(var);
+                        self.new_maps.remove(var);
+                        self.new_sets.remove(var);
+                        self.new_generics.remove(var);
+                    }
+                },
+                &mut |_| {},
+            );
+        }
+        self.outer = Some(Arc::new(outer));
+        for node in &changed {
+            if let IRNode::Function { body, .. } = node {
+                self.declare_locals(body);
+            }
+        }
+        let (returns, fields) = (self.returns.clone(), self.fields.clone());
+        self.look(&changed, alone);
+        let mut outer = Arc::try_unwrap(self.outer.take()?).ok()?;
+        if seen.iter().any(|(var, ty)| self.vars.get(var) != Some(ty)) {
+            return None;
+        }
+        let same = |(var, ty): (&Name, &Ty)| outer.vars.get(var).is_none_or(|known| known == ty);
+        if !self.vars.iter().all(same) || !Arc::ptr_eq(&returns, &self.returns) && returns != self.returns || fields != self.fields {
+            return None;
+        }
+        outer.vars.extend(self.vars.drain());
+        outer.fixed.extend(self.fixed.drain());
+        self.outer = Some(Arc::new(outer));
+        self.finish_fields();
+        Some(self)
     }
 
     /// Which of the program's functions may say something of what others see, or learn it from them: lambdas and those they're

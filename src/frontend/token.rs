@@ -1,6 +1,6 @@
 use super::names::Name;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub enum Token {
     Identifier(Name),
     StringLiteral(Name),

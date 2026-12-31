@@ -10,10 +10,9 @@
 
 use crate::frontend::names::Name;
 use super::structs::Defs;
-use super::types::{Ty, Types};
+use super::types::{Known, Ty, Types};
 use super::{Expr, IRNode, Part, PrintArg, Token};
 use crate::shared::VAR_NAME_EXTENSION;
-use crate::fast::HashMap;
 
 /// Each operator: its token, Python's method, Rust's trait and method.
 const OPERATORS: [(Token, &str, &str, &str); 19] = [
@@ -361,13 +360,12 @@ pub fn shown(method: &str) -> String {
 
 /// The program `nodes` with every operator of a struct the call of its method (see the module's
 /// documentation); as it is if no struct has one.
-pub fn expand(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
+pub fn expand(mut nodes: Vec<IRNode>, defs: &Defs, known: &mut Known) -> Vec<IRNode> {
     if !used(defs) {
         return nodes;
     }
-    let mut types = Types::infer_with(&nodes, HashMap::default(), defs);
-    types.share();
-    super::optimize::on_threads(&mut nodes, &types, |types, part| {
+    let types = known.types(&nodes, defs);
+    super::optimize::on_threads(&mut nodes, types, |types, part| {
         for node in part {
             if let IRNode::Function { name, body, .. } = node {
                 *body = Expand { types, defs, func: name.clone(), kept: 0 }.nodes(body);

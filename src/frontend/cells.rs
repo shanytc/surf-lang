@@ -21,12 +21,12 @@ use crate::fast::{HashMap, HashSet};
 
 use super::optimize::{children, children_mut, visit};
 use super::structs::{self, Defs};
-use super::types::{Ty, Types};
+use super::types::{Known, Ty, Types};
 use super::{Expr, IRNode, Local, Part, PrintArg, Token, Type};
 
 /// `nodes` (the program as written) with each shared variable made a cell.
-pub fn share(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
-    let mut nodes = bind(nodes, defs);
+pub fn share(nodes: Vec<IRNode>, defs: &Defs, known: &mut Known) -> Vec<IRNode> {
+    let mut nodes = bind(nodes, defs, known);
     // (a lambda is a function of its own, see `Parser::lifted`)
     if !nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if name.starts_with("__sf_lambda"))) {
         return nodes;
@@ -44,11 +44,11 @@ pub fn share(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     if captured.is_empty() {
         return nodes;
     }
-    let types = Types::infer_with(&nodes, HashMap::default(), defs);
+    let types = known.types(&nodes, defs);
     let mut shared = HashSet::default();
     for node in &nodes {
         if let IRNode::Function { body, .. } = node {
-            changed(body, &captured, &types, &mut shared);
+            changed(body, &captured, types, &mut shared);
         }
     }
     if shared.is_empty() {
@@ -78,7 +78,7 @@ pub fn share(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
 /// `nodes` with each method taken as a value (`let f = counter.add;`, a method's name where a
 /// field would be) made a lambda that calls it: `|a| counter.add(a)`, which captures `counter`
 /// (and so shares it, as any lambda that calls a method of a captured struct does).
-fn bind(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
+fn bind(mut nodes: Vec<IRNode>, defs: &Defs, known: &mut Known) -> Vec<IRNode> {
     let methods: HashSet<&Name> = defs.methods.keys().map(|(_, method)| method).collect();
     if methods.is_empty() {
         return nodes;
@@ -95,7 +95,7 @@ fn bind(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     if !any {
         return nodes;
     }
-    let types = Types::infer_with(&nodes, HashMap::default(), defs);
+    let types = known.types(&nodes, defs);
     let mut made = Vec::new();
     fn in_expr(e: &mut Expr, types: &Types, defs: &Defs, made: &mut Vec<IRNode>) {
         for inner in children_mut(e) {

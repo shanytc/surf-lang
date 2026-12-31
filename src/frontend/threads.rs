@@ -7,12 +7,11 @@
 //! lock while it prints, so what two threads print never mixes within one `print`. A program
 //! without threads is made exactly as it would be without this.
 
-use crate::fast::HashMap;
 
 use super::names::Name;
 use super::optimize::children_mut;
 use super::structs::Defs;
-use super::types::Types;
+use super::types::{Known, Types};
 use super::{Expr, IRNode, Local, Part, Token, Type};
 
 /// The function of `threads.sf` that starts a thread: a program that has it starts threads.
@@ -112,7 +111,7 @@ fn in_expr(e: &mut Expr) {
 /// `for v := range ch`: see `Parser::for_each`) made one that receives each value until the
 /// channel is closed and empty; and Go's `for i := range xs` through anything else giving the
 /// index (see `parser::GO_RANGE`).
-pub fn channel_loops(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
+pub fn channel_loops(nodes: Vec<IRNode>, defs: &Defs, known: &mut Known) -> Vec<IRNode> {
     let marked = crate::fast::any(&nodes, |n| {
         let mut marked = false;
         super::optimize::visit(std::slice::from_ref(n), &mut |_| {}, &mut |e| {
@@ -123,14 +122,14 @@ pub fn channel_loops(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     if !marked && !defs.structs.iter().any(|s| s.name.starts_with("Channel<")) {
         return nodes;
     }
-    let types = Types::infer_with(&nodes, HashMap::default(), defs);
+    let types = known.types(&nodes, defs);
     nodes
         .into_iter()
         .map(|node| match node {
             IRNode::Function { name, params, return_type, body } => {
-                let mut body = cpp_loops(through(body, &types), &types);
+                let mut body = cpp_loops(through(body, types), types);
                 // Go's `len(ch)`: how many values it holds
-                super::cells::exprs_mut(&mut body, &mut |e| channel_len(e, &types));
+                super::cells::exprs_mut(&mut body, &mut |e| channel_len(e, types));
                 IRNode::Function { name, params, return_type, body }
             }
             other => other,

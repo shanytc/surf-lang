@@ -16,14 +16,13 @@
 //! `a = a | b`) changes `a` itself, as Python's does (`a.update(b)`).
 
 use crate::frontend::names::Name;
-use crate::fast::HashMap;
 
 use super::ast::{Expr, Literal, Part, Type};
 use super::ir::IRNode;
 use super::optimize::children_mut;
 use super::structs::Defs;
 use super::token::Token;
-use super::types::{MethodTarget, Ty, Types};
+use super::types::{Known, MethodTarget, Ty, Types};
 use super::Local;
 
 /// A map written out, `{k1: v1, k2: v2}`: `#map(k1, v1, k2, v2)` (see `Parser::map_literal`).
@@ -89,14 +88,13 @@ impl Ctx<'_> {
 }
 
 /// Program `nodes` with the brackets of its maps made calls of their methods.
-pub fn brackets(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
+pub fn brackets(mut nodes: Vec<IRNode>, defs: &Defs, known: &mut Known) -> Vec<IRNode> {
     // (lists too, for their `==`)
     if !defs.structs.iter().any(|s| s.name.starts_with("Map<") || s.name.starts_with("Set<") || s.name.starts_with("List<") || super::tuples::size(&s.name).is_some()) && defs.says.is_empty() {
         return nodes;
     }
-    let mut types = Types::infer_with(&nodes, HashMap::default(), defs);
-    types.share();
-    super::optimize::on_threads(&mut nodes, &types, |types, part| {
+    let types = known.types(&nodes, defs);
+    super::optimize::on_threads(&mut nodes, types, |types, part| {
         for node in part {
             if let IRNode::Function { name, return_type, body, .. } = node {
                 let mut ctx = Ctx { types, returns: Ty::from_declared(return_type), before: Vec::new(), function: name.clone(), made: 0 };

@@ -13,14 +13,14 @@
 
 use crate::frontend::names::Name;
 use std::cell::RefCell;
-use crate::fast::{HashMap, HashSet};
+use crate::fast::HashSet;
 
 use super::ast::{Expr, Literal, Part};
 use super::ir::IRNode;
 use super::optimize::children_mut;
 use super::structs::Defs;
 use super::token::Token;
-use super::types::{Ty, Types};
+use super::types::{Known, Ty, Types};
 
 /// numpy's brackets with a comma or a step: `m[i, j]` is `m.#index(i, j)` (see `Parser::index`).
 pub const INDEX: &str = "#index";
@@ -92,12 +92,12 @@ pub static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 
 /// Program `nodes` with the brackets of its matrices and vectors made calls of their methods, and those of a
 /// string's or list's slice with a step.
-pub fn brackets(nodes: Vec<IRNode>, defs: &Defs) -> (Vec<IRNode>, Brackets) {
+pub fn brackets(nodes: Vec<IRNode>, defs: &Defs, known: &mut Known) -> (Vec<IRNode>, Brackets) {
     if !defs.structs.iter().any(|s| s.name.starts_with("Vector<") || s.name.starts_with("Matrix<")) && !SEEN.load(std::sync::atomic::Ordering::Relaxed) {
         return (nodes, Brackets::default());
     }
-    let types = Types::infer_with(&nodes, HashMap::default(), defs);
-    let ctx = Ctx { types: &types, defs, rows: RefCell::new(HashSet::default()) };
+    let types = known.types(&nodes, defs);
+    let ctx = Ctx { types, defs, rows: RefCell::new(HashSet::default()) };
     let mut shared = HashSet::default();
     super::optimize::visit(&nodes, &mut |_| {}, &mut |e| {
         if let Expr::Variable(v) = e

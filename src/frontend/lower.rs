@@ -386,36 +386,36 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
     // they take and give: put aside, as working out what's in them again for each step takes longer than the
     // program's own)
     let (nodes, aside) = runtime_aside(nodes);
-    let nodes = super::threads::channel_loops(nodes, defs);
+    let mut known = super::types::Known::default();
+    let nodes = super::threads::channel_loops(nodes, defs, &mut known);
     crate::fast::done("lowering: channels");
     // (a matrix's `m[i, j]` and a vector's `v[i]` calls of their methods, see `matrices`)
-    let (nodes, matrices) = super::matrices::brackets(nodes, defs);
+    let (nodes, matrices) = super::matrices::brackets(nodes, defs, &mut known);
     // (a map's `m[k]` a call of its method, see `maps`)
-    let nodes = super::maps::brackets(nodes, defs);
+    let nodes = super::maps::brackets(nodes, defs, &mut known);
     // (a loop through a variable nothing changes goes through it, not a copy)
     let nodes = loop_views(nodes, &matrices.shared);
     // (an array of numbers or tuples written in the code that's only read: the program's data)
     let nodes = constant_arrays(nodes, defs);
     crate::fast::done("lowering: brackets, views, constant arrays");
     // (a string variable a loop's rounds each start empty kept from round to round, see `strings`)
-    let nodes = super::strings::reused(nodes, defs);
+    let nodes = super::strings::reused(nodes, defs, &mut known);
     // (a loop through a text's words, lines or parts makes each as it's come to, see `strings`)
     let nodes = super::strings::part_loops(nodes);
     crate::fast::done("lowering: strings");
-    let nodes = runtime_back(super::operators::expand(nodes, defs), aside);
-    let (nodes, mut functions, mut defs) = super::vectors::expand(nodes, functions, defs);
+    let nodes = runtime_back(super::operators::expand(nodes, defs, &mut known), aside);
+    let (nodes, mut functions, mut defs) = super::vectors::expand(nodes, functions, defs, &mut known);
     crate::fast::done("lowering: operators, vectors");
     // (a loop's rows of a matrix are new vectors, its own: see `matrices::Brackets::rows`)
     defs.borrowed.retain(|v| !matrices.rows.contains(v));
     // (a variable shared by a function and its lambdas lives in a cell from here on)
-    let nodes = super::cells::share(nodes, &defs);
+    let nodes = super::cells::share(nodes, &defs, &mut known);
     crate::fast::done("lowering: cells");
     // (a function given a lambda calls that itself, in a copy of its own)
     let nodes = super::known::copies(nodes, &mut functions, &mut defs, copies);
     crate::fast::done("lowering: copies for functions");
     let (functions, defs) = (&functions, &defs);
-    let mut types = Types::infer_with(&nodes, HashMap::default(), defs);
-    types.share();
+    let types = known.last(&nodes, defs);
     crate::fast::done("lowering: types found");
     crate::incremental::settle_types(&nodes, &types);
     crate::fast::done("lowering: types kept");
