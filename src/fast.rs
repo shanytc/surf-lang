@@ -204,7 +204,9 @@ unsafe impl GlobalAlloc for Blocks {
 /// milliseconds since the last one, and the memory taken so far.
 pub fn done(what: &str) {
     static LAST: OnceLock<Option<Mutex<std::time::Instant>>> = OnceLock::new();
-    if let Some(last) = LAST.get_or_init(|| std::env::var_os("SURF_TIMES").map(|_| Mutex::new(std::time::Instant::now()))) {
+    if let Some(last) = LAST.get_or_init(|| std::env::var_os("SURF_TIMES").map(|_| Mutex::new(std::time::Instant::now())))
+        && !crate::practice::is_here()
+    {
         let mut last = last.lock().unwrap();
         let now = std::time::Instant::now();
         eprintln!("{:9.2} ms {what} ({} MB)", (now - *last).as_secs_f64() * 1000.0, TAKEN.load(Ordering::Relaxed) >> 20);
@@ -449,6 +451,16 @@ pub fn aside<T: Send + 'static>(value: T, items: usize) {
     }
 }
 
+/// `work` done beside all else, which nothing waits for: on another thread, and that one only.
+pub fn alone(work: impl FnOnce() + Send + 'static) {
+    let work = Box::new(move || {
+        let was = SHARE.replace(1);
+        let _ = catch_unwind(AssertUnwindSafe(work));
+        SHARE.set(was);
+    });
+    give(std::iter::once(Task::Own { id: 0, work }));
+}
+
 /// Where what's done on another thread puts what it gives.
 struct Given<R> {
     result: Mutex<Option<std::thread::Result<R>>>,
@@ -502,7 +514,8 @@ fn later<'s, R: Send + 's>(share: usize, work: impl FnOnce() -> R + Send + 's) -
 
 /// `work` begun now, on a thread of its own if there are any for it, for what needs it later.
 pub fn begin<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> Later<'static, R> {
-    let (task, later) = later(0, work);
+    // (begun by what has one thread, it has that)
+    let (task, later) = later(if SHARE.get() == 1 { 1 } else { 0 }, work);
     if threads(usize::MAX, 1) > 1 { give(std::iter::once(Task::Own { id: later.id(), work: task })) } else { task() }
     later
 }

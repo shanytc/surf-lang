@@ -15,6 +15,7 @@ use std::sync::RwLock;
 
 use crate::fast::{HashMap, HashSet};
 use crate::frontend::names::Name;
+use crate::practice::of;
 use crate::frontend::types::{Ty, Types};
 use crate::frontend::{Expr, IRNode, Token, Type};
 
@@ -141,7 +142,8 @@ enum Mode {
     Given(Box<Given>, bool),
 }
 
-static MODE: RwLock<Mode> = RwLock::new(Mode::Off);
+/// (of the program at hand: see `practice::of`)
+static MODE: [RwLock<Mode>; 2] = [const { RwLock::new(Mode::Off) }; 2];
 
 /// Whose code is in whose (or was looked at to make it), as made in each way: the functions' names, and theirs.
 type Looks = HashMap<(usize, usize), Vec<(Name, BTreeSet<Name>)>>;
@@ -156,12 +158,12 @@ pub fn looks(way: (usize, usize), all: Vec<(Name, BTreeSet<Name>)>) {
 
 /// Whether a program is being made from a record.
 pub fn is_given() -> bool {
-    matches!(&*MODE.read().unwrap(), Mode::Given(..))
+    matches!(&*of(&MODE).read().unwrap(), Mode::Given(..))
 }
 
 /// The functions the program has once it's optimized: another's calls may all have its code in their place.
 pub fn left(nodes: &[IRNode]) {
-    if let Mode::Kept(facts, ..) = &mut *MODE.write().unwrap() {
+    if let Mode::Kept(facts, ..) = &mut *of(&MODE).write().unwrap() {
         facts.insert("left".to_string(), nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some((name.to_string(), String::new())) } else { None }).collect());
     }
 }
@@ -186,12 +188,12 @@ pub fn aside<T>(work: impl FnOnce() -> T) -> T {
 }
 
 fn is_off() -> bool {
-    ASIDE.load(std::sync::atomic::Ordering::Relaxed) || matches!(*MODE.read().unwrap(), Mode::Off)
+    ASIDE.load(std::sync::atomic::Ordering::Relaxed) || matches!(*of(&MODE).read().unwrap(), Mode::Off)
 }
 
 /// Start to keep the facts and files of a build.
 pub fn keep() {
-    *MODE.write().unwrap() = Mode::Kept(Facts::default(), Vec::new(), Vec::new());
+    *of(&MODE).write().unwrap() = Mode::Kept(Facts::default(), Vec::new(), Vec::new());
 }
 
 /// A file as the parser had it: the name shown, and its functions (see `written`).
@@ -199,7 +201,7 @@ pub type Found = (String, Vec<(String, usize, usize, usize)>);
 
 /// What the parser found: where each function is written, and the program's variables.
 pub fn parsed<'n>(sources: &crate::diagnostics::Sources, written: &[(Name, usize, usize, usize)], globals: impl Iterator<Item = &'n Name>) {
-    if let Mode::Kept(facts, _, found) = &mut *MODE.write().unwrap() {
+    if let Mode::Kept(facts, _, found) = &mut *of(&MODE).write().unwrap() {
         *found = sources.files.iter().map(|f| (f.name.clone(), Vec::new())).collect();
         for (name, at, open, end) in written {
             if let Some(i) = sources.files.iter().position(|f| (f.start..f.end).contains(at)) {
@@ -220,7 +222,7 @@ pub fn parsed<'n>(sources: &crate::diagnostics::Sources, written: &[(Name, usize
 
 /// What was kept since `keep`.
 pub fn kept() -> Option<(Facts, Vec<(String, PathBuf)>, Vec<Found>)> {
-    match std::mem::take(&mut *MODE.write().unwrap()) {
+    match std::mem::take(&mut *of(&MODE).write().unwrap()) {
         Mode::Kept(facts, files, found) => Some((facts, files, found)),
         _ => None,
     }
@@ -228,7 +230,7 @@ pub fn kept() -> Option<(Facts, Vec<(String, PathBuf)>, Vec<Found>)> {
 
 /// The functions that are made though nothing in the small program calls them.
 pub fn roots() -> Vec<String> {
-    match &*MODE.read().unwrap() {
+    match &*of(&MODE).read().unwrap() {
         Mode::Given(given, _) => given.made.iter().cloned().collect(),
         _ => Vec::new(),
     }
@@ -238,7 +240,7 @@ pub fn roots() -> Vec<String> {
 /// of a function made again it must be the same (others' code was made knowing it); of the others, the small
 /// program may not show it all. `more`: the small program may only say what the record does.
 fn settle_all(what: &str, now: BTreeMap<String, String>, more: bool) -> BTreeMap<String, String> {
-    let mut mode = MODE.write().unwrap();
+    let mut mode = of(&MODE).write().unwrap();
     match &mut *mode {
         Mode::Off => now,
         Mode::Kept(facts, ..) => {
@@ -308,7 +310,7 @@ pub fn settle_bits(what: &str, now: u64) -> u64 {
     if is_off() {
         return now;
     }
-    let mut mode = MODE.write().unwrap();
+    let mut mode = of(&MODE).write().unwrap();
     match &mut *mode {
         Mode::Off => now,
         Mode::Kept(facts, ..) => {
@@ -332,7 +334,7 @@ pub fn settle_flag(what: &str, now: bool) -> bool {
 
 /// Whether function `name` is in a small program without its body.
 pub fn is_stub(name: &str) -> bool {
-    matches!(&*MODE.read().unwrap(), Mode::Given(given, _) if given.stubs.contains(name))
+    matches!(&*of(&MODE).read().unwrap(), Mode::Given(given, _) if given.stubs.contains(name))
 }
 
 /// Whether what's made of a function of program `nodes` may hang on all of its callers: nothing is built again from a
@@ -347,7 +349,7 @@ pub fn is_alone(nodes: &[crate::frontend::IRNode]) -> bool {
             _ => 0,
         }).sum()
     }
-    let mut mode = MODE.write().unwrap();
+    let mut mode = of(&MODE).write().unwrap();
     if matches!(&*mode, Mode::Kept(..)) && std::env::var_os("SURF_RECORD").is_none() && count(nodes) < 6000 {
         *mode = Mode::Off;
     }
@@ -357,7 +359,7 @@ pub fn is_alone(nodes: &[crate::frontend::IRNode]) -> bool {
 /// Whether a program with the assembly `asm` is kept to be built again from, each function in it as it was made; None
 /// for a small program with those made again.
 pub fn is_kept_whole(asm: &str) -> Option<bool> {
-    match &*MODE.read().unwrap() {
+    match &*of(&MODE).read().unwrap() {
         Mode::Off => Some(false),
         Mode::Kept(..) => Some(crate::toolchain::is_big(crate::toolchain::split_runtime(asm).0) || std::env::var_os("SURF_RECORD").is_some()),
         Mode::Given(..) => None,
@@ -366,7 +368,7 @@ pub fn is_kept_whole(asm: &str) -> Option<bool> {
 
 /// What the record says, as `what`, of function `name`, which has no body here.
 pub fn of_stub(what: &str, name: &str) -> Option<String> {
-    match &*MODE.read().unwrap() {
+    match &*of(&MODE).read().unwrap() {
         Mode::Given(given, _) if given.stubs.contains(name) => Some(given.facts.get(what, name).unwrap_or_default().to_string()),
         _ => None,
     }
@@ -380,7 +382,7 @@ pub fn params_of_stub(what: &str, name: &str) -> Option<Vec<u8>> {
 /// The functions put in place of their calls: those the record says are, of the functions the whole program has. A
 /// changed one that wasn't stays a function, as its callers aren't made again.
 pub fn settle_inline<V>(what: &str, mut now: HashMap<Name, V>) -> HashMap<Name, V> {
-    match &mut *MODE.write().unwrap() {
+    match &mut *of(&MODE).write().unwrap() {
         Mode::Off => {}
         Mode::Kept(facts, ..) => facts.entry(what.to_string()).or_default().extend(now.keys().map(|name| (name.to_string(), String::new()))),
         Mode::Given(given, _) => {
@@ -392,7 +394,7 @@ pub fn settle_inline<V>(what: &str, mut now: HashMap<Name, V>) -> HashMap<Name, 
 
 /// As `settle_inline`, those put in place of their calls in one function, by (that, the function).
 pub fn settle_leaves<V>(now: &mut HashMap<(Name, Name), V>) {
-    match &mut *MODE.write().unwrap() {
+    match &mut *of(&MODE).write().unwrap() {
         Mode::Off => {}
         Mode::Kept(facts, ..) => facts.entry("leaves".to_string()).or_default().extend(now.keys().map(|(_, name)| (name.to_string(), String::new()))),
         Mode::Given(given, _) => {
@@ -407,7 +409,7 @@ pub fn is_saved(name: &str) -> bool {
     if is_off() || name.ends_with(|c: char| c.is_ascii_digit()) || name.contains("__sf_lambda") {
         return false;
     }
-    let Mode::Given(given, _) = &mut *MODE.write().unwrap() else { return false };
+    let Mode::Given(given, _) = &mut *of(&MODE).write().unwrap() else { return false };
     if given.made.contains(name) || !crate::frontend::runtime::is_runtime(name) || !given.there.contains(&symbol(name)) || !given.facts.has("functions", name) {
         return false;
     }
@@ -423,7 +425,7 @@ pub fn is_saved(name: &str) -> bool {
 
 /// Whether function `name` needs no code here: the program has it, or it has no body.
 pub fn has_code(name: &str) -> bool {
-    match &*MODE.read().unwrap() {
+    match &*of(&MODE).read().unwrap() {
         Mode::Given(given, _) => given.stubs.contains(name) || (!given.made.contains(name) && !(name.starts_with("__sf_") && (name.ends_with(|c: char| c.is_ascii_digit()) || name.contains("__sf_lambda"))) && given.there.contains(&symbol(name))),
         _ => false,
     }
@@ -437,7 +439,7 @@ pub fn stub_is(what: &str, name: &str) -> Option<bool> {
     if is_off() {
         return None;
     }
-    match &*MODE.read().unwrap() {
+    match &*of(&MODE).read().unwrap() {
         Mode::Given(given, _) if given.stubs.contains(name) => Some(given.facts.has(what, name)),
         _ => None,
     }
@@ -445,7 +447,7 @@ pub fn stub_is(what: &str, name: &str) -> Option<bool> {
 
 /// The program's structs and their fields: a changed method may give its struct another field.
 pub fn settle_shapes(now: impl Iterator<Item = (String, String)>) {
-    match &mut *MODE.write().unwrap() {
+    match &mut *of(&MODE).write().unwrap() {
         Mode::Off => {}
         Mode::Kept(facts, ..) => drop(facts.insert("shapes".to_string(), now.collect())),
         Mode::Given(given, otherwise) => {
@@ -463,7 +465,7 @@ pub fn settle_shapes(now: impl Iterator<Item = (String, String)>) {
 /// own): of those the whole program has, what the record says.
 pub fn settle_globals<V>(what: &str, mut now: HashMap<Name, V>) -> HashMap<Name, V> {
     let plain = |name: &str| name.split_once("__sf_g_").map(|(_, rest)| rest.to_string());
-    match &mut *MODE.write().unwrap() {
+    match &mut *of(&MODE).write().unwrap() {
         Mode::Off => {}
         Mode::Kept(facts, ..) => {
             let globals = facts.get("globals").cloned().unwrap_or_default();
@@ -495,7 +497,7 @@ pub fn settle_touched(now: HashMap<Name, HashSet<Name>>) -> HashMap<Name, HashSe
 
 /// Those a call of what's not the program's may touch.
 pub fn settle_touched_elsewhere(mut now: HashSet<Name>) -> HashSet<Name> {
-    match &mut *MODE.write().unwrap() {
+    match &mut *of(&MODE).write().unwrap() {
         Mode::Off => {}
         Mode::Kept(facts, ..) => drop(facts.insert("elsewhere".to_string(), now.iter().map(|name| (name.to_string(), String::new())).collect())),
         Mode::Given(given, _) => now.extend(given.facts.of("elsewhere").iter().map(|(name, _)| Name::from(name))),
@@ -506,7 +508,7 @@ pub fn settle_touched_elsewhere(mut now: HashSet<Name>) -> HashSet<Name> {
 /// Something that can't be made again apart, if it's so of the program (`now`).
 pub fn settle_whole(what: &str, now: bool) {
     if settle_flag(what, now)
-        && let Mode::Given(_, otherwise) = &mut *MODE.write().unwrap()
+        && let Mode::Given(_, otherwise) = &mut *of(&MODE).write().unwrap()
     {
         crate::fast::done(&format!("otherwise: {what}"));
         *otherwise = true;
@@ -515,7 +517,7 @@ pub fn settle_whole(what: &str, now: bool) {
 
 /// Which of several ways the program was made in: the record's.
 pub fn way() -> Option<usize> {
-    match &*MODE.read().unwrap() {
+    match &*of(&MODE).read().unwrap() {
         Mode::Given(given, _) => given.facts.get("program", "way").and_then(|n| n.parse().ok()),
         _ => None,
     }
@@ -527,7 +529,7 @@ pub fn made_in_way(number: usize, way: (usize, usize)) {
         return;
     }
     let looks = LOOKS.lock().unwrap().take().and_then(|mut all| all.remove(&way)).unwrap_or_default();
-    match &mut *MODE.write().unwrap() {
+    match &mut *of(&MODE).write().unwrap() {
         Mode::Off => {}
         Mode::Kept(facts, ..) => {
             facts.entry("program".to_string()).or_default().insert("way".to_string(), number.to_string());
@@ -560,7 +562,7 @@ pub fn functions(nodes: &[IRNode]) {
         called.into_inner()
     };
     let functions = nodes.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n { Some((name, body)) } else { None });
-    match &mut *MODE.write().unwrap() {
+    match &mut *of(&MODE).write().unwrap() {
         Mode::Off => {}
         Mode::Kept(facts, ..) => {
             let own = |name: &str| !crate::frontend::runtime::is_runtime(name) || crate::frontend::structs::method_parts(name).is_some();
@@ -591,7 +593,7 @@ pub fn functions(nodes: &[IRNode]) {
 /// A file of the program read, shown as `name` in errors.
 pub fn file(name: &str, path: &Path) {
     // (a program may be read twice: see `Parser::abridged`)
-    if let Mode::Kept(_, files, _) = &mut *MODE.write().unwrap()
+    if let Mode::Kept(_, files, _) = &mut *of(&MODE).write().unwrap()
         && !files.iter().any(|(_, read)| read == path)
     {
         files.push((name.to_string(), path.to_path_buf()));
@@ -600,7 +602,7 @@ pub fn file(name: &str, path: &Path) {
 
 /// The text of a file: as it is, or as the small program has it.
 pub fn read(path: &Path) -> std::io::Result<String> {
-    if let Mode::Given(given, _) = &*MODE.read().unwrap()
+    if let Mode::Given(given, _) = &*of(&MODE).read().unwrap()
         && let Some(text) = path.canonicalize().ok().and_then(|path| given.files.get(&path))
     {
         return Ok(text.clone());
@@ -648,7 +650,7 @@ fn read_type(text: &str) -> Option<Type> {
 /// for the whole program, whose calls and code the small one hasn't.
 pub fn signature(name: &str, at: Option<usize>) -> Option<Type> {
     let known = {
-        let Mode::Given(given, _) = &*MODE.read().unwrap() else { return None };
+        let Mode::Given(given, _) = &*of(&MODE).read().unwrap() else { return None };
         let mut types = given.facts.get("signatures", name)?.split(';');
         let result = types.next()?;
         read_type(match at {
@@ -658,7 +660,7 @@ pub fn signature(name: &str, at: Option<usize>) -> Option<Type> {
     };
     // (one that couldn't be written down: what calls it can't be made again alone)
     if known.is_none()
-        && let Mode::Given(_, otherwise) = &mut *MODE.write().unwrap()
+        && let Mode::Given(_, otherwise) = &mut *of(&MODE).write().unwrap()
     {
         crate::fast::done(&format!("otherwise: the types of {name} aren't known"));
         *otherwise = true;
@@ -675,7 +677,7 @@ pub fn settle_types(nodes: &[IRNode], types: &Types) {
     }
     let name_of = |ty: Ty| format!("{:?}", ty.resolved());
     let own = |name: &str| !crate::frontend::runtime::is_runtime(name) || crate::frontend::structs::method_parts(name).is_some();
-    let kept = matches!(*MODE.read().unwrap(), Mode::Kept(..));
+    let kept = matches!(*of(&MODE).read().unwrap(), Mode::Kept(..));
     let mut signatures: BTreeMap<String, String> = BTreeMap::new();
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     for node in nodes {
@@ -697,7 +699,7 @@ pub fn settle_types(nodes: &[IRNode], types: &Types) {
         seen.insert(format!(".{strukt}.{field}"), name_of(ty.clone()));
     }
     if !kept {
-        let Mode::Given(given, _) = &*MODE.read().unwrap() else { return };
+        let Mode::Given(given, _) = &*of(&MODE).read().unwrap() else { return };
         signatures = given.facts.of("signatures").iter().map(|(name, types)| (name.to_string(), types.to_string())).collect();
     }
     // what a function's code says of them
@@ -781,7 +783,7 @@ pub fn settle_types(nodes: &[IRNode], types: &Types) {
         says
     });
     let mut says: BTreeMap<String, String> = looked.into_iter().flatten().collect();
-    match &mut *MODE.write().unwrap() {
+    match &mut *of(&MODE).write().unwrap() {
         Mode::Off => {}
         Mode::Kept(facts, ..) => {
             facts.insert("signatures".to_string(), signatures);
@@ -809,7 +811,7 @@ pub fn settle_types(nodes: &[IRNode], types: &Types) {
 }
 
 fn made_again() -> HashSet<String> {
-    match &*MODE.read().unwrap() {
+    match &*of(&MODE).read().unwrap() {
         Mode::Given(given, _) => given.changed.clone(),
         _ => HashSet::default(),
     }
@@ -1470,9 +1472,9 @@ impl Record {
     /// Compile the program `small` with `compile`, which gives its assembly and libraries. None if it can't be, or
     /// says something else of the whole program than the record.
     pub fn compile(&mut self, small: Small, compile: impl FnOnce(&str) -> Option<(String, Vec<String>)>) -> Option<(String, Vec<String>, Vec<String>)> {
-        *MODE.write().unwrap() = Mode::Given(Box::new(Given { facts: self.facts.clone(), changed: small.changed, made: small.made, since: Facts::new(), stubs: small.stubs, there: self.runtime.iter().cloned().chain(small.coded).collect(), files: small.files }), false);
+        *of(&MODE).write().unwrap() = Mode::Given(Box::new(Given { facts: self.facts.clone(), changed: small.changed, made: small.made, since: Facts::new(), stubs: small.stubs, there: self.runtime.iter().cloned().chain(small.coded).collect(), files: small.files }), false);
         let made = compile(&small.main);
-        match std::mem::take(&mut *MODE.write().unwrap()) {
+        match std::mem::take(&mut *of(&MODE).write().unwrap()) {
             Mode::Given(given, false) => {
                 for (kind, said) in given.since {
                     self.since.entry(kind).or_default().extend(said);

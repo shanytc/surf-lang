@@ -671,6 +671,8 @@ struct Visits {
 
 /// How many functions are worth a thread of their own (see `fast::threads`).
 const LEAST: usize = 200;
+/// How many changed functions are looked at again one after the other, where all of the program's can be on several threads.
+const AGAIN: usize = 12;
 
 /// Whether `node` is a lambda's function.
 fn is_lambda(node: &IRNode) -> bool {
@@ -960,7 +962,7 @@ impl Types {
             return None;
         }
         let changed: Vec<&IRNode> = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if before.functions.get(name) != now.functions.get(name))).collect();
-        if changed.len() > LEAST {
+        if changed.len() > if crate::fast::threads(nodes.len(), LEAST) > 1 { AGAIN } else { LEAST } {
             return None;
         }
         // (what's known, all in one place, which nothing found from here on changes)

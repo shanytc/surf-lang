@@ -19,6 +19,7 @@ mod saved;
 
 use crate::frontend::libraries::place;
 use crate::frontend::names::Name;
+use crate::practice::of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -59,14 +60,15 @@ impl Pool {
 }
 
 static USED: OnceLock<Table> = OnceLock::new();
-static STOPPED: AtomicBool = AtomicBool::new(false);
+/// (what's of the program at hand: see `practice::of`)
+static STOPPED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 static MAKING: AtomicBool = AtomicBool::new(false);
 static MADE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-static LINKED: Mutex<Option<Linked>> = Mutex::new(None);
+static LINKED: [Mutex<Option<Linked>>; 2] = [const { Mutex::new(None) }; 2];
 static TOLD: Mutex<Vec<Name>> = Mutex::new(Vec::new());
-static MISSED: AtomicBool = AtomicBool::new(false);
-static LIBRARIES: AtomicBool = AtomicBool::new(false);
-static QUEUES: AtomicBool = AtomicBool::new(true);
+static MISSED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+static LIBRARIES: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+static QUEUES: [AtomicBool; 2] = [const { AtomicBool::new(true) }; 2];
 static VARYING: Mutex<Vec<Name>> = Mutex::new(Vec::new());
 static FACTS: Mutex<Option<Facts>> = Mutex::new(None);
 static LOWERED: Mutex<Vec<Lowered>> = Mutex::new(Vec::new());
@@ -421,12 +423,12 @@ pub fn start(all: &'static [u8], opt: Opt, cpu: Cpu) {
 
 /// The program is to be made whole after all, whatever's said later.
 pub fn stop() {
-    STOPPED.store(true, Ordering::Release);
-    LINKED.lock().unwrap().take();
+    of(&STOPPED).store(true, Ordering::Release);
+    of(&LINKED).lock().unwrap().take();
 }
 
 fn used() -> Option<&'static Table> {
-    USED.get().filter(|_| !STOPPED.load(Ordering::Acquire))
+    USED.get().filter(|_| !of(&STOPPED).load(Ordering::Acquire))
 }
 
 pub fn is_used() -> bool {
@@ -445,22 +447,22 @@ pub fn body(name: &str) -> Option<IRNode> {
 
 /// Whether the program at hand is to have those of the libraries' too.
 pub fn with_libraries(so: bool) {
-    LIBRARIES.store(so, Ordering::Release);
+    of(&LIBRARIES).store(so, Ordering::Release);
 }
 
 /// Function `name` of the libraries, if it's to be had made ahead. (A program read whole, or one with a function of its own by
 /// that name, has it itself: see `generics::expand`, `lower::write_runtime`.)
 pub fn library(name: &str) -> Option<Function> {
-    if !LIBRARIES.load(Ordering::Acquire) {
+    if !of(&LIBRARIES).load(Ordering::Acquire) {
         return None;
     }
-    find(used()?, name).filter(|f| f.library && (QUEUES.load(Ordering::Acquire) || !of_queues(name)))
+    find(used()?, name).filter(|f| f.library && (of(&QUEUES).load(Ordering::Acquire) || !of_queues(name)))
 }
 
 /// The program at hand says how many a queue may hold: its queues' functions aren't those made ahead, which never ask (see
 /// `preprocess`).
 pub fn without_queues() {
-    QUEUES.store(false, Ordering::Release);
+    of(&QUEUES).store(false, Ordering::Release);
 }
 
 /// Whether function `name` has to do with queues (`keep` sees to it that all that call one of these are).
@@ -480,12 +482,12 @@ pub fn left_out(name: &str, body: &[IRNode]) -> Option<Function> {
 
 /// The program at hand was read without functions of the libraries' it can't have made ahead after all: it's to be read again.
 pub fn miss() {
-    MISSED.store(true, Ordering::Release);
+    of(&MISSED).store(true, Ordering::Release);
 }
 
 /// Whether it was (see `miss`), said once.
 pub fn missed() -> bool {
-    MISSED.swap(false, Ordering::AcqRel)
+    of(&MISSED).swap(false, Ordering::AcqRel)
 }
 
 /// How many places `count` functions are looked for in: twice as many, or more.
@@ -586,17 +588,17 @@ fn symbol_of(name: &str) -> String {
 
 /// The program made last calls these.
 pub fn link(linked: Linked) {
-    *LINKED.lock().unwrap() = Some(linked);
+    *of(&LINKED).lock().unwrap() = Some(linked);
 }
 
 /// What the code of those of the program made last says of what isn't in it: functions, variables, texts.
 pub fn named() -> Vec<String> {
-    LINKED.lock().unwrap().iter().flat_map(|l| &l.symbols).filter(|(_, section, ..)| *section == 0).map(|(name, ..)| name.clone()).collect()
+    of(&LINKED).lock().unwrap().iter().flat_map(|l| &l.symbols).filter(|(_, section, ..)| *section == 0).map(|(name, ..)| name.clone()).collect()
 }
 
 /// Those of the program made last, if it calls any.
 pub fn linked() -> Option<Linked> {
-    LINKED.lock().unwrap().clone()
+    of(&LINKED).lock().unwrap().clone()
 }
 
 // ---------------------------------------------------------------- made

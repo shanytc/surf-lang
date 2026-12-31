@@ -412,7 +412,6 @@ static TOKENS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tokens.bin"));
 
 /// Build the program; returns the executable's path if one was made.
 fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
-    let source = std::fs::read_to_string(&o.input).map_err(|e| format!("cannot read {}: {e}", o.input.display()))?;
     let (target, backend) = (o.target, o.backend());
     let mut linker = o.linker.unwrap_or_else(|| toolchain::default_linker(backend, target));
     // (a linker given by its path is one of the others, and only those make a map for a profiler)
@@ -424,6 +423,21 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     }
     // an object file is linked; with the direct linker FASM assembles straight to an executable
     let format = if o.emit == Emit::Obj { Format::Object } else { linker.input_format() };
+    // (a big program built before: only what changed is made again, see `incremental`)
+    let recorded = o.emit == Emit::Exe && linker == Linker::Surf && o.linker.is_none() && o.assembler.is_none() && !o.verbose && o.math == Math::Own;
+    let recorded = recorded && backend == Backend::MASM32 && target == Target::WINDOWS_X64;
+    // what was made as the compiler was built, for a program that's all to be built; and a small one, beside it
+    let begin = || {
+        surf_lang::frontend::libraries::lexed::start(TOKENS);
+        if recorded && o.checks && !surf_lang::free_all() && std::env::var_os("SURF_RECORD").is_none() {
+            surf_lang::ready::start(READY, o.opt, o.cpu);
+        }
+        surf_lang::practice::begin(backend, target, format, o.opt, o.cpu);
+    };
+    if !recorded || o.clean {
+        begin();
+    }
+    let source = std::fs::read_to_string(&o.input).map_err(|e| format!("cannot read {}: {e}", o.input.display()))?;
 
     // paths: the output, and the intermediates next to it
     let stem = PathBuf::from(o.input.file_stem().ok_or_else(|| format!("{} has no file name", o.input.display()))?);
@@ -472,9 +486,6 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
             Err(BuildError::Message(what)) => surf_lang::fast::done(&format!("not made here: {what}")),
         }
     }
-    // (a big program built before: only what changed is made again, see `incremental`)
-    let recorded = o.emit == Emit::Exe && linker == Linker::Surf && o.linker.is_none() && o.assembler.is_none() && !o.verbose && o.math == Math::Own;
-    let recorded = recorded && backend == Backend::MASM32 && target == Target::WINDOWS_X64;
     let key = std::cell::LazyCell::new(|| build_key(o));
     if recorded && !o.clean {
         let compiled = |source: &str| compile(source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), true, false).ok().map(|(_, asm, libs)| (asm, libs));
@@ -489,15 +500,12 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
             return Ok(Some(output));
         }
         surf_lang::fast::done("all to be built");
+        begin();
     }
     if recorded {
         incremental::keep();
     }
-    surf_lang::frontend::libraries::lexed::start(TOKENS);
     let compiled = || compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), o.emit == Emit::Exe, o.verbose);
-    if recorded && o.checks && !surf_lang::free_all() && std::env::var_os("SURF_RECORD").is_none() {
-        surf_lang::ready::start(READY, o.opt, o.cpu);
-    }
     let mut made = compiled();
     // (one big enough for a record has all the runtime's functions it calls in it, to be built again from; and whatever goes
     // wrong with those made ahead, a program can be made without them)

@@ -11,6 +11,7 @@ pub mod small_c; // the part of C's library most programs use, for 64-bit Window
 pub mod toolchain;     // assemblers + linkers, shared by the CLI and the tests
 pub mod incremental; // a big program built again: only the functions that changed
 pub mod ready; // the runtime's functions made as the compiler is built
+pub mod practice; // a small program compiled beside the one asked for
 pub mod setup;         // `--setup`: download and install assemblers/linkers
 pub mod diagnostics;   // compile errors with source locations, rendered like rustc's
 mod sha256;
