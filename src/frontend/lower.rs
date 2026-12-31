@@ -572,7 +572,9 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
         }
     }
     crate::fast::done("lowering: what's lent, constants");
-    let mut ahead = l.ahead(&nodes, |name| name == GLOBALS_FUNCTION || (name == "main" && !made_new.is_empty()));
+    // (`main` in its turn: nearly every one has a text in it, which is numbered in order, so that what a thread made of it
+    // ahead would be thrown away, after all the others were done)
+    let mut ahead = l.ahead(&nodes, |name| name == GLOBALS_FUNCTION || name == "main");
     crate::fast::done("lowering: functions ahead");
     let mut out = Vec::with_capacity(nodes.len());
     // (the functions that take or give back 64-bit numbers: see `by_value`)
