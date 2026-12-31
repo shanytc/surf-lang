@@ -562,6 +562,13 @@ pub fn make_ready(nodes: &[IRNode], functions: &Functions, dialect: Dialect, opt
     // (those a program's code may have in place of a call, which it calls as others do)
     let called: HashMap<Name, Vec<Name>> = all.iter().map(|(name, ..)| (Name::from(name), vec![Name::from("main"); 2])).collect();
     let placed = lir::inlined(&CodeGen { others: &called, ..cg.clone() }, nodes).0;
+    // (what `lir::counted` says of those whose bodies no program is given)
+    let given = CodeGen { inline: Arc::new(placed.clone()), ..cg.clone() };
+    let wrong: Vec<String> = all.iter().filter(|(name, ..)| placed.contains_key(*name)).filter_map(|(name, _, _, body)| {
+        let (said, is) = (lir::counted(name)?, lir::size(body, &|_, _| false) + lir::copied(&given, body, 1, None));
+        (said != is).then(|| format!("{name}: {is}, not {said}"))
+    }).collect();
+    assert!(wrong.is_empty(), "what `lir::counted` says: {}", wrong.join("; "));
     let globals = cg.globals.clone();
     let lane_numbers = cg.d.function_symbol(lir::LANE_NUMBERS);
     let mut made: Vec<(New, BTreeSet<Name>)> = Vec::new();
@@ -642,7 +649,9 @@ pub fn make_ready(nodes: &[IRNode], functions: &Functions, dialect: Dialect, opt
         made.push((New { name, params, placed: placed.contains_key(*name) && !lir::by_instructions(name), by_value: by_value.contains(*name), library: !runtime::written(name), how, variables: variables.into_iter().collect(), calls, taken, code: code.into(), symbols }, looked));
     }
     // (what differs from program to program: those said to, what calls one of them or has its code, and what has theirs)
-    let varies = |f: &str| varying.contains(f) || runtime::math(f) || printed_by_c(f);
+    // (a text in capitals, or in small letters, or with each word's first a capital, all by one function told which: a
+    // program that does one of these has that part alone, half as big, see `told`)
+    let varies = |f: &str| varying.contains(f) || runtime::math(f) || printed_by_c(f) || f == "__sf_str_case";
     let mut left_out: HashSet<Name> = all.iter().filter(|(name, ..)| varies(name) || !cg.lir.contains(*name) && !common::hand_written(name)).map(|(name, ..)| name.into()).collect();
     left_out.extend(made.iter().filter(|(f, looked)| f.calls.iter().chain(looked).any(|f| varies(f))).map(|(f, _)| Name::from(f.name)));
     loop {
@@ -1350,7 +1359,10 @@ impl CodeGen<'_> {
     /// `runtime::cold`): in the shared runtime, one copy for every program, only what's behind the
     /// second stages.
     pub(super) fn cold(&self, name: &str) -> bool {
-        if self.d.shared.is_some() { runtime::engine(name) } else { runtime::cold(name) }
+        // (a float too big for a 64-bit number: on a processor with such registers its instruction does all others,
+        // see `lir::Lower::wide_from_float`)
+        let too_big = name == "__sf_wide_from_float" && self.d.target.is_64_bit() && self.opt != Opt::Os;
+        if self.d.shared.is_some() { runtime::engine(name) } else { too_big || runtime::cold(name) }
     }
 
     fn emit(&mut self, instr: &str) {

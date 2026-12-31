@@ -3893,7 +3893,7 @@ fn with_checks(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool) -> usize 
 
 /// How much there is in `nodes`: its statements and the parts of their expressions (but for
 /// the arguments `unused(function, i)` says are never worked out: see `Lower::inline`).
-fn size(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool) -> usize {
+pub(super) fn size(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool) -> usize {
     fn expr(e: &Expr, unused: &dyn Fn(&str, usize) -> bool) -> usize {
         if let Expr::Call { name, args } = e {
             let kept = args.iter().enumerate().filter(|(i, arg)| !(unused(name, *i) && harmless(arg)));
@@ -3970,9 +3970,46 @@ fn few_instructions(name: &str) -> bool {
 /// Whether every call of the runtime's function `name` is done by instructions where it's made (see `Lower::wide_result`), or it's
 /// only for one that is: a program made with the functions made ahead has no use for its body.
 pub(super) fn by_instructions(name: &str) -> bool {
-    name.strip_prefix("__sf_wide_").is_some_and(|op| {
-        matches!(op, "add" | "sub" | "mul" | "and" | "or" | "xor" | "neg" | "not" | "set" | "from_int" | "from_pointer" | "from_u32" | "shl" | "shr" | "div" | "divide" | "cmp" | "truth")
+    counted(name).is_some()
+}
+
+/// How big the body of such a function is, with what goes in it in place of calls (see `copied`): a loop that calls it is written
+/// out as many times whether its body is there or not. (Held against the bodies as Surf is built: see `x64::make_ready`.)
+pub(super) fn counted(name: &str) -> Option<usize> {
+    Some(match name.strip_prefix("__sf_wide_")? {
+        "add" | "mul" => 43,
+        "sub" => 44,
+        "and" | "or" | "xor" => 30,
+        "neg" => 34,
+        "not" => 24,
+        "set" => 12,
+        "from_int" => 14,
+        "from_pointer" => 7,
+        "from_u32" => 12,
+        "shl" => 77,
+        "shr" => 136,
+        "div" => 993,
+        "divide" => 582,
+        "cmp" => 73,
+        "truth" => 12,
+        _ => return None,
     })
+}
+
+/// The size (see `size`) of the functions whose code goes in place of their calls in `nodes`, and of theirs, but
+/// for the function `without`.
+pub(super) fn copied(cg: &CodeGen, nodes: &[IRNode], depth: usize, without: Option<&str>) -> usize {
+    let mut all = 0;
+    each_call(nodes, &mut |name| {
+        if depth < 6 && all < LARGE && without != Some(name) {
+            if let Some((IRNode::Function { body, .. }, _)) = cg.put_in_place(name) {
+                all += size(body, &|_, _| false) + copied(cg, body, depth + 1, without);
+            } else if crate::ready::is_used() {
+                all += counted(name).unwrap_or(0);
+            }
+        }
+    });
+    all
 }
 
 /// Whether a loop in a loop of `nodes` takes a root.
@@ -7346,7 +7383,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         // (nor with functions put in place of their calls, a shuffle say, copied into each: the counting is nothing beside them)
         const COPIES: usize = 1500;
         let checked = if rooted && !self.f.small { Some(INDEX) } else { None };
-        if rounds > 1 && rounds as usize * self.copied_in(body, 0, checked) > COPIES {
+        if rounds > 1 && rounds as usize * copied(self.cg, body, 0, checked) > COPIES {
             return None;
         }
         // (nor many rounds of a call of the runtime, which takes more than the counting does: an array's strings let go)
@@ -7360,22 +7397,6 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         // (the statements of the body: in a `while`, the last is the step, see `stmts`)
         Some((counter.clone(), first, by, rounds, body.len()))
-    }
-
-    /// The size (see `size`) of the functions whose code goes in place of their calls in `nodes`, and of theirs, but
-    /// for the function `without`.
-    fn copied_in(&self, nodes: &[IRNode], depth: usize, without: Option<&str>) -> usize {
-        let mut all = 0;
-        each_call(nodes, &mut |name| {
-            if depth < 6
-                && all < LARGE
-                && without != Some(name)
-                && let Some((IRNode::Function { body, .. }, _)) = self.cg.put_in_place(name)
-            {
-                all += size(body, &|_, _| false) + self.copied_in(body, depth + 1, without);
-            }
-        });
-        all
     }
 
     /// Whether `nodes` only work on floats, with a root among it, and choose nothing: once for each
