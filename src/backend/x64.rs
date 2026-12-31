@@ -339,7 +339,7 @@ impl Frame {
 pub fn generate<'a, R: Send>(
     nodes:     &'a [IRNode],
     functions: &'a Functions,
-    others:    &'a HashMap<Name, Vec<Name>>,
+    others:    &'a crate::frontend::optimize::Others,
     dialect:   Dialect,
     opt:       Opt,
     cpu:       Cpu,
@@ -412,7 +412,7 @@ pub fn generate<'a, R: Send>(
 
 /// What makes the code of the program of `nodes`' functions, with all it knows of them.
 #[allow(clippy::too_many_arguments)]
-fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a HashMap<Name, Vec<Name>>, dialect: Dialect, opt: Opt, cpu: Cpu, types: &'a Types, way: (usize, usize)) -> CodeGen<'a> {
+fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a crate::frontend::optimize::Others, dialect: Dialect, opt: Opt, cpu: Cpu, types: &'a Types, way: (usize, usize)) -> CodeGen<'a> {
     let mut cg = CodeGen {
         opt,
         cpu: cpu.max(Cpu::Sse2),
@@ -431,7 +431,7 @@ fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a HashMap<
         inline_call: way.0,
         once_limit: way.1,
         looked: Default::default(),
-        said: Default::default(),
+        said: Arc::new(lir::AllSaid::new(nodes)),
         asked: None,
         static_texts: Default::default(),
         runtime_printf: false,
@@ -481,7 +481,7 @@ fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a HashMap<
     let mut lent = || lent.next().expect("one each");
     let (for_results, for_kinds, for_globals, for_tables) = (lent(), lent(), lent(), lent());
     let runtime_text = functions.contains_key("main");
-    crate::fast::together(nodes.len(), 9, |at_once| {
+    crate::fast::together(nodes.len(), 11, |at_once| {
         let results_read = at_once.start(move || {
             lir::results_read(&for_results.take(), nodes)
         });
@@ -503,12 +503,20 @@ fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a HashMap<
         let static_texts = at_once.start(move || lir::static_texts(nodes));
         // (floats' texts are made in the shared library if the program has it for its math)
         let shared_text = at_once.start(move || runtime_text && common::uses_shared(nodes));
+        // (what's said of `main`, whose code all wait for: begun here)
+        let of_main = cg.said.clone();
+        let main_said = optimized.then(|| {
+            at_once.start(move || {
+                if let Some(IRNode::Function { name, params, body, .. }) = nodes.iter().find(|n| matches!(n, IRNode::Function { name, .. } if name == "main")) {
+                    of_main.begun(name, params, body);
+                }
+            })
+        });
+        let unicode = at_once.start(move || !crate::ready::making() && common::prints_unicode(nodes));
         // (these are for what `-O0` doesn't do)
         let globals = optimized.then(|| {
             at_once.start(move || {
-                let cg = &mut for_globals.take();
-                cg.private_globals = Arc::new(crate::incremental::settle_global_names("private", lir::private_globals(cg, nodes)));
-                (cg.private_globals.clone(), lir::touched_globals(cg, nodes))
+                lir::globals::globals(&for_globals.take(), nodes)
             })
         });
         let recursive = optimized.then(|| at_once.start(move || lir::recursive(nodes)));
@@ -522,15 +530,19 @@ fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a HashMap<
         let (texts, arrays, held) = static_texts.get();
         cg.static_texts = Arc::new((crate::incremental::settle_global_names("texts", texts), crate::incremental::settle_global_names("text arrays", arrays), crate::incremental::settle_global_names("texts held", held)));
         cg.shared_text = crate::incremental::settle_flag("shared text", shared_text.get());
+        cg.d.unicode = crate::incremental::settle_flag("unicode", unicode.get());
         if let Some(globals) = globals {
             let (private, touched) = globals.get();
-            cg.private_globals = private;
+            cg.private_globals = Arc::new(private);
             cg.touched_globals = Arc::new(touched);
         }
         if let Some(recursive) = recursive {
             cg.recursive = Arc::new(recursive.get());
         }
         cg.tables = Arc::new(crate::incremental::settle_globals("tables", tables.get()));
+        if let Some(main_said) = main_said {
+            main_said.get();
+        }
     });
     cg.runtime_printf = crate::incremental::settle_flag("printf", cg.shared_text || common::runtime_printf_pays(nodes, types));
     // (see `traps_table`)
@@ -545,7 +557,7 @@ fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a HashMap<
 pub fn make_ready(nodes: &[IRNode], functions: &Functions, dialect: Dialect, opt: Opt, cpu: Cpu, types: &Types, varying: HashSet<Name>, by_value: &HashSet<Name>) {
     use crate::frontend::runtime::printed_by_c;
     use crate::ready::{self, Kind, New};
-    let others = HashMap::default();
+    let others = Default::default();
     let way = (CALLS[1], ONCE_LIMITS[0]);
     let mut cg = known(nodes, functions, &others, dialect, opt, cpu, types, way);
     let all: Vec<(&str, &Vec<(Name, Type)>, &Type, &Vec<IRNode>)> = nodes
@@ -565,7 +577,7 @@ pub fn make_ready(nodes: &[IRNode], functions: &Functions, dialect: Dialect, opt
     let (inline, leaves) = lir::inlined(&cg, nodes);
     (cg.inline, cg.leaf_inline) = (Arc::new(inline), Arc::new(leaves));
     // (those a program's code may have in place of a call, which it calls as others do)
-    let called: HashMap<Name, Vec<Name>> = all.iter().map(|(name, ..)| (Name::from(name), vec![Name::from("main"); 2])).collect();
+    let called: crate::frontend::optimize::Others = all.iter().map(|(name, ..)| (Name::from(name), vec!["main"; 2])).collect();
     let placed = lir::inlined(&CodeGen { others: &called, ..cg.clone() }, nodes).0;
     // (what `lir::counted` says of those whose bodies no program is given)
     let given = CodeGen { inline: Arc::new(placed.clone()), ..cg.clone() };
@@ -708,7 +720,7 @@ fn same_said(nodes: &[IRNode], bodies: &HashMap<Name, Vec<IRNode>>, cg: &CodeGen
         // (one it doesn't use may be kept for all anyone knows)
         let kept = |cg: &CodeGen| -> Vec<u8> { cg.unkept.get(name.as_str()).into_iter().flatten().zip(cg.unused_params.get(name.as_str()).into_iter().flatten()).map(|(how, unused)| if *unused { 3 } else { *how }).collect() };
         not("the parameters it keeps", kept(cg) == kept(&now));
-        let may = |cg: &CodeGen| cg.touched_globals.0.get(symbol.as_str()).into_iter().flatten().copied().collect::<BTreeSet<Name>>();
+        let may = |cg: &CodeGen| cg.touched_globals.by(&symbol).into_iter().flatten().copied().collect::<BTreeSet<Name>>();
         let (before, after) = (may(cg), may(&now));
         let other: Vec<&Name> = before.symmetric_difference(&after).collect();
         not(&format!("the variables it may change: {other:?}"), other.is_empty());
@@ -719,7 +731,7 @@ fn same_said(nodes: &[IRNode], bodies: &HashMap<Name, Vec<IRNode>>, cg: &CodeGen
         }
     };
     not("the private variables", cg.private_globals == now.private_globals);
-    not("those changed elsewhere", cg.touched_globals.1 == now.touched_globals.1);
+    not("those changed elsewhere", cg.touched_globals.elsewhere().collect::<BTreeSet<_>>() == now.touched_globals.elsewhere().collect::<BTreeSet<_>>());
     not("the tables", cg.tables.keys().collect::<BTreeSet<_>>() == now.tables.keys().collect::<BTreeSet<_>>());
     // (one not known to be so is freed as any is)
     let of_runtime = |names: &HashSet<Name>| names.iter().filter(|n| cg.globals.iter().any(|g| g.name == **n)).cloned().collect::<BTreeSet<_>>();
@@ -1201,11 +1213,10 @@ struct CodeGen<'a> {
     /// `lir::unkept_params`)
     unkept: Arc<HashMap<Name, Vec<u8>>>,
     /// the symbols of the program's int globals whose address is never taken (`-O3`, see
-    /// `lir::private_globals`)
+    /// `lir::globals`)
     private_globals: Arc<HashSet<Name>>,
-    /// The private globals each function may read or change, and anything else called (see
-    /// `lir::touched_globals`)
-    touched_globals: Arc<(HashMap<String, HashSet<Name>>, HashSet<Name>)>,
+    /// those of them each function may read or change, and anything else called
+    touched_globals: Arc<lir::globals::Touched>,
     /// the program's tables no code changes: each global's symbol, the bytes it starts with and
     /// its size (`-O3`, see `lir::read_only_tables`)
     tables: Arc<HashMap<Name, (Vec<u8>, i64)>>,
@@ -1217,11 +1228,11 @@ struct CodeGen<'a> {
     once_limit: usize,
     /// the runtime's functions left out of the program that call one that's in it, by that one (see
     /// `optimize::drop_unreached`)
-    others: &'a HashMap<Name, Vec<Name>>,
+    others: &'a crate::frontend::optimize::Others,
     /// the functions whose bodies the code of the one being made comes from too (see `incremental::looks`)
     looked: std::cell::RefCell<BTreeSet<Name>>,
-    /// what's known of the functions put in place of calls so far (see `lir::Said`)
-    said: HashMap<Name, Arc<lir::Said>>,
+    /// what's said of each function (see `lir::Said`)
+    said: Arc<lir::AllSaid>,
     /// what `put_in_place` and `put_in_place_in` were asked for the function being made, where it matters (see `Kept`)
     asked: Option<std::cell::RefCell<Asked>>,
     /// the variables and the global arrays that only ever hold strings written in the code (see
@@ -1832,8 +1843,16 @@ impl CodeGen<'_> {
             }
         }
         let known = &*kept;
+        // (what's said of those put in place of calls is found by the threads that don't begin with `main`)
+        let placed: Vec<&IRNode> = if self.opt >= Opt::O1 { self.inline.values().map(|(node, _)| *node).collect() } else { Vec::new() };
+        let next_placed = AtomicUsize::new(0);
         let made = crate::fast::abreast(threads, |i| {
             let mut cg = own[i].lock().unwrap().take().expect("one each").take();
+            while i > 0
+                && let Some(IRNode::Function { name, params, body, .. }) = placed.get(next_placed.fetch_add(1, Ordering::Relaxed))
+            {
+                cg.said.get(name, params, body, &cg.unkept);
+            }
             let globals = cg.globals.len();
             let mut made: Vec<(&str, Arc<Made>)> = Vec::new();
             let mut new: Vec<(&str, Asked, Arc<Made>)> = Vec::new();

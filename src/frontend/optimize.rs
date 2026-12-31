@@ -163,14 +163,15 @@ pub fn floats(nodes: &mut [IRNode], kinds: i64) {
     });
 }
 
-/// The functions of `program` that ask which texts of floats it makes: they differ from program to program (see `floats`).
+/// The functions of `program` that ask which texts of floats it makes, all the runtime's: they differ from program to program
+/// (see `floats`).
 pub fn told_of_floats(program: &[IRNode]) -> crate::fast::HashSet<Name> {
     let asks = |body: &[IRNode]| {
         let found = std::cell::Cell::new(false);
         visit(body, &mut |_| {}, &mut |e| found.set(found.get() || matches!(e, Expr::Call { name, .. } if name == "__sf_floats")));
         found.get()
     };
-    program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && asks(body) { Some(name.clone()) } else { None }).collect()
+    program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && super::runtime::is_runtime(name) && asks(body) { Some(name.clone()) } else { None }).collect()
 }
 
 /// `nodes` (a lowered program) optimized; `types` are its types, which code generation goes on
@@ -576,15 +577,18 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
     });
 }
 
+/// Functions of a program that others which aren't in it call, with the names of those that do, each as often as it does.
+pub type Others = HashMap<Name, Vec<&'static str>>;
+
 /// The functions of `program` (just lowered) that nothing can come to call left out, the runtime's too: a small
 /// program uses few of them, and all that's done from here on is done for each. What the code generators call
 /// themselves stays (`runtime::ASKED`), and so does all of Surf's math where any of it is called (its functions
 /// for the CPU at hand are chosen among later: see `by_cpu`).
-/// Gives the functions left that those of the runtime left out call, with the names of those that do: where a
+/// Gives the functions left that others left out call (see `Others`): where a
 /// function's code goes is chosen by how many places call it in Surf's libraries, not by which of them the
 /// program at hand comes to use (see `x64::lir::inlined`). None if one that's left has no body (see
 /// `generics::UNWRITTEN`): the program is to be read again, with all of them.
-pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target) -> Option<HashMap<Name, Vec<Name>>> {
+pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target) -> Option<Others> {
     let unwritten = |n: &IRNode| match n {
         IRNode::Function { name, body, .. } => {
             let without = called_without(body).is_some();
@@ -599,9 +603,15 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     // (those of the runtime that were never put in it: nothing was foreseen to call them)
     let math = program.iter().find_map(runtime::is_place);
     program.retain(|n| runtime::is_place(n).is_none());
-    let here: HashSet<Name> = if math.is_some() { program.iter().filter_map(|n| if let IRNode::Function { name, .. } = n && runtime::written(name) { Some(*name) } else { None }).collect() } else { HashSet::default() };
-    let linux = target.os == crate::backend::Os::Linux;
-    let not_here = |name: &str| math.is_some_and(|math| !here.contains(name) && runtime::fact(name).is_some_and(|fact| math || !fact.math) && (linux || !runtime::OF_LINUX.contains(&name)));
+    // (by its place among them: whether it's in the program, or not to be)
+    let mut here: Vec<bool> = Vec::new();
+    if math.is_some() {
+        here = runtime::functions(true).map(|(_, fact)| fact.math && math == Some(false)).collect();
+        let linux = if target.os == crate::backend::Os::Linux { &[] } else { runtime::OF_LINUX };
+        let written = program.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.as_str()) } else { None }).filter(|name| runtime::is_runtime(name));
+        written.chain(linux.iter().copied()).filter_map(runtime::place_of).for_each(|place| here[place] = true);
+    }
+    let not_here = |name: &str| math.is_some() && runtime::place_of(name).is_some_and(|place| !here[place]);
     // (a program built again has the code of the runtime's already: see `incremental`)
     let pointer = target.pointer_size();
     if !crate::incremental::roots().is_empty() {
@@ -619,12 +629,13 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     let left_out: HashSet<&str> = program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && runtime::is_stub(body) { Some(name.as_str()) } else { None }).collect();
     let asked = runtime::ASKED.iter().copied().filter(|name| !(runtime::OF_FLOATS.contains(name) && (left_out.contains(name) || not_here(name))));
     let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).chain(strikes_out(program, pointer)).collect();
-    let mut others: HashMap<Name, Vec<Name>> = HashMap::default();
-    let Some(mut found) = reached(program, &from, &also, &not_here) else { return (!program.iter().any(unwritten)).then_some(others) };
+    let mut others = Others::default();
+    let calls = Calls::of(program, &also, &not_here);
+    let Some(mut found) = calls.reached(&from) else { return (!program.iter().any(unwritten)).then_some(others) };
     if found.iter().any(|name| runtime::math(name)) {
         let math = program.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.as_str()) } else { None }).filter(|name| runtime::math(name));
         let from: Vec<&str> = from.into_iter().chain(math).collect();
-        found = reached(program, &from, &also, &not_here).expect("there's a `main`");
+        found = calls.reached(&from).expect("there's a `main`");
     }
     if let Some(name) = found.iter().find(|name| not_here(name)) {
         crate::fast::done(&format!("not foreseen: {name}"));
@@ -637,10 +648,21 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
             methods.entry(method).or_default().push(name);
         }
     }
-    for (name, fact) in math.into_iter().flat_map(runtime::functions).filter(|(name, _)| not_here(name)) {
-        for called in fact.calls(pointer) {
+    if math.is_some() {
+        let mut add = |called: Name, by: &mut dyn Iterator<Item = usize>| {
+            let mut by = by.filter(|place| !here[*place]).map(runtime::name_at).peekable();
+            if by.peek().is_some() {
+                others.entry(called).or_default().extend(by);
+            }
+        };
+        for name in &found {
+            if let Some(fact) = runtime::fact(name) {
+                add(*name, &mut fact.called_by(pointer));
+            }
+        }
+        for (called, mut by) in runtime::called_outside(pointer) {
             if found.contains(called) || runtime::stand_in(called, target).is_some() || runtime::typed_builtin(called) {
-                others.entry(called.into()).or_default().push(name.into());
+                add(called.into(), &mut by);
             }
         }
     }
@@ -651,7 +673,7 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
         {
             for called in fact.calls(pointer) {
                 if found.contains(called) || runtime::stand_in(called, target).is_some() || runtime::typed_builtin(called) {
-                    others.entry(called.into()).or_default().push(name.clone());
+                    others.entry(called.into()).or_default().push(name.as_str());
                 }
             }
             continue;
@@ -662,7 +684,7 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
             // (one made ahead: those it calls are known)
             if let Some(ready) = crate::ready::left_out(name, body) {
                 for called in ready.needs().filter(|called| found.contains(*called)) {
-                    others.entry(called.into()).or_default().push(name.clone());
+                    others.entry(called.into()).or_default().push(name.as_str());
                 }
                 continue;
             }
@@ -670,7 +692,7 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
                 let own = call.strip_prefix('.');
                 for called in methods.get(own.unwrap_or(call)).into_iter().flatten() {
                     if own.is_none() || super::structs::method_parts(called).map(|p| p.0) == super::structs::method_parts(name).map(|p| p.0) {
-                        others.entry(called.as_str().into()).or_default().push(name.clone());
+                        others.entry(**called).or_default().push(name.as_str());
                     }
                 }
             }
@@ -688,7 +710,7 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
         );
         for called in calls {
             if found.contains(&called) || runtime::stand_in(&called, target).is_some() || runtime::typed_builtin(&called) {
-                others.entry(called).or_default().push(name.clone());
+                others.entry(called).or_default().push(name.as_str());
             }
         }
     }
@@ -901,50 +923,123 @@ fn prints_floats(program: &[IRNode]) -> bool {
 /// The functions of `program` that those named `from` can reach, themselves among them: through calls, or their
 /// names used as values, or others `also` says a name stands for; and those of the runtime they name that `not_here` says
 /// aren't in it. None for a program without `main`.
-fn reached(program: &[IRNode], from: &[&str], also: &(dyn Fn(&str, &mut dyn FnMut(&str)) + Sync), not_here: &(dyn Fn(&str) -> bool + Sync)) -> Option<HashSet<Name>> {
-    let bodies: HashMap<&str, &[IRNode]> = program
-        .iter()
-        .filter_map(|n| match n {
-            IRNode::Function { name, body, .. } => Some((name.as_str(), &body[..])),
-            _ => None,
-        })
-        .collect();
-    if !bodies.contains_key("main") {
-        return None;
-    }
-    // the functions each names
-    let named = crate::fast::parts(program, |part| {
-        let mut named: Vec<(&str, Vec<&str>)> = Vec::new();
-        for n in part {
-            let IRNode::Function { name, body, .. } = n else { continue };
-            let found = std::cell::RefCell::new(HashSet::default());
-            let add = |name: &str| {
-                if let Some((name, _)) = bodies.get_key_value(name) {
-                    found.borrow_mut().insert(*name);
-                } else if super::runtime::is_runtime(name) && not_here(name) {
-                    found.borrow_mut().extend(super::runtime::name_of(name));
+fn reached(program: &[IRNode], from: &[&str], also: &Also, not_here: &(dyn Fn(&str) -> bool + Sync)) -> Option<HashSet<Name>> {
+    Calls::of(program, also, not_here).reached(from)
+}
+
+/// Calls what it's given with each function that a name also stands for.
+type Also<'a> = dyn Fn(&str, &mut dyn FnMut(&str)) + Sync + 'a;
+
+/// Which functions each of a program's names (see `reached`).
+struct Calls {
+    /// each function, and which one it is
+    functions: Vec<Name>,
+    at: HashMap<Name, usize>,
+    /// how many words the bits of one take, and those of all (a bit for each function it names), one's after the other's
+    words: usize,
+    bits: Vec<u64>,
+    /// those named that aren't here, by who names them
+    away: HashMap<usize, Vec<&'static str>>,
+}
+
+impl Calls {
+    fn of(program: &[IRNode], also: &Also, not_here: &(dyn Fn(&str) -> bool + Sync)) -> Calls {
+        let functions: Vec<Name> = program.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(*name) } else { None }).collect();
+        let at: HashMap<Name, usize> = functions.iter().enumerate().map(|(i, name)| (*name, i)).collect();
+        let words = functions.len().div_ceil(64);
+        /// what a name comes to
+        enum Is {
+            Nothing,
+            Function(usize),
+            More(Vec<usize>, Vec<&'static str>),
+        }
+        let found = crate::fast::parts(program, |part| {
+            // (each name is looked up once: most are a variable's, named again and again)
+            let mut known: HashMap<Name, Is> = HashMap::default();
+            let what = |name: &Name| {
+                let (mut here, mut away) = (Vec::new(), Vec::new());
+                let mut add = |name: &str, found: Option<&usize>| match found {
+                    Some(i) => here.push(*i),
+                    None if super::runtime::is_runtime(name) && not_here(name) => away.extend(super::runtime::name_of(name)),
+                    None => {}
+                };
+                add(name, at.get(name));
+                also(name, &mut |other| add(other, at.get(other)));
+                match here[..] {
+                    [] if away.is_empty() => Is::Nothing,
+                    [i] if away.is_empty() => Is::Function(i),
+                    _ => Is::More(here, away),
                 }
             };
-            let mention = |name: &str| {
-                add(name);
-                also(name, &mut |other| add(other));
-            };
-            names(body, &mut |name| mention(name));
-            named.push((name, found.into_inner().into_iter().collect()));
+            let (mut bits, mut all_away) = (Vec::new(), Vec::new());
+            for n in part {
+                let IRNode::Function { body, .. } = n else { continue };
+                let from = bits.len();
+                bits.resize(from + words, 0u64);
+                let mut elsewhere: Vec<&'static str> = Vec::new();
+                names(body, &mut |name| {
+                    let mut put = |i: usize| bits[from + i / 64] |= 1 << (i % 64);
+                    match known.entry(*name).or_insert_with(|| what(name)) {
+                        Is::Nothing => {}
+                        Is::Function(i) => put(*i),
+                        Is::More(here, away) => {
+                            here.iter().for_each(|i| put(*i));
+                            elsewhere.extend(away.iter());
+                        }
+                    }
+                });
+                all_away.push(elsewhere);
+            }
+            (bits, all_away)
+        });
+        let mut calls = Calls { bits: Vec::with_capacity(functions.len() * words), functions, at, words, away: HashMap::default() };
+        let mut i = 0;
+        for (bits, away) in found {
+            calls.bits.extend(bits);
+            for away in away {
+                if !away.is_empty() {
+                    calls.away.insert(i, away);
+                }
+                i += 1;
+            }
         }
-        named
-    });
-    let named: HashMap<&str, Vec<&str>> = named.into_iter().flatten().collect();
-    let mut reached: HashSet<&str> = HashSet::from_iter(from.iter().copied());
-    let mut todo = from.to_vec();
-    while let Some(name) = todo.pop() {
-        todo.extend(named.get(name).into_iter().flatten().filter(|name| reached.insert(name)));
+        calls
     }
-    Some(reached.into_iter().map(str::to_string).map(Name::from).collect())
+
+    /// The functions that `from` can reach, themselves among them. None if there's no `main`.
+    fn reached(&self, from: &[&str]) -> Option<HashSet<Name>> {
+        self.at.get("main")?;
+        let mut reached: HashSet<Name> = HashSet::default();
+        let mut seen = vec![0u64; self.words];
+        let mut todo: Vec<usize> = Vec::new();
+        for name in from {
+            match self.at.get(*name) {
+                Some(i) if seen[i / 64] >> (i % 64) & 1 == 0 => {
+                    seen[i / 64] |= 1 << (i % 64);
+                    todo.push(*i);
+                }
+                Some(_) => {}
+                None => _ = reached.insert((*name).into()),
+            }
+        }
+        while let Some(i) = todo.pop() {
+            reached.insert(self.functions[i]);
+            reached.extend(self.away.get(&i).into_iter().flatten().map(|name| Name::from(*name)));
+            for (w, seen) in seen.iter_mut().enumerate() {
+                let mut new = self.bits[i * self.words + w] & !*seen;
+                *seen |= new;
+                while new != 0 {
+                    todo.push(w * 64 + new.trailing_zeros() as usize);
+                    new &= new - 1;
+                }
+            }
+        }
+        Some(reached)
+    }
 }
 
 /// `mention` each name in `body`: the variables, and the functions called or whose addresses are taken.
-pub fn names(body: &[IRNode], mention: &mut dyn FnMut(&str)) {
+pub fn names(body: &[IRNode], mention: &mut dyn FnMut(&Name)) {
     let mention = std::cell::RefCell::new(mention);
     visit(
         body,

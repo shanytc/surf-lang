@@ -346,8 +346,10 @@ impl IRTranslator {
             crate::frontend::byte_loops::byte_loops(&mut chosen, &types);
         }
         // (and the texts of floats it makes: the runtime's code for others left out)
-        let kinds = crate::incremental::settle_bits("floats", crate::backend::common::float_kinds(&chosen, &types) as u64) as i64;
-        crate::frontend::optimize::floats(&mut chosen, kinds);
+        if !crate::incremental::is_off() || !crate::frontend::optimize::told_of_floats(&chosen).is_empty() {
+            let kinds = crate::incremental::settle_bits("floats", crate::backend::common::float_kinds(&chosen, &types) as u64) as i64;
+            crate::frontend::optimize::floats(&mut chosen, kinds);
+        }
         if opt >= if target.is_64_bit() { Opt::O1 } else { Opt::O2 } {
             chosen = crate::frontend::optimize::optimize(chosen, &types);
         }
@@ -372,11 +374,11 @@ impl IRTranslator {
             x64::make_ready(nodes, functions, dialect, opt, cpu, &types, varying, &by_value.keys().cloned().collect());
             return Some(Default::default());
         }
-        dialect.unicode = crate::incremental::settle_flag("unicode", crate::backend::common::prints_unicode(nodes));
         dialect.library = !functions.contains_key("main");
         dialect.shared = if dialect.library { shared } else { None };
         let peephole = |asm: String| if opt >= Opt::O1 { crate::backend::peephole::optimize(&asm, target.is_64_bit()) } else { asm };
         if !target.is_64_bit() {
+            dialect.unicode = crate::backend::common::prints_unicode(nodes);
             let (asm, libs) = x86::generate(nodes, functions, dialect, opt, cpu, &types);
             return Some((peephole(asm), libs));
         }

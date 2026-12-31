@@ -187,7 +187,7 @@ pub fn aside<T>(work: impl FnOnce() -> T) -> T {
     done
 }
 
-fn is_off() -> bool {
+pub fn is_off() -> bool {
     ASIDE.load(std::sync::atomic::Ordering::Relaxed) || matches!(*of(&MODE).read().unwrap(), Mode::Off)
 }
 
@@ -486,7 +486,7 @@ pub fn settle_global_names(what: &str, now: HashSet<Name>) -> HashSet<Name> {
     settle_globals(what, now.into_iter().map(|name| (name, ())).collect()).into_keys().collect()
 }
 
-/// The program's variables a call of each function may touch (see `x64::lir::touched_globals`).
+/// The program's variables a call of each function may touch (see `x64::lir::globals`).
 pub fn settle_touched(now: HashMap<Name, HashSet<Name>>) -> HashMap<Name, HashSet<Name>> {
     if is_off() {
         return now;

@@ -706,11 +706,11 @@ pub fn lowered(program: &[IRNode], wide: &[(Name, (Vec<(Name, Type)>, Type))]) {
         }
         let (mut needs, mut strange) = (std::collections::BTreeSet::new(), None);
         crate::frontend::optimize::names(body, &mut |named| {
-            if functions.contains(named) && named != name {
+            if functions.contains(named.as_str()) && named != name {
                 needs.insert(named.to_string());
             }
             // (a lambda's number is another's in another program too)
-            if variables.contains(named) || named.starts_with("__sf_lambda") {
+            if variables.contains(named.as_str()) || named.starts_with("__sf_lambda") {
                 strange = Some(named.to_string());
             }
         });

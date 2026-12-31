@@ -447,6 +447,9 @@ pub struct Fact {
     gives: &'static str,
     calls: &'static [&'static str],
     calls_32: &'static [&'static str],
+    /// which of the runtime's call it (see `name_at`), each as often as it does
+    called_by: &'static [u16],
+    called_by_32: &'static [u16],
 }
 
 /// What starts a line of `runtime.facts` that isn't a function's: a variable of the runtime's, as it's written there (but
@@ -474,6 +477,11 @@ impl Fact {
     /// those one of the runtime's may stand in for (see `stand_in`, `typed_builtin`).
     pub fn calls(self, pointer: i64) -> impl Iterator<Item = &'static str> {
         if pointer == 8 { self.calls } else { self.calls_32 }.iter().copied()
+    }
+
+    /// Those of the runtime's functions (see `name_at`) that have it among their `calls`, each as often as it does.
+    pub fn called_by(self, pointer: i64) -> impl Iterator<Item = usize> {
+        if pointer == 8 { self.called_by } else { self.called_by_32 }.iter().map(|n| usize::from(*n))
     }
 }
 
@@ -510,7 +518,7 @@ const PLACE: &str = "__sf_runtime";
 /// only those come where this is, once it's known which (see `lower::write_runtime`). What each takes and gives is known
 /// all the while (see `Defs::runtime`).
 pub fn place(math: bool) -> super::IRNode {
-    let super::IRNode::Function { params, body, .. } = Fact { math, still: false, quiet: false, takes: "", gives: "", calls: &[], calls_32: &[] }.head(PLACE) else { unreachable!("a function") };
+    let super::IRNode::Function { params, body, .. } = Fact { math, still: false, quiet: false, takes: "", gives: "", calls: &[], calls_32: &[], called_by: &[], called_by_32: &[] }.head(PLACE) else { unreachable!("a function") };
     super::IRNode::Function { name: PLACE.into(), params, return_type: if math { super::Type::Float } else { super::Type::Void }, body }
 }
 
@@ -577,6 +585,11 @@ fn is_variable(item: &str) -> bool {
     item.starts_with("let ") || item.starts_with("const ")
 }
 
+/// What the runtime's functions call that isn't one of them, and which do (see `Fact::called_by`).
+pub fn called_outside(pointer: i64) -> impl Iterator<Item = (&'static str, impl Iterator<Item = usize>)> {
+    CALLED_OUTSIDE.iter().map(move |(name, by, by_32)| (*name, if pointer == 8 { by } else { by_32 }.iter().map(|n| usize::from(*n))))
+}
+
 /// What's known of function `name` if it's written in the runtime.
 pub fn fact(name: &str) -> Option<Fact> {
     FACTS.get(name).copied()
@@ -616,6 +629,11 @@ pub fn name_of(name: &str) -> Option<&'static str> {
 /// The name of the function at `place` among all of the runtime's.
 pub fn name_at(place: usize) -> &'static str {
     FACTS.all()[place].0
+}
+
+/// What's known of the function at `place`.
+pub fn fact_at(place: usize) -> Fact {
+    FACTS.all()[place].1
 }
 
 /// Where the runtime's function `name` is among all of them (see `functions`).

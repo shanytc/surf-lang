@@ -273,13 +273,26 @@ fn facts() {
         }
         let parts: Vec<&str> = line.split(';').collect();
         let [name, flags, takes, gives, calls, ref small @ ..] = parts[..] else { panic!("runtime.facts: `{line}`") };
-        let list = |calls: &str| format!("&{:?}", calls.split_whitespace().collect::<Vec<_>>());
-        let [math, still, quiet] = ['m', 's', 'q'].map(|flag| flags.contains(flag));
-        let calls_32 = list(small.first().copied().unwrap_or(calls));
-        all.push((name, format!("Fact {{ math: {math}, still: {still}, quiet: {quiet}, takes: {takes:?}, gives: {gives:?}, calls: {}, calls_32: {calls_32} }}", list(calls))));
+        all.push((name, flags, takes, gives, [calls, small.first().copied().unwrap_or(calls)].map(|calls| calls.split_whitespace().collect::<Vec<_>>())));
     }
+    // (which of them call each, for pointers of 8 bytes and of 4, each as often as it does)
+    let mut by: BTreeMap<&str, [Vec<usize>; 2]> = BTreeMap::new();
+    for (n, (.., calls)) in all.iter().enumerate() {
+        for (size, calls) in calls.iter().enumerate() {
+            calls.iter().for_each(|called| by.entry(*called).or_default()[size].push(n));
+        }
+    }
+    let facts = all.iter().map(|(name, flags, takes, gives, [calls, calls_32])| {
+        let [math, still, quiet] = ['m', 's', 'q'].map(|flag| flags.contains(flag));
+        let [by, by_32] = by.remove(name).unwrap_or_default();
+        (*name, format!("Fact {{ math: {math}, still: {still}, quiet: {quiet}, takes: {takes:?}, gives: {gives:?}, calls: &{calls:?}, calls_32: &{calls_32:?}, called_by: &{by:?}, called_by_32: &{by_32:?} }}"))
+    });
+    let facts: Vec<(&str, String)> = facts.collect();
     let mut out = format!("static VARIABLES: &str = {variables:?};\n");
-    table_of(&mut out, "FACTS", "Fact", &all);
+    table_of(&mut out, "FACTS", "Fact", &facts);
+    // (and what they call that's none of them)
+    let others: Vec<String> = by.iter().map(|(name, [by, by_32])| format!("({name:?}, &{by:?}, &{by_32:?})")).collect();
+    writeln!(out, "static CALLED_OUTSIDE: &[(&str, &[u16], &[u16])] = &[{}];", others.join(", ")).unwrap();
     let path = std::path::Path::new(&std::env::var("OUT_DIR").expect("cargo's OUT_DIR")).join("facts.rs");
     std::fs::write(&path, out).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }
