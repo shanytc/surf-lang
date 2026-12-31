@@ -16352,7 +16352,19 @@ fn still_read(f: &Func, places: &[(usize, i64, i64)]) -> Vec<Vec<bool>> {
 /// out. With `only`, only those places in the frame (and no global), each with the value kept there, whose kind its register
 /// is of (an `f32` as it is: see `singles`). The registers it makes.
 fn promote(f: &mut Func, private: &HashSet<Name>, touched: &(HashMap<String, HashSet<Name>>, HashSet<Name>), only: Option<&ByNumber<V>>) -> Vec<V> {
-    let escaping = escaping_places(f);
+    // (no pointer is to a place made for a value there was no register for)
+    let escaping = if only.is_some() { NumberSet::default() } else { escaping_places(f) };
+    // (the blocks that read or write one of `only`)
+    let naming: Option<Vec<bool>> = only.map(|only| {
+        let mut naming = vec![false; f.blocks.len()];
+        for &b in &f.order {
+            naming[b] = f.blocks[b].ins.iter().any(|ins| match ins {
+                Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::FLoad { addr, .. } | Ins::FStore { addr, .. } => matches!(addr.base, Base::Slot(slot) if only.contains_key(&slot)),
+                _ => false,
+            });
+        }
+        naming
+    });
     let mut made = Vec::new();
     // (the ways into each block, looked for again only once a loop was changed)
     let mut preds: Vec<Vec<B>> = Vec::new();
@@ -16385,6 +16397,10 @@ fn promote(f: &mut Func, private: &HashSet<Name>, touched: &(HashMap<String, Has
         }
         let outside: Vec<B> = preds[head].iter().copied().filter(|p| around.contains(p) && *p != head).collect();
         if outside.is_empty() {
+            continue;
+        }
+        // (a block made since may name one)
+        if naming.as_ref().is_some_and(|naming| !body.iter().any(|b| naming.get(*b).is_none_or(|n| *n))) {
             continue;
         }
         let key = |addr: &Addr| match addr {
@@ -20313,18 +20329,84 @@ struct Graph {
     words: usize,
     /// the registers it can't be in: those changed by an instruction it lives across
     forbidden: Vec<u32>,
-    hints: Vec<Vec<Hint>>,
+    /// what's best for each, as it's found; then, those of each together: `hints_from` says where each one's begin
+    said: Vec<(u32, Hint)>,
+    hints: Vec<Hint>,
+    hints_from: Vec<u32>,
     /// how often it's used, counting loops (what's least used is kept in memory first)
     cost: Vec<u64>,
     /// how many instructions name it
     count: Vec<i64>,
 }
 
+/// The virtual registers in each register, for all those around one to be looked at together.
+struct Placed {
+    words: usize,
+    /// `words` of bits for each register, one after the other
+    at: Vec<u64>,
+}
+
+impl Placed {
+    fn new(words: usize) -> Placed {
+        Placed { words, at: vec![0; 32 * words] }
+    }
+
+    fn at(&self, r: u8) -> &[u64] {
+        &self.at[r as usize * self.words..][..self.words]
+    }
+
+    fn put(&mut self, r: u8, v: V) {
+        put(&mut self.at[r as usize * self.words..], v);
+    }
+
+    fn moved(&mut self, v: V, from: u8, to: u8) {
+        take(&mut self.at[from as usize * self.words..], v);
+        self.put(to, v);
+    }
+
+    /// Whether any of `these` is in `r`.
+    fn any(&self, r: u8, these: &[u64]) -> bool {
+        self.at(r).iter().zip(these).fold(0, |m, (a, b)| m | a & b) != 0
+    }
+}
+
+/// Those in both `a` and `b`.
+fn ones_of_both<'b>(a: &'b [u64], b: &'b [u64]) -> impl Iterator<Item = usize> + 'b {
+    a.iter().zip(b).enumerate().flat_map(|(w, (a, b))| {
+        let mut left = a & b;
+        std::iter::from_fn(move || {
+            (left != 0).then(|| {
+                let at = left.trailing_zeros() as usize;
+                left &= left - 1;
+                w * 64 + at
+            })
+        })
+    })
+}
+
+/// 64 times 64 bits with their rows and columns changed about: halves first, then the halves of those, and so on.
+fn turned_about(rows: &mut [u64; 64]) {
+    let mut far = 32;
+    let mut low = 0xFFFF_FFFFu64;
+    while far != 0 {
+        let mut k = 0;
+        while k < 64 {
+            // (the upper bits of a row for the lower ones of the one `far` below it)
+            let swap = ((rows[k] >> far) ^ rows[k + far]) & low;
+            rows[k] ^= swap << far;
+            rows[k + far] ^= swap;
+            k = (k + far + 1) & !far;
+        }
+        far >>= 1;
+        low ^= low << far;
+    }
+}
+
 impl Graph {
     fn build(f: &Func, live_out: &[Bits], os: Os) -> Graph {
         let n = f.wide.len();
         let words = n.div_ceil(64).max(1);
-        let mut g = Graph { with: vec![0; words * n], words, forbidden: vec![0; n], hints: vec![Vec::new(); n], cost: vec![0; n], count: vec![0; n] };
+        let mut g = Graph { with: vec![0; words * n], words, forbidden: vec![0; n], said: Vec::with_capacity(4 * n), hints: Vec::new(), hints_from: Vec::new(), cost: vec![0; n], count: vec![0; n] };
         // (an int and a float are never in the same registers)
         let mut floats = vec![0; words];
         (0..n).filter(|v| f.float[*v]).for_each(|v| put(&mut floats, v));
@@ -20338,7 +20420,7 @@ impl Graph {
                 g.note(v, weight);
             }
             if let Term::Ret(Some(v)) = block.term {
-                g.hints[v].push(Hint::Reg(if f.float[v] { XMM } else { RAX }));
+                g.hint(v, Hint::Reg(if f.float[v] { XMM } else { RAX }));
             }
             for ins in block.ins.iter().rev() {
                 let (defs, uses) = (ins.defs(), ins.uses());
@@ -20356,10 +20438,6 @@ impl Graph {
                             left &= !(1 << (not % 64));
                         }
                         g.with[d * words + w] |= left;
-                        while left != 0 {
-                            put(&mut g.with[(w * 64 + left.trailing_zeros() as usize) * words..], d);
-                            left &= left - 1;
-                        }
                     }
                     for &other in defs.iter().filter(|o| **o != d && Some(**o) != same && f.float[**o] == f.float[d]) {
                         g.apart(d, other);
@@ -20375,11 +20453,11 @@ impl Graph {
                         let floats: Vec<bool> = args.iter().zip(kept).map(|((arg, _), kept)| kept.is_some_and(|(_, _, float)| float) || matches!(arg, Op::R(v) if f.float[*v])).collect();
                         for ((arg, _), at) in args.iter().zip(arg_places(os == Os::Windows, &floats)) {
                             if let (Op::R(v), ArgAt::Reg(r)) = (arg, at) {
-                                g.hints[*v].push(hint(r));
+                                g.hint(*v, hint(r));
                             }
                         }
                         if let Some(ret) = ret {
-                            g.hints[*ret].push(hint(if f.float[*ret] { XMM } else { RAX }));
+                            g.hint(*ret, hint(if f.float[*ret] { XMM } else { RAX }));
                         }
                     }
                     // (a loop done in vector registers uses those it says, or all; a 16-byte move goes through xmm0)
@@ -20396,9 +20474,9 @@ impl Graph {
                     Ins::Alike { .. } => changed = 0b11 << XMM,
                     Ins::Fill { to, from, .. } => {
                         changed = bit(RAX) | bit(RCX) | bit(RDI) | if from.is_some() { bit(RSI) } else { 0 };
-                        g.hints[*to].push(Hint::Reg(RDI));
+                        g.hint(*to, Hint::Reg(RDI));
                         if let Some(from) = from {
-                            g.hints[*from].push(Hint::Reg(RSI));
+                            g.hint(*from, Hint::Reg(RSI));
                         }
                     }
                     Ins::FSigned { dst, a: src, .. } => g.same(*dst, *src),
@@ -20417,21 +20495,21 @@ impl Graph {
                     Ins::Div { rem, dst, a, b } => {
                         changed = bit(RAX) | bit(RDX);
                         g.forbidden[*b] |= changed;
-                        g.hints[*a].push(Hint::Reg(RAX));
-                        g.hints[*dst].push(Hint::Reg(if *rem { RDX } else { RAX }));
+                        g.hint(*a, Hint::Reg(RAX));
+                        g.hint(*dst, Hint::Reg(if *rem { RDX } else { RAX }));
                     }
                     // (the factors either way round: rax holds one)
                     Ins::MulHigh { dst, a, b, .. } => {
                         changed = bit(RAX) | bit(RDX);
                         g.forbidden[*b] |= changed;
-                        g.hints[*a].push(Hint::Reg(RAX));
-                        g.hints[*dst].push(Hint::Reg(RDX));
+                        g.hint(*a, Hint::Reg(RAX));
+                        g.hint(*dst, Hint::Reg(RDX));
                     }
                     Ins::DivWide { rem, dst, a, b, .. } => {
                         changed = bit(RAX) | bit(RDX);
                         g.forbidden[*b] |= changed;
-                        g.hints[*a].push(Hint::Reg(RAX));
-                        g.hints[*dst].push(Hint::Reg(if *rem { RDX } else { RAX }));
+                        g.hint(*a, Hint::Reg(RAX));
+                        g.hint(*dst, Hint::Reg(if *rem { RDX } else { RAX }));
                     }
                     // (by a power of two, where the registers are; by another number, in eax and
                     // edx: see `Emit::divide_by`)
@@ -20440,19 +20518,19 @@ impl Graph {
                     Ins::DivBy { dst, a, by, small, .. } if wide_division(i64::from(*by as i32), *small).is_some() => {
                         changed = bit(RAX) | bit(RDX);
                         g.forbidden[*a] |= changed;
-                        g.hints[*dst].push(Hint::Reg(RAX));
+                        g.hint(*dst, Hint::Reg(RAX));
                     }
                     Ins::DivBy { dst, a, .. } => {
                         changed = bit(RAX) | bit(RDX);
-                        g.hints[*a].push(Hint::Reg(RAX));
-                        g.hints[*dst].push(Hint::Reg(RAX));
+                        g.hint(*a, Hint::Reg(RAX));
+                        g.hint(*dst, Hint::Reg(RAX));
                     }
                     Ins::DivRem { quot, rem, a, b } => {
                         changed = bit(RAX) | bit(RDX);
                         g.forbidden[*b] |= changed;
-                        g.hints[*a].push(Hint::Reg(RAX));
-                        g.hints[*quot].push(Hint::Reg(RAX));
-                        g.hints[*rem].push(Hint::Reg(RDX));
+                        g.hint(*a, Hint::Reg(RAX));
+                        g.hint(*quot, Hint::Reg(RAX));
+                        g.hint(*rem, Hint::Reg(RDX));
                     }
                     // the count of a shift is in cl
                     Ins::Shift { dst, a, count: Op::R(count), .. } | Ins::ShiftZeros { dst, a, count: Op::R(count), .. } => {
@@ -20462,17 +20540,17 @@ impl Graph {
                         if a != count {
                             g.forbidden[*a] |= changed;
                         }
-                        g.hints[*count].push(Hint::Reg(RCX));
+                        g.hint(*count, Hint::Reg(RCX));
                         g.same(*dst, *a);
                     }
                     // (written with eax and ecx: see `Emit::ins`)
                     Ins::Utf8 { src, .. } => {
                         changed = bit(RAX) | bit(RCX);
-                        g.hints[*src].push(Hint::Reg(RAX));
+                        g.hint(*src, Hint::Reg(RAX));
                     }
                     Ins::Params(list) => {
                         for (v, register) in list {
-                            g.hints[*v].push(Hint::Reg(*register));
+                            g.hint(*v, Hint::Reg(*register));
                         }
                     }
                     Ins::Mov { dst, src: Op::R(src) } | Ins::Ext { dst, src } | Ins::Narrow { dst, src, .. } | Ins::Range { dst, src, .. } => g.same(*dst, *src),
@@ -20544,7 +20622,46 @@ impl Graph {
                 }
             }
         }
+        g.both_ways();
+        // (each one's hints beside each other, in the order they were given)
+        g.hints_from = vec![0; n + 1];
+        g.said.iter().for_each(|(v, _)| g.hints_from[*v as usize + 1] += 1);
+        (0..n).for_each(|v| g.hints_from[v + 1] += g.hints_from[v]);
+        let mut next = g.hints_from.clone();
+        g.hints = vec![Hint::Reg(0); g.said.len()];
+        for (v, hint) in std::mem::take(&mut g.said) {
+            let at = &mut next[v as usize];
+            g.hints[*at as usize] = hint;
+            *at += 1;
+        }
         g
+    }
+
+    /// Those needed while another holds its value are told of it only there: the other is needed beside each of them too.
+    /// (The bits of 64 of them for 64 others are turned about at once.)
+    fn both_ways(&mut self) {
+        let (n, words) = (self.forbidden.len(), self.words);
+        let rows = |w: usize| (w * 64..((w + 1) * 64).min(n)).enumerate();
+        for a in 0..words {
+            for b in a..words {
+                let (mut one, mut other) = ([0u64; 64], [0u64; 64]);
+                rows(a).for_each(|(k, v)| one[k] = self.with[v * words + b]);
+                rows(b).for_each(|(k, v)| other[k] = self.with[v * words + a]);
+                turned_about(&mut one);
+                turned_about(&mut other);
+                rows(a).for_each(|(k, v)| self.with[v * words + b] |= other[k]);
+                rows(b).for_each(|(k, v)| self.with[v * words + a] |= one[k]);
+            }
+        }
+    }
+
+    fn hint(&mut self, v: V, hint: Hint) {
+        self.said.push((v as u32, hint));
+    }
+
+    /// What would be best for `v`.
+    fn hints(&self, v: V) -> &[Hint] {
+        &self.hints[self.hints_from[v] as usize..self.hints_from[v + 1] as usize]
     }
 
     /// Those whose values are needed while `v` holds its own.
@@ -20564,8 +20681,8 @@ impl Graph {
     }
 
     fn same(&mut self, a: V, b: V) {
-        self.hints[a].push(Hint::Same(b));
-        self.hints[b].push(Hint::Same(a));
+        self.hint(a, Hint::Same(b));
+        self.hint(b, Hint::Same(a));
     }
 
     /// A register for each virtual one, or the ones that can't get any.
@@ -20579,12 +20696,16 @@ impl Graph {
         let mut gone: Vec<bool> = (0..n).map(|v| self.count[v] == 0).collect();
         let mut there = vec![0; self.words];
         (0..n).filter(|v| !gone[*v]).for_each(|v| put(&mut there, v));
+        // (how many are around each, counted on for those that aren't sure yet)
         let mut around: Vec<u32> = (0..n).map(|v| self.around(v).iter().zip(&there).map(|(a, b)| (a & b).count_ones()).sum()).collect();
-        let mut stack = Vec::new();
+        let room: Vec<u32> = (0..n).map(|v| allowed(v).count_ones()).collect();
+        let mut stack = Vec::with_capacity(n);
         // (one that's sure stays so: those around it only go)
-        let is_sure = |v: V, around: &[u32]| around[v] < allowed(v).count_ones();
+        let is_sure = |v: V, around: &[u32]| around[v] < room[v];
         let key = |v: V| std::cmp::Reverse((f.unspillable[v], self.cost[v], v));
         let mut sure: std::collections::BinaryHeap<_> = (0..n).filter(|v| !gone[*v] && is_sure(*v, &around)).map(key).collect();
+        let mut unsure = there;
+        (0..n).filter(|v| is_sure(*v, &around)).for_each(|v| take(&mut unsure, v));
         // (those left, of which the ones gone since are taken out as they're looked through)
         let mut left: Vec<V> = (0..n).filter(|v| !gone[*v]).collect();
         loop {
@@ -20607,11 +20728,15 @@ impl Graph {
             };
             gone[pick] = true;
             stack.push(pick);
-            for u in ones(self.around(pick)) {
-                if !gone[u] {
-                    let was = is_sure(u, &around);
+            take(&mut unsure, pick);
+            for w in 0..self.words {
+                let mut left = self.with[pick * self.words + w] & unsure[w];
+                while left != 0 {
+                    let u = w * 64 + left.trailing_zeros() as usize;
+                    left &= left - 1;
                     around[u] -= 1;
-                    if !was && is_sure(u, &around) {
+                    if is_sure(u, &around) {
+                        take(&mut unsure, u);
                         sure.push(key(u));
                     }
                 }
@@ -20628,13 +20753,17 @@ impl Graph {
         // those a caller wants back that they use, and the values that got none
         // (the registers each would take to save a move: a parameter's, an argument's)
         let wants: Vec<u32> = (0..n)
-            .map(|v| if self.count[v] > 0 { self.hints[v].iter().fold(0, |m, h| if let Hint::Reg(wanted) = h { m | bit(*wanted) } else { m }) } else { 0 })
+            .map(|v| if self.count[v] > 0 { self.hints(v).iter().fold(0, |m, h| if let Hint::Reg(wanted) = h { m | bit(*wanted) } else { m }) } else { 0 })
             .collect();
         // (for the shorter code, a function whose calls are all jumps, see `tail_call`, has no frame unless a register is
         // saved: the first one takes the frame's bytes too)
         let lean = f.small && f.calls && f.order.iter().all(|b| f.blocks[*b].ins.iter().rev().enumerate().all(|(k, ins)| !matches!(ins, Ins::Call { .. }) || k == 0 && tail_call(f, os == Os::Windows, true, *b)));
         let choose = |mut stack: Vec<V>| {
             let mut reg = vec![NONE; n];
+            let mut placed = Placed::new(self.words);
+            // (those with no register yet that would take one to save a move)
+            let mut wanting = vec![0; self.words];
+            (0..n).filter(|v| wants[*v] != 0).for_each(|v| put(&mut wanting, v));
             let mut spilled = Vec::new();
             let mut saved: u32 = 0;
             while let Some(v) = stack.pop() {
@@ -20642,11 +20771,19 @@ impl Graph {
                 // (a register a value around it, not placed yet, would take to save a move: taking it
                 // would make that value move)
                 let mut wanted_around = [0i64; 32];
-                for u in ones(self.around(v)) {
-                    if reg[u] != NONE {
-                        free &= !bit(reg[u]);
-                    } else {
-                        let mut wanted = wants[u];
+                let mut here = free;
+                while here != 0 {
+                    let r = here.trailing_zeros() as u8;
+                    here &= here - 1;
+                    if placed.any(r, self.around(v)) {
+                        free &= !bit(r);
+                    }
+                }
+                for w in 0..self.words {
+                    let mut left = self.with[v * self.words + w] & wanting[w];
+                    while left != 0 {
+                        let mut wanted = wants[w * 64 + left.trailing_zeros() as usize];
+                        left &= left - 1;
                         while wanted != 0 {
                             let r = wanted.trailing_zeros() as usize;
                             wanted_around[r] += if r >= 8 { 3 } else { 2 };
@@ -20656,7 +20793,7 @@ impl Graph {
                 }
                 // (what each register saves of the moves, or costs)
                 let mut moves = wanted_around;
-                for hint in &self.hints[v] {
+                for hint in self.hints(v) {
                     match hint {
                         Hint::Reg(wanted) => moves[*wanted as usize] -= if *wanted >= 8 { 3 } else { 2 },
                         Hint::Rarely(wanted) => moves[*wanted as usize] -= 1,
@@ -20693,6 +20830,8 @@ impl Graph {
                 match order.iter().copied().filter(|r| free & bit(*r) != 0).min_by_key(|r| score(*r)) {
                     Some(r) => {
                         reg[v] = r;
+                        placed.put(r, v);
+                        take(&mut wanting, v);
                         saved |= bit(r) & callee_saved(os);
                     }
                     None if !f.unspillable[v] => spilled.push(v),
@@ -20747,7 +20886,7 @@ impl Graph {
         let taken: u32 = reg.iter().filter(|r| **r != NONE).fold(saved, |m, r| m | bit(*r));
         // what being in `r` saves `v`: a move for each hint it meets, weighed by how often it runs
         let gain = |reg: &[u8], v: V, r: u8| -> u64 {
-            self.hints[v]
+            self.hints(v)
                 .iter()
                 .map(|h| match h {
                     Hint::Reg(wanted) if *wanted == r => self.cost[v] / (self.count[v].max(1) as u64),
@@ -20757,26 +20896,31 @@ impl Graph {
                 })
                 .sum()
         };
+        let mut placed = Placed::new(self.words);
+        (0..reg.len()).filter(|v| reg[*v] != NONE).for_each(|v| placed.put(reg[v], v));
         for _ in 0..8 {
             let mut changed = false;
             for v in 0..reg.len() {
                 let from = reg[v];
-                if from == NONE || self.hints[v].is_empty() {
+                if from == NONE || self.hints(v).is_empty() {
                     continue;
                 }
-                let mut wanted: Vec<u8> = self.hints[v].iter().map(|h| match h { Hint::Reg(r) | Hint::Rarely(r) => *r, Hint::Same(o) => reg[*o] }).filter(|r| *r != NONE && *r != from && taken & bit(*r) != 0 && allowed(v) & bit(*r) != 0).collect();
-                wanted.sort_unstable();
-                wanted.dedup();
-                for to in wanted {
-                    let mut there = ones(self.around(v)).filter(|u| reg[*u] == to);
-                    let (first, more) = (there.next(), there.next().is_some());
+                let of = |h: &Hint| match h { Hint::Reg(r) | Hint::Rarely(r) => *r, Hint::Same(o) => reg[*o] };
+                let mut wanted = self.hints(v).iter().map(of).filter(|r| *r != NONE && *r != from).fold(0, |m, r| m | bit(r)) & taken & allowed(v);
+                while wanted != 0 {
+                    let to = wanted.trailing_zeros() as u8;
+                    wanted &= wanted - 1;
+                    let (first, more) = {
+                        let mut there = ones_of_both(placed.at(to), self.around(v));
+                        (there.next(), there.next().is_some())
+                    };
                     if more {
                         continue;
                     }
                     let before = gain(reg, v, from) + first.map_or(0, |u| gain(reg, u, to));
                     if let Some(u) = first {
                         // (changing places: the other must fit where this one was)
-                        if f.float[u] != f.float[v] || allowed(u) & bit(from) == 0 || ones(self.around(u)).any(|w| w != v && reg[w] == from) {
+                        if f.float[u] != f.float[v] || allowed(u) & bit(from) == 0 || ones_of_both(placed.at(from), self.around(u)).any(|w| w != v) {
                             continue;
                         }
                         reg[u] = from;
@@ -20784,6 +20928,10 @@ impl Graph {
                     reg[v] = to;
                     let after = gain(reg, v, to) + first.map_or(0, |u| gain(reg, u, from));
                     if after > before {
+                        placed.moved(v, from, to);
+                        if let Some(u) = first {
+                            placed.moved(u, to, from);
+                        }
                         changed = true;
                         break;
                     }
@@ -20792,7 +20940,7 @@ impl Graph {
                         reg[u] = to;
                     }
                 }
-                changed |= reg[v] == from && self.settle_together(reg, v, &gain, allowed, f);
+                changed |= reg[v] == from && self.settle_together(reg, &mut placed, v, &gain, allowed, f);
             }
             if !changed {
                 break;
@@ -20803,16 +20951,17 @@ impl Graph {
     /// A value and those it's copied from or to that are in its register, moved all at once to the register of one that's
     /// copied from or to one of them: `i = 1199 - k`, copied to be checked as an index and made 64 bits, where one of the two
     /// alone would leave as many moves. Whether that saved any.
-    fn settle_together(&self, reg: &mut [u8], v: V, gain: &dyn Fn(&[u8], V, u8) -> u64, allowed: &dyn Fn(V) -> u32, f: &Func) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn settle_together(&self, reg: &mut [u8], placed: &mut Placed, v: V, gain: &dyn Fn(&[u8], V, u8) -> u64, allowed: &dyn Fn(V) -> u32, f: &Func) -> bool {
         const MOST: usize = 12;
         let from = reg[v];
         let apart = |reg: &[u8], h: &Hint| if let Hint::Same(o) = h { Some(reg[*o]).filter(|r| *r != NONE && *r != from) } else { None };
         // (each group is looked at once, for what one of them could be with)
-        let Some(to) = self.hints[v].iter().find_map(|h| apart(reg, h)) else { return false };
+        let Some(to) = self.hints(v).iter().find_map(|h| apart(reg, h)) else { return false };
         let mut group = vec![v];
         let mut at = 0;
         while at < group.len() {
-            for h in &self.hints[group[at]] {
+            for h in self.hints(group[at]) {
                 if let Hint::Same(o) = h
                     && reg[*o] == from
                     && !group.contains(o)
@@ -20828,13 +20977,14 @@ impl Graph {
         if group.len() < 2 || f.small && (8..16).contains(&to) && from < 8 {
             return false;
         }
-        if group.iter().any(|m| allowed(*m) & bit(to) == 0 || ones(self.around(*m)).any(|u| reg[u] == to)) {
+        if group.iter().any(|m| allowed(*m) & bit(to) == 0 || placed.any(to, self.around(*m))) {
             return false;
         }
         let saves = |reg: &[u8], r: u8| group.iter().map(|m| gain(reg, *m, r)).sum::<u64>();
         let before = saves(reg, from);
         group.iter().for_each(|m| reg[*m] = to);
         if saves(reg, to) > before {
+            group.iter().for_each(|m| placed.moved(*m, from, to));
             return true;
         }
         group.iter().for_each(|m| reg[*m] = from);
@@ -21027,6 +21177,9 @@ fn around_slow_calls(f: &mut Func, only: Option<(&[V], &[Bits])>) -> Vec<usize> 
     // (the values live across each call, after it: the call's result isn't)
     let across = |f: &Func, b: B, visit: &mut dyn FnMut(usize, &Ins, &Bits)| {
         let block = &f.blocks[b];
+        if !block.ins.iter().any(|ins| matches!(ins, Ins::Call { .. })) {
+            return;
+        }
         let mut live = live_out[b].clone();
         block.term.each_use(|v| put(&mut live, v));
         for (k, ins) in block.ins.iter().enumerate().rev() {
@@ -21039,26 +21192,26 @@ fn around_slow_calls(f: &mut Func, only: Option<(&[V], &[Bits])>) -> Vec<usize> 
             ins.each_use(|u| put(&mut live, u));
         }
     };
-    let (mut rare, mut other) = (vec![false; n], vec![false; n]);
+    let words = n.div_ceil(64).max(1);
+    let (mut rare, mut other) = (vec![0; words], vec![0; words]);
     // (a number or a place's address is made again instead: see `spill`)
     if only.is_some() {
         let counted = counts(f);
         let (_, writes) = &*counted;
         for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter(|ins| remade(ins)) {
-            ins.defs().into_iter().filter(|d| writes[*d] == 1).for_each(|d| other[d] = true);
+            ins.defs().into_iter().filter(|d| writes[*d] == 1).for_each(|d| put(&mut other, d));
         }
     }
     for &b in &f.order {
         let weight = f.blocks[b].weight;
         across(f, b, &mut |_, ins, live| {
             let to = if seldom(ins, weight) { &mut rare } else { &mut other };
-            for v in ones(live) {
-                to[v] = true;
-            }
+            to.iter_mut().zip(live).for_each(|(to, live)| *to |= live);
         });
     }
-    let chosen: ByNumber<usize> = (0..n)
-        .filter(|v| rare[*v] && !other[*v] && !f.float[*v] && only.is_none_or(|only| only.contains(v)))
+    rare.iter_mut().zip(&other).for_each(|(rare, other)| *rare &= !other);
+    let chosen: ByNumber<usize> = ones(&rare)
+        .filter(|v| !f.float[*v] && only.is_none_or(|only| only.contains(v)))
         .map(|v| {
             f.slots.push(8);
             (v, f.slots.len() - 1)
