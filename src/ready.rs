@@ -17,6 +17,7 @@
 
 mod saved;
 
+use crate::frontend::libraries::place;
 use crate::frontend::names::Name;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -26,7 +27,8 @@ use crate::fast::{HashMap, HashSet};
 use crate::frontend::{Expr, IRNode, Literal, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 
-/// What's kept of one setting's functions: how many, where each is (their names in order), and they themselves.
+/// What's kept of one setting's functions: how many, where each is, which are where
+/// their names are looked for (see `find`), and they themselves.
 struct Table {
     bytes: &'static [u8],
     count: usize,
@@ -486,19 +488,23 @@ pub fn missed() -> bool {
     MISSED.swap(false, Ordering::AcqRel)
 }
 
+/// How many places `count` functions are looked for in: twice as many, or more.
+fn places(count: usize) -> usize {
+    (count * 2).next_power_of_two()
+}
+
 fn find(table: &Table, name: &str) -> Option<Function> {
-    let (mut from, mut to) = (0, table.count);
-    while from < to {
-        let middle = (from + to) / 2;
-        let at = In(&table.bytes[4 * middle..]).number();
-        let bytes = &table.bytes[at..];
-        match In(bytes).text().cmp(name) {
-            std::cmp::Ordering::Equal => return Some(Function::read(bytes, table.pool)),
-            std::cmp::Ordering::Less => from = middle + 1,
-            std::cmp::Ordering::Greater => to = middle,
+    let places = table.bytes[4 * table.count..].as_chunks::<2>().0;
+    let last = self::places(table.count) - 1;
+    let mut at = place(name) & last;
+    loop {
+        let n = usize::from(u16::from_le_bytes(places[at])).checked_sub(1)?;
+        let bytes = &table.bytes[In(&table.bytes[4 * n..]).number()..];
+        if In(bytes).bytes() == name.as_bytes() {
+            return Some(Function::read(bytes, table.pool));
         }
+        at = (at + 1) & last;
     }
-    None
 }
 
 // ---------------------------------------------------------------- those a program has
@@ -811,15 +817,19 @@ pub fn keep(functions: &[New], varying: &[Name], header: &str, footer: &str) -> 
         all.push((kept_as(name), out.0));
     }
     all.sort();
-    let all: Vec<Vec<u8>> = all.into_iter().map(|(_, f)| f).collect();
     let mut out = Out::default();
     out.number(all.len());
-    let mut at = 4 * all.len();
-    for f in &all {
+    // (then where each is, and which is where its name is looked for first: see `find`)
+    let mut places = vec![0u16; places(all.len())];
+    let mut at = 4 * all.len() + 2 * places.len();
+    for (n, (name, f)) in all.iter().enumerate() {
         out.number(at);
         at += f.len();
+        let free = (place(name)..).map(|at| at % places.len()).find(|at| places[*at] == 0).expect("twice as many places as names");
+        places[free] = u16::try_from(n + 1).expect("few functions");
     }
-    all.iter().for_each(|f| out.0.extend(f));
+    places.iter().for_each(|n| out.0.extend(n.to_le_bytes()));
+    all.iter().for_each(|(_, f)| out.0.extend(f));
     *MADE.lock().unwrap() = out.0;
     bodies
 }

@@ -4,6 +4,7 @@
 //! Their names start with `__sf_`, which programs can't use.
 
 use crate::frontend::names::Name;
+use super::libraries::Table;
 use super::{Expr, Literal, Part, Token};
 use crate::backend::{Cpu, Os, Target};
 
@@ -444,13 +445,17 @@ pub struct Fact {
     /// what it takes (`name:type`, `,` between them) and gives (nothing: no type)
     takes: &'static str,
     gives: &'static str,
-    calls: &'static str,
-    calls_32: &'static str,
+    calls: &'static [&'static str],
+    calls_32: &'static [&'static str],
 }
 
 /// What starts a line of `runtime.facts` that isn't a function's: a variable of the runtime's, as it's written there (but
 /// for the math's, whose tables are long: see `variables`).
+#[cfg(test)]
 const VARIABLE: &str = "=";
+
+// (`FACTS`, the functions, and `VARIABLES`: made of `runtime.facts` as the compiler itself is built, see `src/build.rs`)
+include!(concat!(env!("OUT_DIR"), "/facts.rs"));
 
 impl Fact {
     /// The function's name, what it takes and what it gives, and nothing for its body (see `is_stub`).
@@ -468,7 +473,7 @@ impl Fact {
     /// The functions it calls once it's lowered for pointers of `pointer` bytes, each as often as it does: the runtime's, and
     /// those one of the runtime's may stand in for (see `stand_in`, `typed_builtin`).
     pub fn calls(self, pointer: i64) -> impl Iterator<Item = &'static str> {
-        if pointer == 8 { self.calls } else { self.calls_32 }.split_ascii_whitespace()
+        if pointer == 8 { self.calls } else { self.calls_32 }.iter().copied()
     }
 }
 
@@ -490,7 +495,7 @@ fn type_of(text: &str) -> super::Type {
 
 /// The runtime's functions, the math's too if `math`, in order.
 pub fn functions(math: bool) -> impl Iterator<Item = (&'static str, Fact)> {
-    FACTS.lines().filter(|line| !line.starts_with(VARIABLE)).filter_map(fact_in).filter(move |(_, fact)| math || !fact.math)
+    FACTS.all().iter().copied().filter(move |(_, fact)| math || !fact.math)
 }
 
 /// The runtime's functions without their bodies (see `is_stub`), the math's too if `math`, in order.
@@ -505,7 +510,7 @@ const PLACE: &str = "__sf_runtime";
 /// only those come where this is, once it's known which (see `lower::write_runtime`). What each takes and gives is known
 /// all the while (see `Defs::runtime`).
 pub fn place(math: bool) -> super::IRNode {
-    let super::IRNode::Function { params, body, .. } = Fact { math, still: false, quiet: false, takes: "", gives: "", calls: "", calls_32: "" }.head(PLACE) else { unreachable!("a function") };
+    let super::IRNode::Function { params, body, .. } = Fact { math, still: false, quiet: false, takes: "", gives: "", calls: &[], calls_32: &[] }.head(PLACE) else { unreachable!("a function") };
     super::IRNode::Function { name: PLACE.into(), params, return_type: if math { super::Type::Float } else { super::Type::Void }, body }
 }
 
@@ -519,12 +524,7 @@ pub fn is_place(node: &super::IRNode) -> Option<bool> {
 
 /// The text of the runtime's variables, the math's too if `math`.
 pub fn variables(math: bool) -> String {
-    // (they're first)
-    let mut variables = String::new();
-    for variable in FACTS.lines().map_while(|line| line.strip_prefix(VARIABLE)) {
-        variables.push_str(variable);
-        variables.push('\n');
-    }
+    let mut variables = VARIABLES.to_string();
     if math {
         for part in items(&SOURCE[SOURCE_WITHOUT_MATH.len()..]).filter(|part| is_variable(part)) {
             match without_numbers(part) {
@@ -577,19 +577,9 @@ fn is_variable(item: &str) -> bool {
     item.starts_with("let ") || item.starts_with("const ")
 }
 
-const FACTS: &str = include_str!("runtime.facts");
-
-/// The function a line of `runtime.facts` is of, and what it says.
-fn fact_in(line: &'static str) -> Option<(&'static str, Fact)> {
-    let mut parts = line.splitn(6, ';');
-    let (name, flags, takes, gives, calls) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    let has = |flag: char| flags.contains(flag);
-    Some((name, Fact { math: has('m'), still: has('s'), quiet: has('q'), takes, gives, calls, calls_32: parts.next().unwrap_or(calls) }))
-}
-
 /// What's known of function `name` if it's written in the runtime.
 pub fn fact(name: &str) -> Option<Fact> {
-    facts().get(name).copied()
+    FACTS.get(name).copied()
 }
 
 /// Whether the code generator knows `name` by name, and hands it 64-bit numbers by where they are always (see `by_value`).
@@ -605,12 +595,12 @@ pub fn printed_by_c(name: &str) -> bool {
 /// The runtime's functions that are made ahead (see `crate::ready`): all but the math, and what starts threads or has to do
 /// with them.
 pub fn without_threads(pointer: i64) -> crate::fast::HashSet<&'static str> {
-    let mut left: crate::fast::HashSet<&'static str> = facts().iter().filter(|(_, fact)| !fact.math).map(|(name, _)| *name).collect();
+    let mut left: crate::fast::HashSet<&'static str> = functions(false).map(|(name, _)| name).collect();
     let threads = |name: &str| matches!(name, super::threads::START | "__sf_blocks_shared");
     left.retain(|name| !threads(name));
     loop {
         let before = left.len();
-        let gone: Vec<&'static str> = left.iter().copied().filter(|name| facts()[name].calls(pointer).any(|f| threads(f) || facts().contains_key(f) && !facts()[f].math && !left.contains(f))).collect();
+        let gone: Vec<&'static str> = left.iter().copied().filter(|name| fact(name).is_some_and(|of| of.calls(pointer).any(|f| threads(f) || fact(f).is_some_and(|f| !f.math) && !left.contains(f)))).collect();
         gone.iter().for_each(|name| { left.remove(name); });
         if left.len() == before {
             return left;
@@ -620,16 +610,17 @@ pub fn without_threads(pointer: i64) -> crate::fast::HashSet<&'static str> {
 
 /// The runtime's own text of `name`, if it's one of its functions'.
 pub fn name_of(name: &str) -> Option<&'static str> {
-    facts().get_key_value(name).map(|(name, _)| *name)
+    place_of(name).map(name_at)
 }
 
-fn facts() -> &'static crate::fast::HashMap<&'static str, Fact> {
-    static KNOWN: std::sync::OnceLock<crate::fast::HashMap<&'static str, Fact>> = std::sync::OnceLock::new();
-    KNOWN.get_or_init(|| {
-        let mut facts = crate::fast::HashMap::with_capacity_and_hasher(1024, Default::default());
-        facts.extend(FACTS.lines().filter(|line| !line.starts_with(VARIABLE)).filter_map(fact_in));
-        facts
-    })
+/// The name of the function at `place` among all of the runtime's.
+pub fn name_at(place: usize) -> &'static str {
+    FACTS.all()[place].0
+}
+
+/// Where the runtime's function `name` is among all of them (see `functions`).
+pub fn place_of(name: &str) -> Option<usize> {
+    FACTS.find(name)
 }
 
 /// What's known of function `name` with this `body`, if it's one of the runtime's left without its own (see `heads`).

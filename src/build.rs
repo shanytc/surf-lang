@@ -155,6 +155,11 @@ fn functions_of(file: usize, text: &[char], functions: &mut Vec<Function>, struc
 
 /// `names` and what each has, as a table looked up by `place`: twice as many places as names.
 fn table(out: &mut String, name: &str, ty: &str, all: &BTreeMap<String, String>) {
+    table_of(out, name, ty, &all.iter().map(|(key, value)| (key.as_str(), value.clone())).collect::<Vec<_>>());
+}
+
+/// `table`, in the order `all` has them.
+fn table_of(out: &mut String, name: &str, ty: &str, all: &[(&str, String)]) {
     let size = (all.len() * 2).next_power_of_two();
     let mut places = vec![0u16; size];
     writeln!(out, "pub static {name}: Table<{ty}, {}, {size}> = Table {{ all: [", all.len()).unwrap();
@@ -255,9 +260,34 @@ fn tables() {
     std::fs::write(folder.join("tables.bin"), bytes).unwrap_or_else(|e| panic!("tables.bin: {e}"));
 }
 
+/// What's known of the runtime's functions (`runtime.facts`, a line for each: see `runtime::Fact`), as a table: a program is
+/// told of them without a text taken apart each time.
+fn facts() {
+    println!("cargo:rerun-if-changed=frontend/runtime.facts");
+    let text = std::fs::read_to_string("frontend/runtime.facts").unwrap_or_else(|e| panic!("runtime.facts: {e}"));
+    let (mut variables, mut all) = (String::new(), Vec::new());
+    for line in text.lines() {
+        if let Some(variable) = line.strip_prefix('=') {
+            variables.extend([variable, "\n"]);
+            continue;
+        }
+        let parts: Vec<&str> = line.split(';').collect();
+        let [name, flags, takes, gives, calls, ref small @ ..] = parts[..] else { panic!("runtime.facts: `{line}`") };
+        let list = |calls: &str| format!("&{:?}", calls.split_whitespace().collect::<Vec<_>>());
+        let [math, still, quiet] = ['m', 's', 'q'].map(|flag| flags.contains(flag));
+        let calls_32 = list(small.first().copied().unwrap_or(calls));
+        all.push((name, format!("Fact {{ math: {math}, still: {still}, quiet: {quiet}, takes: {takes:?}, gives: {gives:?}, calls: {}, calls_32: {calls_32} }}", list(calls))));
+    }
+    let mut out = format!("static VARIABLES: &str = {variables:?};\n");
+    table_of(&mut out, "FACTS", "Fact", &all);
+    let path = std::path::Path::new(&std::env::var("OUT_DIR").expect("cargo's OUT_DIR")).join("facts.rs");
+    std::fs::write(&path, out).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=frontend/libraries/places.rs");
     libraries();
     tables();
+    facts();
 }

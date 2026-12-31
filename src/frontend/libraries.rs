@@ -37,22 +37,32 @@ const NONE: u8 = u8::MAX;
 
 /// Names and what each has, found by the name (see `place`).
 pub struct Table<T: 'static, const NAMES: usize, const PLACES: usize> {
-    all: [(&'static str, T); NAMES],
+    pub(super) all: [(&'static str, T); NAMES],
     /// for each place, which of `all` is there, counted from 1 (0: none, and a name whose place is before it isn't in it)
-    places: [u16; PLACES],
+    pub(super) places: [u16; PLACES],
 }
 
 impl<T, const NAMES: usize, const PLACES: usize> Table<T, NAMES, PLACES> {
     pub fn get(&self, name: &str) -> Option<&T> {
+        self.find(name).map(|n| &self.all[n].1)
+    }
+
+    /// Which of `all` is `name`'s.
+    pub fn find(&self, name: &str) -> Option<usize> {
         let mut at = place(name) & (PLACES - 1);
         while self.places[at] != 0 {
-            let (known, what) = &self.all[usize::from(self.places[at]) - 1];
-            if *known == name {
-                return Some(what);
+            let n = usize::from(self.places[at]) - 1;
+            if self.all[n].0 == name {
+                return Some(n);
             }
             at = (at + 1) & (PLACES - 1);
         }
         None
+    }
+
+    /// All there are, in the table's order.
+    pub fn all(&self) -> &[(&'static str, T)] {
+        &self.all
     }
 }
 

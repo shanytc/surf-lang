@@ -766,7 +766,16 @@ pub fn wanted_of_runtime(program: &[IRNode], pointer: i64) -> HashSet<&'static s
     let asked = runtime::ASKED.iter().copied().filter(|name| floats || !runtime::OF_FLOATS.contains(name));
     let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).chain(strikes_out(program, pointer)).collect();
     let found = reached(program, &from, &also, &not_here);
-    let mut todo: Vec<&'static str> = stubs().filter(|name| found.as_ref().is_none_or(|found| found.contains(*name))).filter_map(runtime::name_of).collect();
+    // (few of them are: those found are looked up, not each of the runtime's)
+    let mut todo: Vec<&'static str> = match &found {
+        None => stubs().filter_map(runtime::name_of).collect(),
+        Some(found) => {
+            let here = program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && runtime::stub(name, body).is_some() && found.contains(name) { runtime::name_of(name) } else { None });
+            let mut others: Vec<usize> = found.iter().filter(|name| not_here(name)).filter_map(|name| runtime::place_of(name)).collect();
+            others.sort_unstable();
+            here.chain(others.into_iter().map(runtime::name_at)).collect()
+        }
+    };
     let threads = super::threads::starts_threads(program);
     let mut wanted: HashSet<&'static str> = todo.iter().copied().collect();
     let mut math = false;
