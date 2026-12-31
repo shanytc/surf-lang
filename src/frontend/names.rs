@@ -7,29 +7,54 @@ use crate::fast::{HashMap, HashSet};
 use std::cell::RefCell;
 
 thread_local! {
-    static NAMES: RefCell<HashSet<&'static str>> = RefCell::new(HashSet::default());
+    static NAMES: RefCell<HashSet<Name>> = RefCell::new(HashSet::default());
     static TYPES: RefCell<HashSet<&'static Ty>> = RefCell::new(HashSet::default());
     static LISTS: RefCell<HashSet<&'static [Ty]>> = RefCell::new(HashSet::default());
 }
 
+/// A name's text, and what a map finds it by, worked out once.
+struct Text {
+    hash: u64,
+    text: &'static str,
+}
+
+impl Text {
+    /// (as a `str` is hashed: its bytes, and then one that's in no text)
+    fn of(text: &'static str) -> Text {
+        let mut hash = crate::fast::Fast::default();
+        std::hash::Hasher::write(&mut hash, text.as_bytes());
+        Text { hash: hash.before(END), text }
+    }
+}
+
+/// What a `str`'s hash ends with.
+const END: u64 = 0xff;
+static NONE: Text = Text { hash: END, text: "" };
+
 /// A struct's, an enum's or a trait's name.
-#[derive(Clone, Copy, Eq, Default)]
-pub struct Name(&'static str);
+#[derive(Clone, Copy)]
+pub struct Name(&'static Text);
 
 impl Name {
     pub fn as_str(&self) -> &'static str {
-        self.0
+        self.0.text
+    }
+}
+
+impl Default for Name {
+    fn default() -> Name {
+        Name(&NONE)
     }
 }
 
 impl From<&str> for Name {
     fn from(text: &str) -> Name {
         NAMES.with_borrow_mut(|names| {
-            Name(names.get(text).copied().unwrap_or_else(|| {
-                let text: &'static str = Box::leak(text.into());
-                names.insert(text);
-                text
-            }))
+            names.get(text).copied().unwrap_or_else(|| {
+                let name = Name(Box::leak(Box::new(Text::of(Box::leak(text.into())))));
+                names.insert(name);
+                name
+            })
         })
     }
 }
@@ -60,74 +85,76 @@ impl From<&Name> for Name {
 
 impl From<Name> for String {
     fn from(name: Name) -> String {
-        name.0.to_string()
+        name.as_str().to_string()
     }
 }
 
 impl std::ops::Deref for Name {
     type Target = str;
     fn deref(&self) -> &str {
-        self.0
+        self.0.text
     }
 }
 
 impl std::borrow::Borrow<str> for Name {
     fn borrow(&self) -> &str {
-        self.0
+        self.0.text
     }
 }
 
+impl Eq for Name {}
+
 impl PartialEq for Name {
     fn eq(&self, other: &Name) -> bool {
-        std::ptr::eq(self.0, other.0) || self.0 == other.0
+        std::ptr::eq(self.0, other.0) || self.0.hash == other.0.hash && self.0.text == other.0.text
     }
 }
 
 impl PartialEq<str> for Name {
     fn eq(&self, other: &str) -> bool {
-        self.0 == other
+        self.0.text == other
     }
 }
 
 impl PartialEq<&str> for Name {
     fn eq(&self, other: &&str) -> bool {
-        self.0 == *other
+        self.0.text == *other
     }
 }
 
 impl PartialEq<String> for Name {
     fn eq(&self, other: &String) -> bool {
-        self.0 == other
+        self.0.text == other
     }
 }
 
 impl PartialEq<Name> for String {
     fn eq(&self, other: &Name) -> bool {
-        self == other.0
+        self == other.0.text
     }
 }
 
 impl PartialEq<Name> for str {
     fn eq(&self, other: &Name) -> bool {
-        self == other.0
+        self == other.0.text
     }
 }
 
 impl PartialEq<Name> for &str {
     fn eq(&self, other: &Name) -> bool {
-        *self == other.0
+        *self == other.0.text
     }
 }
 
 impl AsRef<str> for Name {
     fn as_ref(&self) -> &str {
-        self.0
+        self.0.text
     }
 }
 
 impl AsRef<std::path::Path> for Name {
     fn as_ref(&self) -> &std::path::Path {
-        self.0.as_ref()
+        self.0.text.as_ref()
     }
 }
 
@@ -139,32 +166,34 @@ impl PartialOrd for Name {
 
 impl Ord for Name {
     fn cmp(&self, other: &Name) -> std::cmp::Ordering {
-        self.0.cmp(other.0)
+        self.0.text.cmp(other.0.text)
     }
 }
 
 impl std::hash::Hash for Name {
     fn hash<H: std::hash::Hasher>(&self, hasher: &mut H) {
-        self.0.hash(hasher);
+        // (as its text is: a map of names is asked for a `str` too)
+        hasher.write_u64(self.0.hash);
     }
 }
 
 impl std::fmt::Display for Name {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.pad(self.0)
+        f.pad(self.0.text)
     }
 }
 
 impl std::fmt::Debug for Name {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        std::fmt::Debug::fmt(self.0, f)
+        std::fmt::Debug::fmt(self.0.text, f)
     }
 }
 
 /// What `map` has for the names `a` and `b`, which needn't be kept for it.
 pub fn of_both<'m, V>(map: &'m HashMap<(Name, Name), V>, a: &str, b: &str) -> Option<&'m V> {
     // SAFETY: these two names are gone when this function ends: `get` only compares them with the map's own.
-    let key = unsafe { (Name(std::mem::transmute::<&str, &'static str>(a)), Name(std::mem::transmute::<&str, &'static str>(b))) };
+    let (a, b) = unsafe { (Text::of(std::mem::transmute::<&str, &'static str>(a)), Text::of(std::mem::transmute::<&str, &'static str>(b))) };
+    let key = unsafe { (Name(std::mem::transmute::<&Text, &'static Text>(&a)), Name(std::mem::transmute::<&Text, &'static Text>(&b))) };
     map.get(&key)
 }
 
@@ -207,6 +236,17 @@ pub fn kept_list(list: Vec<Ty>) -> &'static [Ty] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A map of names finds one by its text, however long that is, and one of two names by both.
+    #[test]
+    fn a_name_is_found_by_its_text() {
+        let texts: Vec<String> = (0..40).map(|n| "a longer name than most, of forty letters"[..n].to_string()).collect();
+        let names: HashSet<Name> = texts.iter().map(Name::from).collect();
+        assert!(texts.iter().all(|t| names.contains(t.as_str()) && names.get(t.as_str()).unwrap() == t) && names.len() == 40);
+        assert!(names.contains(&Name::default()) && !names.contains("another"));
+        let both: HashMap<(Name, Name), usize> = texts.iter().enumerate().map(|(i, t)| ((t.into(), texts[39 - i].as_str().into()), i)).collect();
+        assert!((0..40).all(|i| of_both(&both, &texts[i], &texts[39 - i]) == Some(&i)) && of_both(&both, &texts[1], &texts[1]).is_none());
+    }
 
     #[test]
     fn each_is_kept_once() {

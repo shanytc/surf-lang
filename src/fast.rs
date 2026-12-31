@@ -24,6 +24,11 @@ impl Fast {
     fn add(&mut self, v: u64) {
         self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
+
+    /// What, given to a new one, comes to what `v` given to this one does.
+    pub fn before(&self, v: u64) -> u64 {
+        self.0.rotate_left(5) ^ v
+    }
 }
 
 impl Hasher for Fast {
