@@ -350,12 +350,14 @@ def compare(surf, programs, level, cpu, times_run, rivals=None, again=False):
                     # (Linux's count of the most leaves out up to 256 KB of each kind of memory)
                     memory.update((name, max(most, run(exes[name], "held")[1])) for name, most in memory.items() if most < 8)
                 said = {name: hashlib.sha1(r[0][2].encode()).hexdigest() for name, r in runs.items() if r}
+                # (the same program prints the same each time it's run: one that doesn't is wrong, whatever it printed first)
+                unsteady = [name for name, r in runs.items() if len({printed for _, _, printed in r}) > 1]
                 said.update((name, numbers["said"]) for name, numbers in kept.items() if numbers["said"])
                 right = statistics.mode(said.values()) if said else None
                 label = p + (" (variation)" if v else "")
                 rows = [[label], [label], [label], [label]]
                 for name, _ in made:
-                    if name not in results and said.get(name, right) != right:
+                    if name not in results and (name in unsteady or said.get(name, right) != right):
                         results[name] = "wrong"
                     if name in results:
                         cells = [results[name]] * 4
@@ -401,12 +403,15 @@ def number(cell):
 
 
 def standing(rows):
-    """How many of `rows` Surf (its first numbers) wins, ties and loses against the best of the others: a tie is a difference below 1%."""
+    """How many of `rows` Surf (its first numbers) wins, ties and loses against the best of the others: a tie is a difference below 1%.
+    (A program that prints anything but the right result has no number, however fast it is: Surf wins against it, and loses where
+    it's Surf's own.)"""
     won = tied = lost = 0
     for row in rows:
         own, others = number(row[1]), [n for n in map(number, row[2:]) if n is not None]
         if own is None or not others:
             lost += own is None
+            won += own is not None and "wrong" in row[2:]
             continue
         best = min(others)
         won, tied, lost = won + (own < best * 0.99), tied + (best * 0.99 <= own <= best * 1.01), lost + (own > best * 1.01)
