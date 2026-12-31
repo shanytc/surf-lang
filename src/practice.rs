@@ -71,10 +71,20 @@ impl Checked {
         Checked(found)
     }
 
+    /// The same of what the values of the program at hand are used for, which is found out on another thread.
+    pub fn of_values(right: impl FnOnce() -> bool + Send + 'static) -> Checked {
+        let found = Arc::new(OnceLock::new());
+        let to = found.clone();
+        crate::fast::alone(move || {
+            let _ = to.set(std::panic::catch_unwind(std::panic::AssertUnwindSafe(right)).unwrap_or(false));
+        });
+        Checked(found)
+    }
+
     /// Whether it has none, once that's known.
     pub fn is_right(&self) -> bool {
         let right = *self.0.wait();
-        crate::fast::done("what never runs looked through");
+        crate::fast::done("what's looked through beside");
         right
     }
 }

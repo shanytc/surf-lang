@@ -624,8 +624,10 @@ pub struct Parser {
     /// without types are made with (see `generics`): what was found, each call by the function
     /// it's in and where it's written
     probing: bool,
-    /// whether it adds lists: see `typecheck::check`
-    adds_lists: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// whether it adds lists: see `typecheck::adds_lists`
+    adds_lists: bool,
+    /// whether what its values are used for has no errors, where that's looked at beside what else is done with it
+    values_checked: Option<crate::practice::Checked>,
     probed: Vec<(Name, usize, Name, Vec<Name>)>,
     /// (and the copies of generics it turns out to need: a `List<int>` for an array that grows)
     probed_copies: Vec<Name>,
@@ -762,6 +764,12 @@ impl Parser {
         parser.parse_program().is_ok()
     }
 
+    /// Whether there are errors in what the program's values are used for, where that's looked at while it's lowered: it's to
+    /// be read again then, whole. (No code is made of one that has any, nor are other errors told of it.)
+    pub fn has_wrong_values(&self) -> bool {
+        self.values_checked.as_ref().is_some_and(|checked| !checked.is_right())
+    }
+
     /// Whether there are errors in what never runs, or something was asked of the libraries for it that wasn't read (see
     /// `generics::never_run`), known once that's looked through: the program is to be read again, whole.
     pub fn is_wrong_apart(&self) -> bool {
@@ -877,7 +885,8 @@ impl Parser {
             holes: None,
             def_block: false,
             probing: false,
-            adds_lists: Default::default(),
+            adds_lists: false,
+            values_checked: None,
             probed: Vec::new(),
             probed_copies: Vec::new(),
             method_sites: Vec::new(),
@@ -1080,8 +1089,14 @@ impl Parser {
         self.make_void_lambdas(&mut nodes);
         self.make_void_lasts(&mut nodes);
         self.check_ends(&nodes);
-        let type_errors = self.type_errors(&nodes);
-        self.errors.extend(type_errors);
+        let types = typecheck::types(&nodes, &self.vars, &mut self.defs);
+        self.adds_lists = self.abridged() && typecheck::adds_lists(&types, &self.checks);
+        // (a program that's read again, whole, if there are any errors in it is made meanwhile)
+        let again = (self.abridged() || self.runtime_abridged()) && self.errors.is_empty() && self.lexer.errors.is_empty();
+        let beside = again && crate::practice::has_room() && !crate::practice::is_here() && typecheck::Checks::are_few(&self.checks);
+        if !beside {
+            self.errors.extend(typecheck::errors(&types, &self.checks, &self.vars, &self.functions, &self.function_info, &self.flows, &self.lexer.input));
+        }
         crate::fast::done("types checked");
         let runtime = runtime.map(|begun| match begun.get() {
             (false, _) if runtime::nodes_want_math(&nodes) => Parser::runtime_for(true, self.lexer.runtime_abridged),
@@ -1089,10 +1104,16 @@ impl Parser {
         });
         // (done with, and no longer the other holders of the program's expressions: see `ast::Part`)
         let (checks, flows) = (std::mem::take(&mut self.checks), std::mem::take(&mut self.flows));
-        checks.free();
-        flows.free();
         let races = self.races(&nodes);
         self.errors.extend(races);
+        if beside {
+            let (vars, function_info) = (std::mem::take(&mut self.vars), std::mem::take(&mut self.function_info));
+            let all = typecheck::Checks { types, checks, vars, functions: self.functions.clone(), function_info, flows, source: self.lexer.input.clone() };
+            self.values_checked = Some(crate::practice::Checked::of_values(move || all.find_none()));
+        } else {
+            checks.free();
+            flows.free();
+        }
 
         crate::fast::done("checked");
         let mut errors = std::mem::take(&mut self.lexer.errors);
@@ -1134,15 +1155,10 @@ impl Parser {
         Ok(nodes)
     }
 
-    /// The errors in what the program's values are used for.
-    fn type_errors(&mut self, nodes: &[IRNode]) -> Vec<Diagnostic> {
-        typecheck::check(nodes, &self.checks, &self.vars, &self.functions, &self.function_info, &mut self.defs, &self.flows, &self.lexer.input, &self.adds_lists)
-    }
-
     /// Leave out what nothing in the program, `nodes`, comes to call, if it can be read again with it.
     pub fn leave_unreached(&self, nodes: &mut [IRNode]) {
         if self.abridged() {
-            super::unreached::leave_unreached(nodes, self.adds_lists.load(std::sync::atomic::Ordering::Relaxed));
+            super::unreached::leave_unreached(nodes, self.adds_lists);
         }
     }
 

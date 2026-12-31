@@ -110,7 +110,7 @@ fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Forma
     // (only the fields used of a struct read from a list)
     frontend::fields::read(&mut ir, &p.defs);
     let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os, !free_all(), frontend::known::Copies::at(opt, whole));
-    if p.asked_for_more() || ready::missed() {
+    if p.has_wrong_values() || p.asked_for_more() || ready::missed() {
         return Ok(None);
     }
     // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)

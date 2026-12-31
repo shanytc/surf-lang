@@ -8,7 +8,6 @@
 
 use crate::frontend::names::Name;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
 use crate::fast::{HashMap, HashSet, Pieces};
 
 use super::format::Hole;
@@ -185,18 +184,9 @@ pub(crate) enum Into {
     Lambda,
 }
 
-/// Run `checks` on the program `nodes`: one error for each that fails.
-pub(crate) fn check(
-    nodes: &[IRNode],
-    checks: &Pieces<Check>,
-    vars: &HashMap<Name, VarInfo>,
-    functions: &HashMap<Name, (Vec<(Name, Type)>, Type)>,
-    function_info: &HashMap<Name, FuncInfo>,
-    defs: &mut Defs,
-    flows: &Pieces<Flow>,
-    source: &[char],
-    adds_lists: &AtomicBool,
-) -> Vec<Diagnostic> {
+/// The types of the program `nodes`' values. The fields `defs` says are made by assigning to them have theirs from here on
+/// (an int if nothing says otherwise, as for variables).
+pub(crate) fn types(nodes: &[IRNode], vars: &HashMap<Name, VarInfo>, defs: &mut Defs) -> Types {
     let autos = vars
         .iter()
         .filter_map(|(var, info)| match &info.declared {
@@ -205,12 +195,62 @@ pub(crate) fn check(
         })
         .collect();
     let mut types = Types::infer_with(nodes, autos, defs);
-    // fields made by assigning to them now have the types worked out for them (an int if nothing
-    // says otherwise, as for variables)
-    let mut errors = Vec::new();
     *defs = types.defs().clone();
     types.share();
-    let defs: &Defs = defs;
+    types
+}
+
+/// Whether the program adds lists (`xs + ys`) or arrays: see `unreached::leave_unreached`.
+pub(crate) fn adds_lists(types: &Types, checks: &Pieces<Check>) -> bool {
+    checks.iter().any(|check| match check {
+        Check::Operator { op: Token::Plus, left, right } => {
+            [left, right].iter().any(|(side, _)| {
+                let ty = types.by_value(side);
+                super::lower::shared_name(&ty).is_some_and(|s| s.starts_with("List<")) || ty.array().is_some()
+            })
+        }
+        _ => false,
+    })
+}
+
+/// How many checks are few: one thread's.
+const FEW: usize = 4000;
+
+/// All that's looked at for errors in what a program's values are used for (see `errors`), to be done where it doesn't keep
+/// the rest waiting: nothing else is found out.
+pub(crate) struct Checks {
+    pub types: Types,
+    pub checks: Pieces<Check>,
+    pub vars: HashMap<Name, VarInfo>,
+    pub functions: HashMap<Name, (Vec<(Name, Type)>, Type)>,
+    pub function_info: HashMap<Name, FuncInfo>,
+    pub flows: Pieces<Flow>,
+    pub source: std::sync::Arc<Vec<char>>,
+}
+
+impl Checks {
+    /// Whether there aren't more than one thread does in no time.
+    pub fn are_few(checks: &Pieces<Check>) -> bool {
+        checks.len() < FEW
+    }
+
+    pub fn find_none(&self) -> bool {
+        errors(&self.types, &self.checks, &self.vars, &self.functions, &self.function_info, &self.flows, &self.source).is_empty()
+    }
+}
+
+/// Run `checks` on a program whose values are of `types`: one error for each that fails.
+pub(crate) fn errors(
+    types: &Types,
+    checks: &Pieces<Check>,
+    vars: &HashMap<Name, VarInfo>,
+    functions: &HashMap<Name, (Vec<(Name, Type)>, Type)>,
+    function_info: &HashMap<Name, FuncInfo>,
+    flows: &Pieces<Flow>,
+    source: &[char],
+) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    let defs = types.defs();
     // struct literals in braces alone get their type from where they go
     let anonymous: HashMap<usize, (Vec<LitField>, Span)> = checks
         .iter()
@@ -227,7 +267,7 @@ pub(crate) fn check(
         })
         .collect();
     let base = Checker {
-        types: &types,
+        types,
         vars,
         functions,
         function_info,
@@ -237,11 +277,10 @@ pub(crate) fn check(
         literal_from: &literal_from,
         resolved: RefCell::new(HashSet::default()),
         more: RefCell::new(Vec::new()),
-        adds_lists,
     };
     // (a big program's on several threads: each function's moves are its own, each check is but for the
     // struct literals whose struct others say)
-    let threads = if anonymous.is_empty() { crate::fast::threads(checks.len(), 4000) } else { 1 };
+    let threads = if anonymous.is_empty() { crate::fast::threads(checks.len(), FEW) } else { 1 };
     let mut found: Vec<(Vec<Diagnostic>, Vec<Diagnostic>)> = Vec::new();
     let mut moves: Vec<Diagnostic> = Vec::new();
     if threads > 1 {
@@ -328,8 +367,6 @@ struct Checker<'a> {
     resolved: RefCell<HashSet<usize>>,
     /// errors found besides the one each check returns
     more: RefCell<Vec<Diagnostic>>,
-    /// whether the program adds lists (`xs + ys`): see `unreached::leave_unreached`
-    adds_lists: &'a AtomicBool,
 }
 
 /// What something must hold, where that's decided, and a label saying so.
@@ -349,21 +386,20 @@ struct Program<'a> {
     source: &'a [char],
     anonymous: &'a HashMap<usize, (Vec<LitField>, Span)>,
     literal_from: &'a HashMap<usize, Name>,
-    adds_lists: &'a AtomicBool,
 }
 
 impl Program<'_> {
     /// A checker of the program with `types` of its own.
     fn on<'t>(&'t self, types: &'t Types) -> Checker<'t> {
-        let Program { vars, functions, function_info, defs, source, anonymous, literal_from, adds_lists } = *self;
-        Checker { types, vars, functions, function_info, defs, source, anonymous, literal_from, adds_lists, resolved: RefCell::new(HashSet::default()), more: RefCell::new(Vec::new()) }
+        let Program { vars, functions, function_info, defs, source, anonymous, literal_from } = *self;
+        Checker { types, vars, functions, function_info, defs, source, anonymous, literal_from, resolved: RefCell::new(HashSet::default()), more: RefCell::new(Vec::new()) }
     }
 }
 
 impl<'a> Checker<'a> {
     fn program(&self) -> Program<'a> {
-        let Checker { vars, functions, function_info, defs, source, anonymous, literal_from, adds_lists, .. } = *self;
-        Program { vars, functions, function_info, defs, source, anonymous, literal_from, adds_lists }
+        let Checker { vars, functions, function_info, defs, source, anonymous, literal_from, .. } = *self;
+        Program { vars, functions, function_info, defs, source, anonymous, literal_from }
     }
 }
 
@@ -1163,9 +1199,6 @@ impl Checker<'_> {
     fn operator(&self, op: &Token, (left, left_span): &(Part<Expr>, Span), (right, right_span): &(Part<Expr>, Span)) -> Option<Diagnostic> {
         // (Rust's `&a + &b`: the numbers themselves, see `Types::by_value`)
         let (lt, rt) = (self.types.by_value(left), self.types.by_value(right));
-        if *op == Token::Plus && [&lt, &rt].iter().any(|ty| super::lower::shared_name(ty).is_some_and(|s| s.starts_with("List<")) || ty.array().is_some()) {
-            self.adds_lists.store(true, Ordering::Relaxed);
-        }
         let named = |span: Span, ty: &Ty| (span, format!("`{}`", ty.name()));
         // a function: called, kept and passed on, and nothing else
         if let Some((span, ty)) = [(left_span, &lt), (right_span, &rt)].into_iter().find(|(_, ty)| matches!(ty, Ty::Fn(..))) {
