@@ -597,6 +597,31 @@ fn link_here<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::
 type Opened = crate::fast::Later<'static, Option<(std::fs::File, bool)>>;
 thread_local! {
     static PROGRAM: std::cell::RefCell<Option<(PathBuf, Option<Opened>)>> = const { std::cell::RefCell::new(None) };
+    /// Whether the program made on this thread is wanted as objects, not as assembly, if it can be; and those.
+    static OBJECTS: std::cell::RefCell<(bool, Option<Vec<Vec<u8>>>)> = const { std::cell::RefCell::new((false, None)) };
+}
+
+/// Whether the program made next on this thread may be made as objects (see `made_objects`), with no assembly.
+pub fn want_objects(wanted: bool) {
+    OBJECTS.set((wanted, None));
+}
+
+pub(crate) fn wants_objects() -> bool {
+    OBJECTS.with_borrow(|(wanted, _)| *wanted)
+}
+
+pub(crate) fn objects_are(objects: Vec<Vec<u8>>) {
+    OBJECTS.with_borrow_mut(|(_, made)| *made = Some(objects));
+}
+
+/// The program can't be made as objects: it's asked for as assembly the next time.
+pub(crate) fn no_objects() {
+    want_objects(false);
+}
+
+/// The objects the program was made as, its own and its runtime's: its assembly is empty then.
+pub fn made_objects() -> Option<Vec<Vec<u8>>> {
+    OBJECTS.with_borrow_mut(|(_, made)| made.take())
 }
 
 /// The program is going to be `exe`, linked here: `open_early` may open it.

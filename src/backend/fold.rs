@@ -11,6 +11,8 @@ struct Function<'a> {
     name: &'a str,
     /// its lines after the one with its name (without MASM's last, its end)
     lines: Vec<&'a str>,
+    /// what's before that, if it starts at a multiple of something
+    aligned: &'a str,
     /// all of it, and where that starts
     whole: &'a str,
     at: usize,
@@ -24,8 +26,13 @@ fn started(line: &str, masm: bool) -> Option<&str> {
     (!name.is_empty() && !name.contains([' ', '"']) && !name.starts_with("label_")).then_some(name)
 }
 
+/// `code`, a function's, as the line that says what it starts at a multiple of, if there's one, and the rest.
+pub fn aligned(code: &str) -> (&str, &str) {
+    code.split_at(if code.starts_with("    align ") { code.find('\n').map_or(0, |end| end + 1) } else { 0 })
+}
+
 /// Whether nothing after `line`, a function's last, is gone on into: it's a `ret`, a jump, or a call of what stops the program.
-fn is_end(line: &str) -> bool {
+pub fn is_end(line: &str) -> bool {
     const STOPS: [&str; 5] = ["sf___sf_out_of_range_at", "sf___sf_out_of_range", "sf___sf_division_by_zero", "sf___sf_null_used", "sf___sf_trapped"];
     line == "    ret" || line.starts_with("    jmp ") || line.strip_prefix("    call ").is_some_and(|name| STOPS.contains(&name))
 }
@@ -38,27 +45,34 @@ fn is_name(c: char) -> bool {
 /// or by the code made ahead that's linked with it (`ahead`: the names it says).
 pub fn fold(mut asm: String, masm: bool, ahead: &[String]) -> String {
     // (first, as one gone on into with no jump isn't named; and what only one not kept named goes the next time)
-    if let Some(less) = without_unnamed(&asm, masm, ahead) {
+    if let Some((less, _)) = without_unnamed(&asm, masm, ahead, &[]) {
         asm = less;
     }
     one_of_each(asm, masm)
 }
 
 /// `asm` without its functions and texts that nothing else in it names, nor `ahead`, if there are any; nor those that only
-/// such ones name, and so on.
-fn without_unnamed(asm: &str, masm: bool, ahead: &[String]) -> Option<String> {
+/// such ones name, and so on; and which of `functions`, whose code isn't in the text (each one's name, and the names in it), are
+/// kept.
+pub fn without_unnamed(asm: &str, masm: bool, ahead: &[String], functions: &[(&str, Vec<&str>)]) -> Option<(String, Vec<bool>)> {
     let text = |line: &str| line.split_once(" db ").map(|(name, _)| name).filter(|n| n.strip_prefix("lit").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))).map(str::to_string);
     // (a line that says a name is in the other object, or may be used there)
     let said = |line: &str| ["public ", "extrn ", "global ", "extern "].iter().find_map(|word| line.strip_prefix(word)).map(|rest| rest.split(|c| !is_name(c)).next().unwrap_or(rest).to_string());
     let mut all: Vec<(&str, usize, usize)> = Vec::new();
     // (each name said, and which of `all` it's said in, if in any)
     let mut said_in: Vec<(&str, Option<usize>)> = ahead.iter().map(|name| (name.as_str(), None)).collect();
+    for (name, names) in functions.iter() {
+        let inside = name.starts_with("sf_").then_some(all.len());
+        said_in.extend(names.iter().filter(|other| *other != name).map(|other| (*other, inside)));
+        // (nothing to cut out)
+        all.extend(inside.map(|_| (*name, asm.len(), asm.len())));
+    }
     for block in asm.split("\n\n") {
         let at = block.as_ptr() as usize - asm.as_ptr() as usize;
         let skipped = block.split_once('\n').filter(|(first, _)| first.starts_with("section") || first.contains(" segment ")).map_or(0, |(first, _)| first.len() + 1);
         let code = &block[skipped..];
         let mut inside = None;
-        if let Some((first, _)) = code.split_once('\n')
+        if let Some((first, _)) = aligned(code).1.split_once('\n')
             && let Some(name) = started(first, masm)
             && name.starts_with("sf_")
             && let Some(last) = code.trim_end().lines().last()
@@ -134,7 +148,7 @@ fn without_unnamed(asm: &str, masm: bool, ahead: &[String]) -> Option<String> {
         from = end.min(asm.len());
     }
     out.push_str(&asm[from..]);
-    Some(out)
+    Some((out, functions.iter().map(|(name, _)| !gone.contains(name)).collect()))
 }
 
 /// `asm` with functions of the same code kept once, and those that end in another put before it.
@@ -145,14 +159,15 @@ fn one_of_each(asm: String, masm: bool) -> String {
         .filter_map(|block| {
             // (the first after a section's line)
             let block = block.split_once('\n').filter(|(first, _)| first.starts_with("section") || first.contains(" segment ")).map_or(block, |(_, rest)| rest);
-            let (first, body) = block.split_once('\n')?;
+            let (aligned, code) = aligned(block);
+            let (first, body) = code.split_once('\n')?;
             let name = started(first, masm)?;
             let mut lines: Vec<&str> = body.lines().collect();
             if masm && lines.pop()?.strip_suffix(" endp") != Some(name) {
                 return None;
             }
             // (what comes after it isn't gone on into)
-            lines.last().is_some_and(|l| is_end(l)).then(|| Function { name, lines, whole: block, at: block.as_ptr() as usize - asm.as_ptr() as usize, runtime: block.as_ptr() as usize - asm.as_ptr() as usize > runtime_at })
+            lines.last().is_some_and(|l| is_end(l)).then(|| Function { name, lines, aligned, whole: block, at: block.as_ptr() as usize - asm.as_ptr() as usize, runtime: block.as_ptr() as usize - asm.as_ptr() as usize > runtime_at })
         })
         .collect();
     let known: HashMap<&str, usize> = functions.iter().enumerate().map(|(i, f)| (f.name, i)).collect();
@@ -285,6 +300,7 @@ fn alike_and_free(asm: &str, functions: &[Function], labels: &[HashMap<&str, usi
             let first = on.or_else(|| {
                 let mut code = String::with_capacity(f.whole.len() + 1);
                 code.push(if f.runtime { '1' } else { '0' });
+                code.push_str(f.aligned);
                 for line in &f.lines {
                     let mut from = 0;
                     for (at, word) in words(line) {
@@ -330,6 +346,7 @@ fn alike(functions: &[Function], labels: &[HashMap<&str, usize>], known: &HashMa
     for (i, f) in functions.iter().enumerate() {
         let (mut code, mut called) = (String::with_capacity(f.whole.len() + 1), Vec::new());
         code.push(if f.runtime { '1' } else { '0' });
+        code.push_str(f.aligned);
         if alone[i] || !maybe[i] {
             code.push_str(f.name);
         } else {
@@ -379,18 +396,22 @@ fn alike(functions: &[Function], labels: &[HashMap<&str, usize>], known: &HashMa
     kind.iter().enumerate().map(|(i, k)| *first.entry(*k).or_insert(i)).collect()
 }
 
+/// A number for the instructions on `lines`, whatever they're done with: the same for the same ones.
+pub fn instructions<'a>(lines: impl Iterator<Item = &'a str>) -> u64 {
+    lines.fold(0u64, |all, line| {
+        // (a line with a label on it is as any other of these)
+        let instruction = line.strip_prefix("    ").map_or("", |line| line.split(' ').next().unwrap_or(line));
+        instruction.bytes().fold(all.rotate_left(7) ^ 1, |all, c| (all ^ u64::from(c)).wrapping_mul(0x517c_c1b7_2722_0a95))
+    })
+}
+
 /// Whether each of `functions` may come to be the same as another: it's one jump, or there's another in its object with as many
 /// lines, the same instructions on them (what they're done with may be named another way: see `alike`).
 fn perhaps_alike(functions: &[Function]) -> Vec<bool> {
     let first: Vec<(bool, usize, u64)> = functions
         .iter()
         .map(|f| {
-            let all = f.lines.iter().fold(0u64, |all, line| {
-                // (a line with a label on it is as any other of these)
-                let instruction = line.strip_prefix("    ").map_or("", |line| line.split(' ').next().unwrap_or(line));
-                instruction.bytes().fold(all.rotate_left(7) ^ 1, |all, c| (all ^ u64::from(c)).wrapping_mul(0x517c_c1b7_2722_0a95))
-            });
-            (f.runtime, f.lines.len(), all)
+            (f.runtime, f.lines.len(), instructions(f.lines.iter().copied()))
         })
         .collect();
     let mut count: HashMap<(bool, usize, u64), usize> = HashMap::default();
@@ -399,7 +420,7 @@ fn perhaps_alike(functions: &[Function]) -> Vec<bool> {
 }
 
 /// The words of `line` that may be names, and where they are.
-fn words(line: &str) -> impl Iterator<Item = (usize, &str)> {
+pub fn words(line: &str) -> impl Iterator<Item = (usize, &str)> {
     let bytes = line.as_bytes();
     let part = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     let mut at = 0;

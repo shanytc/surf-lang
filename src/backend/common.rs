@@ -256,14 +256,14 @@ pub struct Global {
 /// texts written in the code that nothing made reads (a short one's value is often put in the
 /// code itself), and the runtime's tables (`math.sf`'s, where there's no math, and its engine's
 /// constants). They're left out
-/// as the functions never called are.
-pub fn drop_unread_data(globals: &mut Vec<Global>, code: &[&str]) {
+/// as the functions never called are. (`named`: the names in code that isn't given.)
+pub fn drop_unread_data<'n>(globals: &mut Vec<Global>, code: &[&str], named: impl Iterator<Item = &'n str>) {
     let droppable = |g: &Global| g.name.starts_with("__sf_short") || g.name.starts_with("__sf_text") || g.name.ends_with("__sf_cpu_fused") || (runtime::is_runtime(&g.name) && (g.data.is_some() || runtime::cold(&g.name)));
     let asked: HashSet<&str> = globals.iter().filter(|g| droppable(g)).flat_map(|g| [g.symbol.as_str(), g.name.as_str()]).collect();
     if asked.is_empty() {
         return;
     }
-    let mut used: HashSet<&str> = HashSet::default();
+    let mut used: HashSet<&str> = named.filter_map(|name| asked.get(name).copied()).collect();
     for c in code {
         // (a megabyte or so on each thread, up to the end of a line)
         let mut pieces: Vec<&str> = Vec::new();

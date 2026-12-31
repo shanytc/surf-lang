@@ -97,7 +97,9 @@ pub fn begin(backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cp
     }
     crate::fast::alone(move || {
         HERE.set(SMALL);
+        crate::toolchain::want_objects(format == Format::Object && target == Target::WINDOWS_X64);
         let _ = compiled(backend, target, format, opt, cpu);
+        crate::toolchain::want_objects(false);
         HERE.set(0);
     });
 }

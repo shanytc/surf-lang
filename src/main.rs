@@ -505,6 +505,8 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     if recorded {
         incremental::keep();
         toolchain::program_is(&output);
+        // (a small one is made as objects at once, with no assembly to be read again)
+        toolchain::want_objects(o.opt != Opt::Os && std::env::var_os("SURF_RECORD").is_none() && !given_up());
     }
     let compiled = || compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), o.emit == Emit::Exe, o.verbose);
     let mut made = compiled();
@@ -514,10 +516,18 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         Ok((_, asm, _)) => toolchain::is_big(toolchain::split_runtime(asm).0),
         Err(e) => matches!(e, BuildError::Message(_)),
     };
+    let mut objects = toolchain::made_objects();
+    if made.as_ref().is_ok_and(|(_, asm, _)| asm.is_empty()) && objects.is_none() {
+        surf_lang::fast::done("not made as objects: made again, as assembly");
+        toolchain::want_objects(false);
+        made = compiled();
+    }
     if surf_lang::ready::is_used() && without(&made) {
         surf_lang::fast::done(if made.is_ok() { "a big one: made again, whole" } else { "not made: made again, whole" });
         surf_lang::ready::stop();
+        toolchain::want_objects(false);
         made = compiled();
+        objects = None;
     }
     if made.is_err() {
         toolchain::not_written();
@@ -622,7 +632,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         let done = if o.opt == Opt::Os {
             toolchain::small_program(&parts, runtime, &libs, &output).is_some()
         } else {
-            let objects = toolchain::objects_of(&parts, runtime);
+            let objects = objects.or_else(|| toolchain::objects_of(&parts, runtime));
             surf_lang::fast::done("assembled");
             objects.is_some_and(|objects| toolchain::link_objects(&objects, &libs, &output).is_ok())
         };
@@ -635,6 +645,12 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         if surf_lang::ready::is_used() {
             surf_lang::fast::done("not linked: made again, whole");
             surf_lang::ready::stop();
+            return build(o);
+        }
+        // (another linker's to do: it's given the assembly's objects)
+        if own.is_empty() {
+            surf_lang::fast::done("not linked: made again, as assembly");
+            GIVEN_UP.store(true, std::sync::atomic::Ordering::Relaxed);
             return build(o);
         }
     }
@@ -686,6 +702,13 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     surf_lang::fast::done("linked");
     eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
     Ok(Some(output))
+}
+
+/// Whether the program was made as objects, and couldn't be linked here: it's made as assembly then.
+static GIVEN_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn given_up() -> bool {
+    GIVEN_UP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// What a program's record says it was built with: this compiler, and each option.

@@ -6,7 +6,9 @@
 use crate::fast::HashMap;
 use std::sync::OnceLock;
 
+mod piece;
 mod room;
+pub use piece::{Piece, Placed, assemble_pieces, piece};
 pub use room::assemble_in_room;
 
 /// The object for assembly `text`, or what in it isn't known here.
@@ -503,6 +505,7 @@ enum What {
 
 /// An address the linker fills in: where, whose, and how many bytes of the instruction come after it (for the
 /// data's, which are whole addresses, none).
+#[derive(Clone, Copy)]
 struct Fixup {
     at: u32,
     symbol: u32,
