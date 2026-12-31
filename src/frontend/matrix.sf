@@ -2460,7 +2460,7 @@ fn matrix_eigenvalues(a: Matrix<complex>) -> Matrix<complex> {
             let w = Matrix<complex>::zeros(m, 1);
             if norm > 0.0 {
                 let x0 = h.data[c * n + c];
-                let phase = abs(x0) == 0.0 ? complex(1, 0) : x0 / abs(x0);
+                let phase = abs(x0) == 0.0 ? complex::new(1, 0) : x0 / abs(x0);
                 for i in c..m {
                     w.data[i] = h.data[i * n + c];
                 }
@@ -2475,7 +2475,7 @@ fn matrix_eigenvalues(a: Matrix<complex>) -> Matrix<complex> {
                         w.data[i] = w.data[i] / wn;
                     }
                     for j in 0..m {
-                        let dot = 0j;
+                        let dot = complex::new(0.0, 0);
                         for i in c..m {
                             dot = dot + w.data[i].conj() * h.data[i * n + j];
                         }
@@ -2491,7 +2491,7 @@ fn matrix_eigenvalues(a: Matrix<complex>) -> Matrix<complex> {
         }
         for c in 0..m - 1 {
             for i in 0..m {
-                let dot = 0j;
+                let dot = complex::new(0.0, 0);
                 for j in c..m {
                     dot = dot + h.data[i * n + j] * ws.data[j * m + c];
                 }

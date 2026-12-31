@@ -88,6 +88,12 @@ pub fn beside(name: &str) -> bool {
     BESIDE.get(name.split('<').next().unwrap_or(name)).is_some()
 }
 
+/// The functions of library `file` that are read as they're needed: from which character of its text to which, and the name.
+pub fn functions_in(file: &str) -> impl Iterator<Item = (usize, usize, &'static str)> {
+    let n = FILES.iter().position(|f| *f == file);
+    FUNCTIONS.iter().filter(move |f| Some(usize::from(f.file)) == n).map(|f| (f.from as usize, f.to as usize, f.name))
+}
+
 /// Whether library `file` is one whose functions are read as they're needed.
 pub fn read_in_part(file: &str) -> bool {
     FILES.contains(&file)

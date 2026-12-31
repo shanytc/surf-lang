@@ -313,18 +313,19 @@ fn go_fields(item: &mut Vec<Tok>, input: &[char]) {
 /// - Go's `xs = append(xs, 4)`: `xs.push(4)`
 ///
 /// Whether there's any sign of a list in them (the file lists are written in is added if so).
-pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
+/// `theirs`: there is in the libraries' it uses.
+pub fn list_spellings(mut tokens: Vec<Tok>, theirs: bool) -> (Vec<Tok>, bool) {
     // (a `range` of the program's own is left alone)
-    let own_range = tokens.windows(2).any(|w| super::algorithms::declares(&w[0].0) && word(Some(&w[1])) == Some("range"));
+    let own_range = own_range(&tokens);
     // (a big program's functions, on several threads: nothing written of a list goes on after a `}`
     // that ends one, outside every other)
     let threads = crate::fast::threads(tokens.len(), 50_000);
     if threads > 1 && !crate::fast::any_at(tokens.len(), |i| may_be_list(&tokens, i)) {
-        return (tokens, false);
+        return if theirs { (new_lists(tokens), true) } else { (tokens, false) };
     }
     if threads < 2 {
         let (tokens, any) = lists_written(tokens, own_range);
-        return if any { (new_lists(tokens), true) } else { (tokens, false) };
+        return if any || theirs { (new_lists(tokens), true) } else { (tokens, false) };
     }
     let (each, mut depth, mut from) = (tokens.len() / (threads * 4), 0i32, 0);
     let mut ends = Vec::new();
@@ -363,7 +364,7 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
     });
     let mut made: Vec<_> = made.into_iter().flatten().collect();
     made.sort_by_key(|(at, ..)| *at);
-    let any = made.iter().any(|(_, _, any)| *any);
+    let any = theirs || made.iter().any(|(_, _, any)| *any);
     if any {
         // (those parts that have what that looks for)
         let looked_for = |own: &[Tok]| own.iter().any(|t| matches!(word(Some(t)), Some("List" | "append")));
@@ -380,6 +381,11 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
     }
     let more = made.iter().map(|(_, own, _)| own.len()).sum::<usize>() / 8;
     (crate::fast::joined(made.into_iter().map(|(_, own, _)| own).collect(), more, |_, _| {}), any)
+}
+
+/// Whether `tokens` have a `range` of their own.
+pub fn own_range(tokens: &[Tok]) -> bool {
+    tokens.windows(2).any(|w| super::algorithms::declares(&w[0].0) && word(Some(&w[1])) == Some("range"))
 }
 
 /// Whether there's something at `tokens[i]` that `lists_written` may change, or see a sign of a list in.

@@ -31,9 +31,13 @@ const MATH: u8 = 0x80;
 /// A token is 8 bytes: where it starts (3 bytes), what it is, how long it is in the text and its name's number (2 each).
 const SIZE: usize = 8;
 
-/// What's said of a file: its text's mark, where its tokens are among all, and whether they're a program's as they are (no
-/// directive among them).
-const FILE: usize = 20;
+/// What's said of a file: its text's mark, where its tokens are among all, whether they're a program's as they are (no
+/// directive among them), and where its signs are among all (see `preprocess::settled`): each is from which character of the
+/// text on it holds, and what it is, 4 bytes each.
+const FILE: usize = 28;
+const SIGN: usize = 8;
+/// Before all: how many files, names and signs there are.
+const START: usize = 12;
 
 static GIVEN: OnceLock<&'static [u8]> = OnceLock::new();
 
@@ -62,6 +66,15 @@ pub struct Lexed {
     letters: &'static str,
     /// whether they're a program's as they are: no directive is among them
     pub plain: bool,
+    signs: &'static [u8],
+}
+
+/// A library's text as it's read: its tokens, whether a program is to have them as they are, and its signs.
+pub struct Read<'t> {
+    pub text: &'t str,
+    pub tokens: Vec<(Token, Span)>,
+    pub plain: bool,
+    pub signs: Vec<(usize, u32)>,
 }
 
 /// The names of the tokens taken so far, by their numbers.
@@ -76,12 +89,18 @@ impl Lexed {
 
     fn among(made: &'static [u8], text: &str) -> Option<Lexed> {
         let mark = mark(text);
-        let (files, names) = (number(made, 0), number(made, 4));
-        let known = made[8..].chunks_exact(FILE).take(files).find(|f| f[..8] == mark.to_le_bytes())?;
-        let (ends, rest) = made[8 + files * FILE..].split_at(names * 4);
+        let (files, names, signs) = (number(made, 0), number(made, 4), number(made, 8));
+        let known = made[START..].chunks_exact(FILE).take(files).find(|f| f[..8] == mark.to_le_bytes())?;
+        let (all_signs, rest) = made[START + files * FILE..].split_at(signs * SIGN);
+        let (ends, rest) = rest.split_at(names * 4);
         let (letters, tokens) = rest.split_at(number(ends, ends.len() - 4));
         let letters = std::str::from_utf8(letters).ok()?;
-        Some(Lexed { tokens: &tokens[number(known, 8) * SIZE..number(known, 12) * SIZE], ends, letters, plain: known[16] == 1 })
+        Some(Lexed { tokens: &tokens[number(known, 8) * SIZE..number(known, 12) * SIZE], ends, letters, plain: known[16] == 1, signs: &all_signs[number(known, 20) * SIGN..number(known, 24) * SIGN] })
+    }
+
+    /// The signs of what's from character `from` to `to` of the text.
+    pub fn signs(&self, from: usize, to: usize) -> u32 {
+        self.signs.chunks_exact(SIGN).filter(|sign| (from..to).contains(&number(sign, 0))).fold(0, |all, sign| all | number(sign, 4) as u32)
     }
 
     /// Put those from character `from` to `to` of the text, which starts at offset `at`, in `out`. Says whether what they
@@ -126,11 +145,12 @@ impl Lexed {
 
 /// The tokens of `texts`, each with those the lexer makes of it, and whether a program is to have them as they are.
 /// `math` says which names are math functions'.
-pub fn made(texts: &[(&str, Vec<(Token, Span)>, bool)], math: &dyn Fn(&str) -> bool) -> Vec<u8> {
+pub fn made(texts: &[Read], math: &dyn Fn(&str) -> bool) -> Vec<u8> {
     let mut numbers: std::collections::BTreeMap<&str, usize> = Default::default();
     let mut names: Vec<&str> = Vec::new();
     let (mut files, mut tokens): (Vec<u8>, Vec<u8>) = Default::default();
-    for (text, read, plain) in texts {
+    let mut signs: Vec<u8> = Vec::new();
+    for Read { text, tokens: read, plain, signs: of_it } in texts {
         assert!(text.is_ascii() && text.len() < 1 << 24, "a library's text is plain letters, and not that long");
         let from = tokens.len() / SIZE;
         for (i, (token, at)) in read.iter().enumerate() {
@@ -162,10 +182,13 @@ pub fn made(texts: &[(&str, Vec<(Token, Span)>, bool)], math: &dyn Fn(&str) -> b
             tokens.extend(u16::try_from(name).expect("few names").to_le_bytes());
         }
         files.extend(mark(text).to_le_bytes());
-        files.extend([from as u32, (tokens.len() / SIZE) as u32, u32::from(*plain)].iter().flat_map(|n| n.to_le_bytes()));
+        let signs_from = signs.len() / SIGN;
+        signs.extend(of_it.iter().flat_map(|(from, sign)| [*from as u32, *sign]).flat_map(u32::to_le_bytes));
+        files.extend([from, tokens.len() / SIZE, usize::from(*plain), signs_from, signs.len() / SIGN].iter().flat_map(|n| (*n as u32).to_le_bytes()));
     }
-    let mut made: Vec<u8> = [texts.len() as u32, names.len() as u32].iter().flat_map(|n| n.to_le_bytes()).collect();
+    let mut made: Vec<u8> = [texts.len() as u32, names.len() as u32, (signs.len() / SIGN) as u32].iter().flat_map(|n| n.to_le_bytes()).collect();
     made.extend(files);
+    made.extend(signs);
     let mut end = 0;
     for name in &names {
         end += name.len();
@@ -175,7 +198,7 @@ pub fn made(texts: &[(&str, Vec<(Token, Span)>, bool)], math: &dyn Fn(&str) -> b
     made.extend(tokens);
     // (what a program gets is what the lexer gives)
     let kept: &'static [u8] = Box::leak(made.clone().into_boxed_slice());
-    for (text, read, _) in texts {
+    for Read { text, tokens: read, .. } in texts {
         let mut again = Vec::new();
         Lexed::among(kept, text).expect("a library's tokens").put(0, text.len(), 0, &mut Names::default(), &mut again);
         assert!(again == *read, "a library's tokens come out as others");

@@ -15,6 +15,8 @@
 //! The files' texts are kept one after another (see `Sources`), so every token's span says which
 //! file it's in; a macro's tokens get the span of where the macro is used.
 
+mod settled;
+
 use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
 use std::sync::Arc;
@@ -2975,18 +2977,22 @@ fn receiver_start(out: &[Tok]) -> usize {
     }
 }
 
+/// Whether a program has something of its own by the name `complex`: its numbers aren't Surf's then.
+fn own_complex(tokens: &[Tok]) -> bool {
+    let declares = |k: &str| matches!(k, "struct" | "class" | "enum" | "type" | "union" | "fn" | "def" | "function" | "let" | "var" | "const" | "mut" | "auto");
+    tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "complex"))
+        // (`complex = 5`, but not `let z: complex = 1j`, where it's the type)
+        || tokens.windows(3).any(|w| {
+            is_word(&w[1].0, "complex") && w[2].0 == Token::Assign && !matches!(w[0].0, Token::Colon | Token::Arrow | Token::Less | Token::Comma | Token::Star | Token::Ampersand | Token::Identifier(_))
+        })
+}
+
 /// `tokens` with Python's ways of making a complex number made `complex::new(real, imag)`:
 /// `4j` and `2.5j` (`complex::new(0.0, 4)`), `complex(3, 4)`, `complex(2)`, `complex()`.
 /// Whether the program uses complex numbers (and has no `complex` of its own).
 fn complex_spellings(tokens: &mut Vec<Tok>) -> bool {
     // (a `complex` of the program's own: a type, a function or a variable)
-    let declares = |k: &str| matches!(k, "struct" | "class" | "enum" | "type" | "union" | "fn" | "def" | "function" | "let" | "var" | "const" | "mut" | "auto");
-    let own = tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "complex"))
-        // (`complex = 5`, but not `let z: complex = 1j`, where it's the type)
-        || tokens.windows(3).any(|w| {
-            is_word(&w[1].0, "complex") && w[2].0 == Token::Assign && !matches!(w[0].0, Token::Colon | Token::Arrow | Token::Less | Token::Comma | Token::Star | Token::Ampersand | Token::Identifier(_))
-        });
-    if own {
+    if own_complex(tokens) {
         return false;
     }
     let mut used = false;
@@ -3321,21 +3327,55 @@ fn never_full() -> String {
     text.replace("self.maxlen >= 0", "false           ")
 }
 
+/// Whether `token` says a queue has a most it holds.
+fn bounds(token: &Token) -> bool {
+    matches!(token, Token::Identifier(w) if w == "bounded" || w == "from_bounded")
+}
+
+/// Whether `token` is one of C's functions of `long long`s that Surf has itself.
+fn c_long(token: &Token) -> bool {
+    matches!(token, Token::Identifier(w) if matches!(w.as_str(), "strtoll" | "strtoull" | "atoll" | "llabs"))
+}
+
+/// Whether `word` is the name of a tuple's type, `Tuple2`.
+fn tuple_name(word: &str) -> bool {
+    word.strip_prefix("Tuple").is_some_and(|n| n.parse::<u8>().is_ok())
+}
+
+/// Whether `tokens` declare a type whose name is `such`.
+fn declares(tokens: &[Tok], such: impl Fn(&str) -> bool) -> bool {
+    let word = |t: &Tok| if let Token::Identifier(w) = &t.0 { Some(w.as_str()) } else { None };
+    tokens.windows(2).any(|w| matches!(word(&w[0]), Some("struct" | "class" | "enum" | "type" | "union")) && word(&w[1]).is_some_and(&such))
+}
+
+/// Whether there's a list of texts among `tokens`, which are Surf's spellings by now.
+fn lists_texts(tokens: &[Tok]) -> bool {
+    tokens.windows(3).any(|w| {
+        (is_word(&w[0].0, "List") || is_word(&w[0].0, "list"))
+            && matches!(w[1].0, Token::Less | Token::LBracket)
+            && matches!(&w[2].0, Token::Identifier(t) if matches!(t.as_str(), "string" | "str" | "String"))
+    })
+}
+
 /// The tokens of Surf's libraries, for the compiler being built to have (see `libraries::lexed`).
 pub fn library_tokens() -> Vec<u8> {
+    let never_full = never_full();
     let texts = [
-        TEXTS, BITS_FILE, RANDOM_FILE, ORDERS, ORDERING, RESULT, SEARCH, HEAP, DEQUE, &never_full(), RANGES, VECTORS, ARGS, CLONGS, LISTS, ARRAYS, MAPS, SETS, TUPLES,
-        COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION,
+        ("texts.sf", TEXTS), ("bits.sf", BITS_FILE), ("random.sf", RANDOM_FILE), ("orders.sf", ORDERS), ("ordering.sf", ORDERING), ("result.sf", RESULT),
+        ("search.sf", SEARCH), ("heap.sf", HEAP), ("deque.sf", DEQUE), ("deque.sf", &never_full), ("ranges.sf", RANGES), ("vectors.sf", VECTORS),
+        ("args.sf", ARGS), ("clongs.sf", CLONGS), ("lists.sf", LISTS), ("arrays.sf", ARRAYS), ("maps.sf", MAPS), ("sets.sf", SETS), ("tuples.sf", TUPLES),
+        ("complex.sf", COMPLEX), ("matrix.sf", MATRIX), ("threads.sf", THREADS), ("bignum.sf", BIGNUM), ("decimal.sf", DECIMAL), ("fraction.sf", FRACTION),
     ];
     let of_targets: HashSet<&str> = Target::ALL.iter().flat_map(|target| predefined(*target)).map(|(name, _)| name).collect();
-    let read = texts.map(|text| {
+    let read = texts.map(|(file, text)| {
         let chars: Vec<char> = text.chars().chain(['\n']).collect();
         let (tokens, errors, unterminated) = lexed(&chars, 0);
         assert!(errors.is_empty() && !unterminated, "a library has errors: {errors:?}");
         // (a directive, a macro of the target's, or an import: see `Pre::run`)
         let plain = |t: &Token| !matches!(t, Token::Directive(_) | Token::Dollar) && !matches!(t, Token::Identifier(name) if matches!(name.as_str(), "import" | "mod" | "use") || of_targets.contains(name.as_str()));
         let plain = tokens.iter().all(|(t, _)| plain(t));
-        (text, tokens, plain)
+        let signs = settled::signs_in(file, &tokens);
+        super::libraries::lexed::Read { text, tokens, plain, signs }
     });
     super::libraries::lexed::made(&read, &super::runtime::names_math)
 }
@@ -3359,6 +3399,9 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     // (a big program's own names take longer to look through than a few functions more to compile)
     const FEW: usize = 50_000;
     p.in_part = (!options.whole && p.out.len() < FEW).then(Default::default);
+    // (from here on `p.out` is the program's own, as long as it can be: see `settled`)
+    p.apart = true;
+    p.theirs_in_part = true;
     drop_c_static(&mut p.out);
     // (a program with its own `set` or `Set` has no Python's sets: asked before the library's
     // files are added, some of which have a `set` or `Set` method: maps', JavaScript's `m.set`)
@@ -3417,7 +3460,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     }
     if found.has(&p.out, QUEUES) && super::algorithms::queues(&mut p.out, &p.imports) {
         // (no `maxlen` in the program: nothing asks whether a queue is full)
-        let most = p.out.iter().any(|(t, _)| matches!(t, Token::Identifier(w) if w == "bounded" || w == "from_bounded"));
+        let most = p.out.iter().any(|(t, _)| bounds(t));
         if most {
             crate::ready::without_queues();
         }
@@ -3427,7 +3470,6 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     found.stale = true;
     // a program that uses matrices gets the file they're written in (see `matrix.sf`), unless it
     // has a `Matrix` of its own; then one that uses complex numbers (as matrices do), theirs
-    let declares = |k: &str| matches!(k, "struct" | "class" | "enum" | "type" | "union");
     // (numpy's functions, made Surf's matrices' and vectors', see `numpy_spellings`)
     let (numpy, numpy_names) = (p.numpy.clone(), p.numpy_names.clone());
     numpy_spellings(&mut p.out, &numpy, &numpy_names, &mut p.errors);
@@ -3438,17 +3480,16 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         p.file("args.sf", ARGS, &dir, None);
     }
     // (C's `strtoll` and its kin, unless the program has its own)
-    let c_long = |t: &Token| matches!(t, Token::Identifier(w) if matches!(w.as_str(), "strtoll" | "strtoull" | "atoll" | "llabs"));
     let calls = |w: &[(Token, Span)]| c_long(&w[1].0) && w[2].0 == Token::LParen;
     if p.out.windows(3).any(|w| calls(w) && w[0].0 != Token::Dot) && !p.out.windows(3).any(|w| calls(w) && matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "fn" | "def" | "func" | "function" | "int" | "long"))) {
         p.file("clongs.sf", CLONGS, &dir, None);
     }
     found.stale = true;
     let matrices = found.has(&p.out, MATRICES);
-    let own_matrix = matrices && p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "Matrix"));
+    let own_matrix = matrices && declares(&p.out, |w| w == "Matrix");
     // (and vectors, numpy's 1-D arrays: a program's own `Vector` stays its own, matrices' named
     // apart from it)
-    let own_vector = matrices && p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "Vector"));
+    let own_vector = matrices && declares(&p.out, |w| w == "Vector");
     let uses = |p: &Pre, name: &str| p.out.iter().any(|(t, _)| is_word(t, name));
     if !own_matrix && (matrices && (uses(&p, "Matrix") || (!own_vector && uses(&p, "Vector"))) || !numpy.is_empty() || !numpy_names.is_empty()) {
         let text = if own_vector { MATRIX.replace("Vector<", "MatrixVector<") } else { MATRIX.to_string() };
@@ -3462,7 +3503,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         p.file("threads.sf", THREADS, &dir, None);
         found.stale = true;
     }
-    if found.run(&mut p.out, COMPLEXES, complex_spellings) {
+    if found.run(&mut p.out, COMPLEXES, complex_spellings) || p.signs & settled::COMPLEX_NUMBERS != 0 && !own_complex(&p.out) {
         p.file("complex.sf", COMPLEX, &dir, None);
         found.stale = true;
     }
@@ -3492,43 +3533,39 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     let collections = p.collections;
     // a program that uses maps gets the file they're written in (see `maps.sf`), before lists:
     // a map's keys and values are given as lists (unless it has a `Map` of its own)
-    let own_map = found.has(&p.out, MAPPING) && p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "Map"));
+    let own_map = found.has(&p.out, MAPPING) && declares(&p.out, |w| w == "Map");
     if !own_map && found.run(&mut p.out, MAPPING | BRACES, |tokens| map_spellings(tokens, collections)) {
         p.file("maps.sf", MAPS, &dir, None);
         found.stale = true;
     }
     // and one that uses sets the file they're written in (see `sets.sf`), before lists too
-    if !own_set && found.run(&mut p.out, SETTING | STD | BRACES, set_spellings) {
+    if !own_set && (found.run(&mut p.out, SETTING | STD | BRACES, set_spellings) || p.signs & settled::SET != 0) {
         p.file("sets.sf", SETS, &dir, None);
         found.stale = true;
     }
     // a program that may write tuples gets the file they're written in (see `tuples.sf`), unless
     // it has a `TupleN` of its own
-    let tuple_named = |t: &Token| matches!(t, Token::Identifier(t) if t.starts_with("Tuple") && t[5..].parse::<u8>().is_ok());
-    let own_tuple = found.has(&p.out, TUPLE_NAMES) && p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && tuple_named(&w[1].0));
+    let own_tuple = found.has(&p.out, TUPLE_NAMES) && declares(&p.out, tuple_name);
     if !own_tuple {
         found.run(&mut p.out, TUPLED | STD, tuple_spellings);
-        if super::tuples::may_tuple(&p.out) || found.has(&p.out, TUPLE_NAMES) && p.out.iter().any(|(t, _)| tuple_named(t)) {
+        let named = |t: &Token| matches!(t, Token::Identifier(w) if tuple_name(w));
+        if p.signs & settled::TUPLE != 0 || super::tuples::may_tuple(&p.out) || found.has(&p.out, TUPLE_NAMES) && p.out.iter().any(|(t, _)| named(t)) {
             p.file("tuples.sf", TUPLES, &dir, None);
             found.stale = true;
         }
     }
     // a program that uses lists gets the file they're written in (see `lists.sf`)
     // (unless it has a `List` of its own; every language's way of writing a list is made `List<T>` first)
-    let own = found.has(&p.out, LISTING) && p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "List"));
+    let own = found.has(&p.out, LISTING) && declares(&p.out, |w| w == "List");
     if !own {
-        let (tokens, any) = super::generics::list_spellings(std::mem::take(&mut p.out));
+        let (tokens, any) = super::generics::list_spellings(std::mem::take(&mut p.out), p.signs & settled::LIST != 0);
         p.out = tokens;
         // a program that may call an array's function gets the file they're written in (see
         // `arrays.sf`), and lists if one may make a list (not the runtime: it has none of a
         // program's arrays, nor its lists)
         let (arrays, listing) = if name == super::runtime::FILE { (false, false) } else { may_use_arrays(&p.out) };
-        let texts = any
-            && p.out.windows(3).any(|w| {
-                (is_word(&w[0].0, "List") || is_word(&w[0].0, "list"))
-                    && matches!(w[1].0, Token::Less | Token::LBracket)
-                    && matches!(&w[2].0, Token::Identifier(t) if matches!(t.as_str(), "string" | "str" | "String"))
-            });
+        let (arrays, listing) = (arrays || p.signs & settled::ARRAY != 0, listing || p.signs & settled::ARRAY_TO_LIST != 0);
+        let texts = any && (lists_texts(&p.out) || p.signs & settled::LIST_OF_TEXTS != 0);
         if texts {
             p.expect(&["texts.sf"]);
         }
@@ -3545,6 +3582,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
             p.file("arrays.sf", ARRAYS, &dir, None);
         }
     }
+    p.together();
     crate::fast::done("tokens: maps, sets, tuples, lists");
     p.out.push((Token::EOF, Span::at(eof)));
     // (generics are written out here, a copy for each use: see `generics`)
@@ -4826,6 +4864,13 @@ struct Pre {
     in_part: Option<super::libraries::Reading>,
     /// the names in what's read of them (see `libraries::lexed`)
     names: super::libraries::lexed::Names,
+    /// whether the libraries' tokens are kept apart from the program's: those, and what the passes would find in them (see
+    /// `settled`)
+    apart: bool,
+    theirs: Vec<Tok>,
+    /// whether all of them are of libraries read in part
+    theirs_in_part: bool,
+    signs: u32,
 }
 
 /// A file read ahead of its import: its text, and its tokens as if the program were this file alone.
@@ -4960,7 +5005,8 @@ impl Pre {
                         let theirs: Vec<bool> = sources.files.iter().map(|f| f.library && super::libraries::read_in_part(&f.name)).collect();
                         // (most tokens are of the file the one before them is of)
                         let mut last = 0;
-                        let own = self.out.iter().filter(|(_, at)| {
+                        let theirs_read = if self.theirs_in_part { &[][..] } else { &self.theirs[..] };
+                        let own = self.out.iter().chain(theirs_read).filter(|(_, at)| {
                             if !(sources.files[last].start..sources.files[last].end).contains(&at.start) {
                                 last = sources.file_at(at.start);
                             }
@@ -4973,7 +5019,11 @@ impl Pre {
                 if let Some(ready) = ready {
                     // (nothing in them is another thing to this program: they're its tokens as they are)
                     let as_they_are = ready.plain && self.modules.is_empty() && self.whole.is_empty();
-                    let mut tokens = if as_they_are { std::mem::take(&mut self.out) } else { Vec::new() };
+                    if !as_they_are {
+                        self.together();
+                    }
+                    let to = if self.apart { &mut self.theirs } else { &mut self.out };
+                    let mut tokens = if as_they_are { std::mem::take(to) } else { Vec::new() };
                     let about = parts.iter().map(|(from, to)| to - from).sum::<usize>() / 5;
                     if tokens.capacity() - tokens.len() < about {
                         tokens.reserve(about + (1 << 13));
@@ -4981,11 +5031,16 @@ impl Pre {
                     let math = parts.iter().fold(false, |math, (from, to)| ready.put(*from, *to, start, &mut self.names, &mut tokens) | math);
                     self.sources.files[index].math = Some(math);
                     if as_they_are {
-                        self.out = tokens;
+                        if self.apart {
+                            self.theirs_in_part &= super::libraries::read_in_part(name);
+                            parts.iter().for_each(|(from, to)| self.signs |= ready.signs(*from, *to));
+                        }
+                        *if self.apart { &mut self.theirs } else { &mut self.out } = tokens;
                         return index;
                     }
                     (tokens, Vec::new(), false)
                 } else {
+                    self.together();
                     let (mut tokens, mut errors, mut unterminated) = (Vec::new(), Vec::new(), false);
                     for (from, to) in parts {
                         let part = lexed(&self.sources.text[..start + to], start + from);
@@ -5022,6 +5077,17 @@ impl Pre {
             self.settle();
         }
         index
+    }
+
+    /// The program's own tokens and the libraries' in one list, from now on.
+    fn together(&mut self) {
+        self.apart = false;
+        self.signs = 0;
+        if !self.theirs.is_empty() {
+            // (and the token that ends them)
+            self.out.reserve_exact(self.theirs.len() + 1);
+            self.out.append(&mut self.theirs);
+        }
     }
 
     /// Put the tokens of the files that go in `out` as they are (see `whole`) there.
