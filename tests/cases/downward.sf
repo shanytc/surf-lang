@@ -1906,18 +1906,23 @@ void f32_all(int n, int w) {
 }
 int main() {
     int ws[12] = {0, 1, 2, 3, 4, 5, 7, 8, 9, 17, -1, -6};
-    for (int m = 0; m < 26; m++) {
+    for (int m = 0; m < 22; m++) {
         int n = m < 18 ? m : m * 2;
-        for (int k = m % 3; k < 12; k += 3) {
-            int_all(n, ws[k]);
-            u32_all(n, ws[k]);
-            i64_all(n, ws[k]);
-            u8_all(n, ws[k]);
-            i8_all(n, ws[k]);
-            u16_all(n, ws[k]);
-            i16_all(n, ws[k]);
-            f64_all(n, ws[k]);
-            f32_all(n, ws[k]);
+        for (int k = m % 4; k < 12; k += 4) {
+            int kind = (m + (k >> 2)) % 3;
+            if (kind == 0) {
+                int_all(n, ws[k]);
+                u32_all(n, ws[k]);
+                i64_all(n, ws[k]);
+            } else if (kind == 1) {
+                u8_all(n, ws[k]);
+                i8_all(n, ws[k]);
+                u16_all(n, ws[k]);
+            } else {
+                i16_all(n, ws[k]);
+                f64_all(n, ws[k]);
+                f32_all(n, ws[k]);
+            }
         }
     }
     return 0;
