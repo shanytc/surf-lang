@@ -694,6 +694,9 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
     }
     // (a program that starts threads counts atomically and prints each `print` whole)
     super::threads::prepare(&mut out);
+    // (one without a `main` is a library's, all of it)
+    let has_main = out.iter().any(|n| matches!(n, IRNode::Function { name, .. } if name == "main"));
+    let never_run = if program && has_main { super::unreached::leave_never_run(&mut out) } else { Vec::new() };
     let mut said = if program { write_runtime(&mut out, &mut wide, defs, pointer, small, copies) } else { Vec::new() };
     if program && crate::ready::making() {
         crate::ready::lowered(&out, &wide);
@@ -712,6 +715,10 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
         .chain(wide)
         .chain(said.into_iter().map(|name| (name, (Vec::new(), Type::Void))))
         .collect();
+    // (what it calls has to be there: see `clib::unknown`. Of the functions made ahead all are made)
+    if !never_run.is_empty() && !crate::ready::making() {
+        out.push(IRNode::Function { name: NEVER_RUN.into(), params: Vec::new(), return_type: Type::Void, body: never_run });
+    }
     // (what it was made from isn't waited for)
     drop(l);
     drop(ahead);
@@ -8577,6 +8584,9 @@ fn printed(stmts: &mut [IRNode], from: &str, to: &str) {
 
 /// The functions of `maps.sf` that make Python's `Counter`, `defaultdict` and `OrderedDict`.
 pub const COLLECTION_MAKERS: [&str; 6] = ["list_counter<", "text_counter<", "map_counter_add<", "map_counter_sub<", "defaultdict_of<", "ordered_dict<"];
+
+/// What has all that never runs of the program (see `unreached::leave_never_run`): nothing calls it.
+const NEVER_RUN: &str = "__sf_never_run";
 
 /// The function (empty) a program that makes a `defaultdict` or an `OrderedDict` is given, so
 /// that what's done after lowering knows (see `makes_collections`).

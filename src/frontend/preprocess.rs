@@ -3099,9 +3099,40 @@ pub struct TokenStream {
     pub(crate) runtime_abridged: bool,
     /// what's read of the libraries, if not all
     pub(crate) reading: Option<Arc<super::libraries::Reading>>,
+    /// whether it has errors where it never runs, if that's found out apart (see `generics::never_run`)
+    pub(crate) checked: Option<crate::practice::Checked>,
 }
 
 impl TokenStream {
+    /// Whether what's left out of the program, as only what never runs in it asks for that, has errors: begun to be found
+    /// out beside what else is done, if there's anything (see `generics::never_run`). `windows` says what it's for.
+    pub(crate) fn apart(&self, windows: bool) -> Option<crate::practice::Checked> {
+        let generics = self.generics.clone().filter(|generics| generics.leaves_off())?;
+        let (tokens, sources, modules, reading) = (self.tokens.clone(), self.sources.clone(), self.modules.clone(), self.reading.clone());
+        Some(crate::practice::Checked::begin(move || {
+            let mut generics = (*generics).clone();
+            let library: Vec<bool> = sources.files.iter().map(|f| f.library).collect();
+            let tokens = generics.left_out(&tokens, &|at| library.get(sources.file_at(at)) == Some(&true));
+            super::parser::Parser::has_no_errors(
+                TokenStream {
+                    generics: Some(Arc::new(generics)),
+                    runtime_abridged: true,
+                    reading,
+                    input: sources.text.clone(),
+                    end: tokens.len().saturating_sub(1),
+                    tokens: Arc::new(tokens),
+                    next: 0,
+                    errors: Vec::new(),
+                    hit_unterminated_string: false,
+                    sources,
+                    modules,
+                    checked: None,
+                },
+                windows,
+            )
+        }))
+    }
+
     /// The next token and where it is; at the end, `Token::EOF` (repeatedly).
     pub fn next_token(&mut self) -> Tok {
         let Some((token, at)) = self.tokens.get(self.next) else { return (Token::EOF, Span::at(0)) };
@@ -3268,6 +3299,7 @@ pub(super) fn own(name: &str, text: &str) -> TokenStream {
     let eof = p.out.last().map_or(start, |(_, s)| s.end);
     p.out.push((Token::EOF, Span::at(eof)));
     TokenStream {
+        checked: None,
         generics: None,
         runtime_abridged: false,
         reading: None,
@@ -3520,23 +3552,27 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     // (of the libraries read in part, all that's there is wanted)
     let reading = p.in_part.take().filter(|r| r.in_part()).map(Arc::new);
     let in_part: Vec<bool> = p.sources.files.iter().map(|f| f.library && !(reading.is_some() && super::libraries::read_in_part(&f.name))).collect();
-    let (tokens, mut generics) = super::generics::expand(p.out, &p.sources.text, options.whole, options.fast, &|at| library.get(p.sources.file_at(at)) == Some(&true), &|at| in_part.get(p.sources.file_at(at)) == Some(&true));
+    // (what never runs in it is looked through for errors apart, with all it asks for: see `apart`)
+    let off = if options.whole { Vec::new() } else { super::generics::never_run(&p.out, &|at| library.get(p.sources.file_at(at)) == Some(&true)) };
+    let (tokens, mut generics) = super::generics::expand(p.out, &p.sources.text, options.whole, options.fast, off, &|at| library.get(p.sources.file_at(at)) == Some(&true), &|at| in_part.get(p.sources.file_at(at)) == Some(&true));
     if let Some(generics) = generics.as_mut() {
         p.errors.append(&mut generics.errors);
         generics.read_in_part(reading.clone());
     }
+    let sources = Arc::new(p.sources);
     crate::fast::done("generics written out");
     TokenStream {
+        checked: None,
         generics: generics.map(Arc::new),
         runtime_abridged: !options.whole,
         reading,
-        input: p.sources.text.clone(),
+        input: sources.text.clone(),
         end: tokens.len().saturating_sub(1),
         tokens: Arc::new(tokens),
         next: 0,
         errors: p.errors,
         hit_unterminated_string: p.hit_unterminated_string,
-        sources: Arc::new(p.sources),
+        sources,
         modules: Arc::new(p.modules),
     }
 }

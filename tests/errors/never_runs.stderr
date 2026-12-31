@@ -1,0 +1,31 @@
+error: `<` doesn't work on structs
+   --> arrays.sf:586:35
+    |
+586 |                 while j > from && v < a[j - 1] {
+    |                                   ^^^^^^^^^^^^ on a struct
+    |
+    = note: structs can be compared with `==` and `!=`, which compare each field
+    = help: to give a struct `<`, write its method: Python's `__lt__`, C++'s `operator<`, or Rust's `impl PartialOrd`
+    = note: `array_sort_part` is written out for each use; this is in one of `array_sort_part<int>`, `array_sort_part<Order>`
+
+error: `<` doesn't work on structs
+   --> arrays.sf:596:31
+    |
+596 |             while j > from && a[j] < a[j - 1] {
+    |                               ^^^^^^^^^^^^^^^ on a struct
+    |
+    = note: structs can be compared with `==` and `!=`, which compare each field
+    = help: to give a struct `<`, write its method: Python's `__lt__`, C++'s `operator<`, or Rust's `impl PartialOrd`
+    = note: `array_sort_part` is written out for each use; this is in one of `array_sort_part<int>`, `array_sort_part<Order>`
+
+error: `<` doesn't work on structs
+   --> arrays.sf:612:48
+    |
+612 |         let left = r >= to || (l < middle && !(a[r] < a[l]));
+    |                                                ^^^^^^^^^^^ on a struct
+    |
+    = note: structs can be compared with `==` and `!=`, which compare each field
+    = help: to give a struct `<`, write its method: Python's `__lt__`, C++'s `operator<`, or Rust's `impl PartialOrd`
+    = note: `array_sort_part` is written out for each use; this is in one of `array_sort_part<int>`, `array_sort_part<Order>`
+
+error: could not compile `never_runs.sf` due to 3 previous errors

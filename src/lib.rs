@@ -126,7 +126,8 @@ fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Forma
     }
     p.stand_ins(&mut ir);
     frontend::optimize::own_math(&mut ir, target, frontend::runtime::MathFrom::Own);
-    Ok(IR::translate_all(ir, &functions, backend, target, format, opt, cpu))
+    let made = IR::translate_all(ir, &functions, backend, target, format, opt, cpu);
+    Ok(if p.is_wrong_apart() { None } else { made })
 }
 
 /// Like `try_compile_for`, but panics with the rendered errors if the source has any.

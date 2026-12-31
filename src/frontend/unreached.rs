@@ -1,7 +1,7 @@
 //! What a program has of Surf's libraries that nothing in it comes to call, left out before anything is done with it.
 
 use super::optimize::{called_without, visit};
-use super::{Expr, IRNode, Literal};
+use super::{Expr, IRNode, Literal, Token};
 use crate::fast::HashMap;
 
 /// The methods of lists, maps, sets and queues that the steps from here on have calls of where the program names none: of
@@ -10,6 +10,88 @@ const OF_LISTS: &[&str] = &["destructor", "drop", "new", "__next__sf", "__room__
 const OF_OTHERS: &[&str] = &[
     "size", "entry_at", "erase_at", "find_entry", "keys", "values", "get_or_zeros", "intersection_update", "difference_update", "symmetric_difference_update", "bounded", "from_bounded",
 ];
+
+/// Leave empty the branches of each `if` in `program` that numbers written there say never run (`if (DEBUG == 1)` where
+/// that's a 0): all that was to be said of them has been, and what only they call is reached by nothing. At least those
+/// that `generics::never_run` finds. Gives what was there. (Done once all types are known: what never runs may say one.)
+pub fn leave_never_run(program: &mut [IRNode]) -> Vec<IRNode> {
+    fn number(e: &Expr) -> Option<i64> {
+        match e {
+            Expr::Literal(Literal::Int(n)) => Some(*n),
+            Expr::At { expr, .. } => number(expr),
+            _ => None,
+        }
+    }
+    fn answer(e: &Expr) -> Option<bool> {
+        match e {
+            Expr::At { expr, .. } => answer(expr),
+            Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } => match (answer(left)?, op) {
+                (true, Token::OrOr) => Some(true),
+                (false, Token::AndAnd) => Some(false),
+                _ => answer(right),
+            },
+            Expr::Binary { left, op, right } => {
+                let (a, b) = (number(left)?, number(right)?);
+                match op {
+                    Token::EqualEqual => Some(a == b),
+                    Token::BangEqual => Some(a != b),
+                    Token::Less => Some(a < b),
+                    Token::LessEqual => Some(a <= b),
+                    Token::Greater => Some(a > b),
+                    Token::GreaterEqual => Some(a >= b),
+                    _ => None,
+                }
+            }
+            e => number(e).map(|n| n != 0),
+        }
+    }
+    // (what's declared there may be used elsewhere: it stays)
+    fn declared(block: &[IRNode], all: &mut Vec<IRNode>) {
+        for node in block {
+            match node {
+                IRNode::VarDecl(_) => all.push(node.clone()),
+                IRNode::If { then_branch, else_branch, .. } => {
+                    declared(then_branch, all);
+                    else_branch.iter().for_each(|other| declared(other, all));
+                }
+                IRNode::Loop { body, step, .. } => {
+                    declared(body, all);
+                    declared(step, all);
+                }
+                _ => {}
+            }
+        }
+    }
+    fn leave(block: &mut Vec<IRNode>, left: &mut Vec<IRNode>) {
+        let mut stays = Vec::new();
+        declared(block, &mut stays);
+        left.append(&mut std::mem::replace(block, stays));
+    }
+    fn within(block: &mut [IRNode], left: &mut Vec<IRNode>) {
+        for node in block {
+            match node {
+                IRNode::If { cond, then_branch, else_branch } => {
+                    match answer(cond) {
+                        Some(true) => else_branch.iter_mut().for_each(|other| leave(other, left)),
+                        Some(false) => leave(then_branch, left),
+                        None => {}
+                    }
+                    within(then_branch, left);
+                    else_branch.iter_mut().for_each(|other| within(other, left));
+                }
+                IRNode::Loop { body, .. } => within(body, left),
+                _ => {}
+            }
+        }
+    }
+    let mut left = Vec::new();
+    for node in program {
+        if let IRNode::Function { body, .. } = node {
+            within(body, &mut left);
+        }
+    }
+    left
+}
 
 /// Leave out the bodies of the methods of the libraries' structs that nothing in `program`, as it was read, comes to call:
 /// every step after would do its work on them for nothing. What stands there instead is what does where one wasn't

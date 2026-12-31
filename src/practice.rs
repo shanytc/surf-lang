@@ -3,11 +3,14 @@
 //! each step once, for the first time: a sixth of its build is waiting for those.) It's done by a thread that has nothing
 //! else to do yet, and only where there are processors to spare.
 //!
-//! What the compiler knows of the program at hand (`ready`, `incremental`) it knows of each apart: see `is_here`.
+//! What the compiler knows of the program at hand (`ready`, `incremental`) it knows of each apart: see `is_here`. The same
+//! goes for a program with what never runs in it, which is looked through for errors on a thread of its own, whole, while
+//! the rest of it is made (see `Checked`).
 
 use crate::backend::{Backend, Cpu, Format, Opt, Target};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// What nearly every program has, and little of it: it's to be done with each step before the program itself comes to it.
 const PROGRAM: &str = "fn main() {
@@ -22,30 +25,70 @@ const PROGRAM: &str = "fn main() {
 /// How many processors there are to be for it.
 const PROCESSORS: usize = 4;
 
+/// How many programs there are at once: the one asked for, the small one, and the one asked for again, to be checked.
+pub const PROGRAMS: usize = 3;
+const SMALL: usize = 1;
+const CHECKED: usize = 2;
+
 thread_local! {
-    static HERE: Cell<bool> = const { Cell::new(false) };
+    /// which of them this thread is at
+    static HERE: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Whether this thread is compiling the small program. (All of it is done on the one thread.)
+/// Whether this thread is at another than the program asked for. (All of each is done on the one thread.)
 pub fn is_here() -> bool {
-    HERE.get()
+    HERE.get() != 0
 }
 
-/// Of two things kept, the program's and the small program's, the one that this thread is to have.
-pub fn of<T>(both: &[T; 2]) -> &T {
-    &both[usize::from(is_here())]
+/// Of what's kept for each program, what's of the one this thread is at.
+pub fn of<T>(each: &[T; PROGRAMS]) -> &T {
+    &each[HERE.get()]
+}
+
+/// Whether there are processors to do something else on beside the program.
+pub fn has_room() -> bool {
+    crate::fast::threads(usize::MAX, 1) >= PROCESSORS
+}
+
+/// Whether a program has no errors, found out beside what else is done with it.
+#[derive(Clone, Debug)]
+pub struct Checked(Arc<OnceLock<bool>>);
+
+impl Checked {
+    /// `right` says whether it has none. (Where there are no processors to spare it does so first: what's made of a
+    /// program doesn't depend on how many there are.)
+    pub fn begin(right: impl FnOnce() -> bool + Send + 'static) -> Checked {
+        let found = Arc::new(OnceLock::new());
+        let to = found.clone();
+        crate::ready::same_for(CHECKED);
+        let work = move || {
+            let was = HERE.replace(CHECKED);
+            let right = std::panic::catch_unwind(std::panic::AssertUnwindSafe(right)).unwrap_or(false);
+            HERE.set(was);
+            let _ = to.set(right);
+        };
+        if has_room() { crate::fast::alone(work) } else { crate::fast::here(work) }
+        Checked(found)
+    }
+
+    /// Whether it has none, once that's known.
+    pub fn is_right(&self) -> bool {
+        let right = *self.0.wait();
+        crate::fast::done("what never runs looked through");
+        right
+    }
 }
 
 /// Compile the small program as the one asked for is to be, on another thread. Once in a process.
 pub fn begin(backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) {
     static BEGUN: AtomicBool = AtomicBool::new(false);
-    if crate::fast::threads(usize::MAX, 1) < PROCESSORS || BEGUN.swap(true, Ordering::Relaxed) {
+    if !has_room() || BEGUN.swap(true, Ordering::Relaxed) {
         return;
     }
     crate::fast::alone(move || {
-        HERE.set(true);
+        HERE.set(SMALL);
         let _ = compiled(backend, target, format, opt, cpu);
-        HERE.set(false);
+        HERE.set(0);
     });
 }
 
@@ -66,9 +109,9 @@ mod tests {
                 let backend = Backend::default_for(target);
                 let format = Format::Object;
                 let alone = compiled(backend, target, format, opt, Cpu::default()).expect("the small program is made");
-                HERE.set(true);
+                HERE.set(SMALL);
                 let beside = compiled(backend, target, format, opt, Cpu::default());
-                HERE.set(false);
+                HERE.set(0);
                 assert!(beside == Some(alone), "{target} {opt:?}");
             }
         }

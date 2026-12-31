@@ -778,6 +778,9 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
         let made = IR::translate_all(ir, &functions, backend, target, format, opt, cpu);
         surf_lang::fast::done("generated");
         std::mem::forget(functions);
+        if parser.is_wrong_apart() {
+            return Ok(None);
+        }
         Ok(made)
     }));
     std::panic::set_hook(previous_hook);

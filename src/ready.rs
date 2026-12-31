@@ -19,7 +19,7 @@ mod saved;
 
 use crate::frontend::libraries::place;
 use crate::frontend::names::Name;
-use crate::practice::of;
+use crate::practice::{PROGRAMS, of};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -61,14 +61,14 @@ impl Pool {
 
 static USED: OnceLock<Table> = OnceLock::new();
 /// (what's of the program at hand: see `practice::of`)
-static STOPPED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+static STOPPED: [AtomicBool; PROGRAMS] = [const { AtomicBool::new(false) }; PROGRAMS];
 static MAKING: AtomicBool = AtomicBool::new(false);
 static MADE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-static LINKED: [Mutex<Option<Linked>>; 2] = [const { Mutex::new(None) }; 2];
+static LINKED: [Mutex<Option<Linked>>; PROGRAMS] = [const { Mutex::new(None) }; PROGRAMS];
 static TOLD: Mutex<Vec<Name>> = Mutex::new(Vec::new());
-static MISSED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
-static LIBRARIES: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
-static QUEUES: [AtomicBool; 2] = [const { AtomicBool::new(true) }; 2];
+static MISSED: [AtomicBool; PROGRAMS] = [const { AtomicBool::new(false) }; PROGRAMS];
+static LIBRARIES: [AtomicBool; PROGRAMS] = [const { AtomicBool::new(false) }; PROGRAMS];
+static QUEUES: [AtomicBool; PROGRAMS] = [const { AtomicBool::new(true) }; PROGRAMS];
 static VARYING: Mutex<Vec<Name>> = Mutex::new(Vec::new());
 static FACTS: Mutex<Option<Facts>> = Mutex::new(None);
 static LOWERED: Mutex<Vec<Lowered>> = Mutex::new(Vec::new());
@@ -457,6 +457,13 @@ pub fn library(name: &str) -> Option<Function> {
         return None;
     }
     find(used()?, name).filter(|f| f.library && (of(&QUEUES).load(Ordering::Acquire) || !of_queues(name)))
+}
+
+/// What's to be had is the same for program `other` (see `practice`) as for the one at hand.
+pub fn same_for(other: usize) {
+    for each in [&STOPPED, &QUEUES] {
+        each[other].store(of(each).load(Ordering::Acquire), Ordering::Release);
+    }
 }
 
 /// The program at hand says how many a queue may hold: its queues' functions aren't those made ahead, which never ask (see

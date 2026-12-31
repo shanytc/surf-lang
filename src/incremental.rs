@@ -15,7 +15,7 @@ use std::sync::RwLock;
 
 use crate::fast::{HashMap, HashSet};
 use crate::frontend::names::Name;
-use crate::practice::of;
+use crate::practice::{PROGRAMS, of};
 use crate::frontend::types::{Ty, Types};
 use crate::frontend::{Expr, IRNode, Token, Type};
 
@@ -143,7 +143,7 @@ enum Mode {
 }
 
 /// (of the program at hand: see `practice::of`)
-static MODE: [RwLock<Mode>; 2] = [const { RwLock::new(Mode::Off) }; 2];
+static MODE: [RwLock<Mode>; PROGRAMS] = [const { RwLock::new(Mode::Off) }; PROGRAMS];
 
 /// Whose code is in whose (or was looked at to make it), as made in each way: the functions' names, and theirs.
 type Looks = HashMap<(usize, usize), Vec<(Name, BTreeSet<Name>)>>;

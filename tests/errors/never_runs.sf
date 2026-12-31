@@ -1,0 +1,18 @@
+// A branch that never runs (`DEBUG` is 0) is looked through for errors as all else is, what it asks of the libraries too.
+#define DEBUG 0
+#include <algorithm>
+#include <numeric>
+#include <vector>
+
+struct Order { int id; int price; };
+
+int main() {
+    std::vector<int> prices(3);
+    std::sort(prices.begin(), prices.end());
+    if (DEBUG == 1) {
+        std::vector<Order> orders(20);
+        std::sort(orders.begin(), orders.end());
+    }
+    printf("%d\n", prices[0]);
+    return 0;
+}

@@ -453,12 +453,14 @@ pub fn aside<T: Send + 'static>(value: T, items: usize) {
 
 /// `work` done beside all else, which nothing waits for: on another thread, and that one only.
 pub fn alone(work: impl FnOnce() + Send + 'static) {
-    let work = Box::new(move || {
-        let was = SHARE.replace(1);
-        let _ = catch_unwind(AssertUnwindSafe(work));
-        SHARE.set(was);
-    });
-    give(std::iter::once(Task::Own { id: 0, work }));
+    give(std::iter::once(Task::Own { id: 0, work: Box::new(move || here(work)) }));
+}
+
+/// `work` done on this thread only.
+pub fn here(work: impl FnOnce()) {
+    let was = SHARE.replace(1);
+    let _ = catch_unwind(AssertUnwindSafe(work));
+    SHARE.set(was);
 }
 
 /// Where what's done on another thread puts what it gives.

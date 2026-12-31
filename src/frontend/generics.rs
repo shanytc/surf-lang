@@ -20,6 +20,7 @@
 
 use crate::frontend::names::Name;
 use crate::fast::{HashMap, HashSet};
+use std::collections::VecDeque;
 
 use super::token::Token;
 use crate::diagnostics::{Diagnostic, Span};
@@ -996,9 +997,8 @@ pub(super) fn comprehension(tokens: &[Tok], open: usize) -> Option<(usize, Vec<T
 #[derive(Debug, Clone, Default)]
 pub struct Generics {
     templates: HashMap<Name, Template>,
-    /// the copies made, and how many of them are written out
+    /// the copies made
     made: Made,
-    done: usize,
     /// where each copy is among the tokens: its name, and its first token and the one after its last
     copies: Vec<(Name, usize, usize)>,
     /// the tokens before the first copy: the program as written
@@ -1020,6 +1020,9 @@ pub struct Generics {
 /// the methods its own calls are of after it, each after a space (`.` before those of its own struct). A
 /// program that turns out to come to one is compiled again, with all of them (see `optimize::drop_unreached`).
 pub const UNWRITTEN: &str = "__sf_unwritten";
+
+/// The body of a copy of a library's generic that only what never runs asks for (see `never_run`): that it calls nothing.
+const IDLE: &str = "__sf_unwritten ";
 
 /// What's after that where the body of a library's generic function is left out for the code of it made ahead (see
 /// `ready::library`): one that may be called.
@@ -1207,6 +1210,50 @@ impl Generics {
         self.kept.is_some()
     }
 
+    /// `tokens`, the program's, with what's left out of them as only what never runs asks for it (see `never_run`), and
+    /// without what all else of the `library`'s does: that's looked through already.
+    pub fn left_out(&mut self, tokens: &[Tok], library: &dyn Fn(usize) -> bool) -> Vec<Tok> {
+        let mut out = Vec::with_capacity(tokens.len());
+        let heads = |at: std::ops::Range<usize>, out: &mut Vec<Tok>| {
+            let mut i = at.start;
+            while i < at.end {
+                if library(tokens[i].1.start)
+                    && let Some((open, close)) = body(tokens, i)
+                {
+                    out.extend_from_slice(&tokens[i..=open]);
+                    out.push((Token::Identifier(IDLE.into()), tokens[open].1));
+                    i = close;
+                }
+                out.push(tokens[i].clone());
+                i += 1;
+            }
+        };
+        heads(0..self.base, &mut out);
+        self.base = out.len();
+        // (those left out are written after the others, and what these ask for that isn't there)
+        for (name, first, last) in std::mem::take(&mut self.copies) {
+            let at = self.made.iter().position(|made| *made == name).expect("it's made");
+            if self.made.idle[at] && self.templates.get(types_of(&name).0).is_some_and(|t| t.library) {
+                self.made.idle[at] = false;
+                self.made.todo.push_back(at);
+                continue;
+            }
+            let from = out.len();
+            heads(first..last, &mut out);
+            self.copies.push((name, from, out.len()));
+        }
+        self.made.off.clear();
+        self.write_out(&mut out);
+        out.extend(tokens.last().cloned());
+        out
+    }
+
+    /// Whether the libraries' functions that only what never runs asks for are (see `never_run`): what's wrong with
+    /// their use isn't seen then.
+    pub fn leaves_off(&self) -> bool {
+        !self.made.off.is_empty()
+    }
+
     /// What's `read` of the libraries: a generic function of theirs that's asked for and wasn't is remembered.
     pub fn read_in_part(&mut self, reading: Option<std::sync::Arc<super::libraries::Reading>>) {
         self.reading = reading;
@@ -1280,7 +1327,7 @@ impl Generics {
         }
         // (an array's function, `arrays.sf`'s: which arrays a method or `x in a` is of, and what
         // their values are, only a reading says)
-        if self.templates.contains_key("array_contains") && self.done == self.made.len() && !self.grown {
+        if self.templates.contains_key("array_contains") && self.made.todo.is_empty() && !self.grown {
             return true;
         }
         // (after a `.` too: `xs.sort()` is `sort(xs)`; and a channel's, `rx.iter()` is `channel_iter(rx)`)
@@ -1291,7 +1338,7 @@ impl Generics {
     /// Whether something in `tokens` may make an array a list (`xs.push(4)`), if the program has
     /// lists: which arrays, if any, only a reading of the program says.
     pub fn may_grow(&self, tokens: &[Tok]) -> bool {
-        if self.done != self.made.len() || self.grown {
+        if !self.made.todo.is_empty() || self.grown {
             return false;
         }
         // (and what's a function of `lists.sf` under a method's name, or Python's own: `xs.map(f)`, `sum(xs)`)
@@ -1451,7 +1498,7 @@ impl Generics {
 
     /// Whether `copy` (`List<int>`) is one of a generic of the program's that isn't made yet.
     pub fn wants(&self, copy: &Name) -> bool {
-        self.templates.contains_key(types_of(copy).0) && !self.made.contains(copy)
+        self.templates.contains_key(types_of(copy).0) && self.made.iter().position(|made| made == copy).is_none_or(|k| self.made.idle[k])
     }
 
     /// `tokens` with each call in `found` (the function it's in, where its name is written, and
@@ -1462,18 +1509,23 @@ impl Generics {
         // (copies asked for by name: a `List<int>` for an array that grows)
         for copy in copies {
             if self.wants(copy) {
-                self.made.push(copy.to_string());
+                if !self.made.wake(copy) {
+                    self.made.push(copy.to_string(), false);
+                }
                 changed = true;
             }
         }
         for (from, start, target, types) in found {
             // (a call in a copy is looked for in that copy: the copies of one template have
             // their tokens at the same places in the text)
-            let (first, last) = self
-                .copies
-                .iter()
-                .find(|(name, ..)| from == name || from.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with(['.', ':'])))
-                .map_or((0, self.base), |(_, first, last)| (*first, *last));
+            let copy = self.copies.iter().find(|(name, ..)| from == name || from.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with(['.', ':'])));
+            let (first, last) = copy.map_or((0, self.base), |(_, first, last)| (*first, *last));
+            // (whether it's one that never runs)
+            let idle = match copy {
+                Some((name, ..)) if !self.made.off.is_empty() => self.made.iter().position(|made| made == name).is_some_and(|k| self.made.idle[k]),
+                Some(_) => false,
+                None => self.made.is_idle(*start),
+            };
             // (the name as written: the function's, or a method's that stands for one, as
             // `map` does for `list_map`)
             let written = |w: &str| {
@@ -1497,7 +1549,9 @@ impl Generics {
             // (a function that isn't generic: the name alone)
             let whole = if self.is_function(target) { format!("{target}<{}>", types.join(",")) } else { target.to_string() };
             if self.is_function(target) && !self.made.contains(&Name::from(&whole)) {
-                self.made.push(whole.clone());
+                self.made.push(whole.clone(), idle);
+            } else if !idle {
+                self.made.wake(&whole);
             }
             tokens[at].0 = Token::Identifier(whole.into());
             changed = true;
@@ -1513,11 +1567,22 @@ impl Generics {
     /// The copies named so far and not yet written, written after `tokens` (and those they name
     /// in turn).
     fn write_out(&mut self, tokens: &mut Vec<Tok>) {
-        while self.done < self.made.len() {
-            let name = self.made[self.done].clone();
-            self.made.now = Some(self.done);
-            self.done += 1;
-            let copy = uses(instance(&name, &self.templates, self.kept.as_ref(), self.fast), &self.templates, &mut self.made, &mut self.errors);
+        while let Some(at) = self.made.todo.pop_front().or_else(|| self.made.later.pop_front()) {
+            // (one thought to be asked for only by what never runs, and since by what does: written already, or to be)
+            let written = if self.made.off.is_empty() { None } else { self.copies.iter().position(|(name, ..)| *name == self.made[at]) };
+            if let Some(written) = written {
+                if self.made.idle[at] {
+                    continue;
+                }
+                let (_, first, last) = self.copies.remove(written);
+                tokens.drain(first..last);
+                for (_, from, to) in self.copies.iter_mut().filter(|(_, from, _)| *from >= last) {
+                    (*from, *to) = (*from - (last - first), *to - (last - first));
+                }
+            }
+            let name = self.made[at].clone();
+            self.made.now = Some(at);
+            let copy = uses(instance(&name, &self.templates, self.kept.as_ref(), self.fast, self.made.idle[at]), &self.templates, &mut self.made, &mut self.errors);
             let first = tokens.len();
             if tokens.capacity() - first < copy.len() {
                 tokens.reserve(copy.len() + (1 << 13));
@@ -1545,9 +1610,9 @@ fn may_have_ahead(tokens: &[Tok], library: &dyn Fn(usize) -> bool) -> bool {
 /// The program's tokens with its generics written out, a copy for each use (see the module's
 /// description), and what's kept of the generics if it has any. `input` is the program's text.
 /// The methods of Surf's libraries' structs whose names, and so whose bodies (see `Generics::kept`), aren't seen to be
-/// needed are written without one unless `whole`; what `fast` decides is left out of the libraries' (see `decided`); `library` says which places in the text are the libraries', and `all` which
+/// needed are written without one unless `whole`; what `fast` decides is left out of the libraries' (see `decided`); `off` is what never runs (see `never_run`); `library` says which places in the text are the libraries', and `all` which
 /// of those are of one that's all there (see `libraries`).
-pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bool>, library: &dyn Fn(usize) -> bool, all: &dyn Fn(usize) -> bool) -> (Vec<Tok>, Option<Generics>) {
+pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bool>, off: Vec<std::ops::Range<usize>>, library: &dyn Fn(usize) -> bool, all: &dyn Fn(usize) -> bool) -> (Vec<Tok>, Option<Generics>) {
     let ahead = !whole && may_have_ahead(&tokens, library);
     crate::ready::with_libraries(ahead);
     // (most programs have none: nothing to do)
@@ -1785,10 +1850,11 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bo
         }
         names_needed(&lists, library)
     });
-    let mut made = Made::default();
+    // (a program that can be read again, whole, has nothing done with what only what never runs in it asks for)
+    let mut made = Made { off: if kept.is_some() { off } else { Vec::new() }, ..Made::default() };
     let mut errors = Vec::new();
     let mut out = uses(rest, &templates, &mut made, &mut errors);
-    let mut generics = Generics { templates, made, done: 0, copies: Vec::new(), base: out.len(), errors, grown: false, kept, fast, reading: None };
+    let mut generics = Generics { templates, made, copies: Vec::new(), base: out.len(), errors, grown: false, kept, fast, reading: None };
     generics.write_out(&mut out);
     out.extend(eof);
     (out, Some(generics))
@@ -1889,7 +1955,9 @@ fn uses(mut tokens: Vec<Tok>, templates: &HashMap<Name, Template>, made: &mut Ma
                 out.push((Token::Identifier(if template.function { whole.into() } else { last.into() }), span));
                 continue;
             }
-            made.push(whole.clone());
+            made.push(whole.clone(), made.is_idle(span.start));
+        } else if !made.is_idle(span.start) {
+            made.wake(&whole);
         }
         out.push((Token::Identifier(whole.into()), span));
     }
@@ -1904,6 +1972,13 @@ struct Made {
     by: Vec<Option<usize>>,
     /// the copy that's being written out
     now: Option<usize>,
+    /// where the program has what never runs (see `never_run`)
+    off: Vec<std::ops::Range<usize>>,
+    /// for each copy, whether only that asks for it
+    idle: Vec<bool>,
+    /// those to be written out: and those only asked for by what never runs, after them, as what they do is left out
+    todo: VecDeque<usize>,
+    later: VecDeque<usize>,
 }
 
 impl std::ops::Deref for Made {
@@ -1915,9 +1990,30 @@ impl std::ops::Deref for Made {
 }
 
 impl Made {
-    fn push(&mut self, name: String) {
+    /// Copy `name`, which is new, is asked for: only by what never runs if `idle`.
+    fn push(&mut self, name: String, idle: bool) {
+        if idle { &mut self.later } else { &mut self.todo }.push_back(self.names.len());
         self.names.push(name.into());
         self.by.push(self.now);
+        self.idle.push(idle);
+    }
+
+    /// Whether what's written at `at` in the text, or in the copy that's being written out, never runs.
+    fn is_idle(&self, at: usize) -> bool {
+        match self.now {
+            Some(copy) => self.idle[copy],
+            None => self.off.iter().any(|off| off.contains(&at)),
+        }
+    }
+
+    /// Copy `name` is asked for by what may run: if that wasn't so before, it's to be written out, whole. Whether it is.
+    fn wake(&mut self, name: &str) -> bool {
+        let asleep = if self.off.is_empty() { None } else { (0..self.names.len()).find(|&k| self.idle[k] && self.names[k] == name) };
+        if let Some(k) = asleep {
+            (self.idle[k], self.by[k]) = (false, self.now);
+            self.todo.push_back(k);
+        }
+        asleep.is_some()
     }
 
     /// Whether there'd be no end to the copies of generic `base` if the one being written out had a copy named `whole`:
@@ -1991,8 +2087,8 @@ fn types_of(name: &str) -> (&str, Vec<Name>) {
 
 /// The copy named `name` (`Pair<int>`) of its template: the template's tokens with each
 /// parameter replaced by its type, the generic's own name by the copy's, and its `impl` blocks
-/// after it.
-fn instance(name: &str, templates: &HashMap<Name, Template>, kept: Option<&HashSet<Name>>, fast: Option<bool>) -> Vec<Tok> {
+/// after it. One of the libraries' is without its bodies if it's `idle`.
+fn instance(name: &str, templates: &HashMap<Name, Template>, kept: Option<&HashSet<Name>>, fast: Option<bool>, idle: bool) -> Vec<Tok> {
     let (base, types) = types_of(name);
     // (a `BinaryHeap` of `Reverse(x)`s has a template of its own, for the `x`s: see `heap.sf`)
     if base == "BinaryHeap"
@@ -2000,7 +2096,7 @@ fn instance(name: &str, templates: &HashMap<Name, Template>, kept: Option<&HashS
         && let ("Reverse", [_]) = (types_of(reversed).0, &types_of(reversed).1[..])
         && let Some(template) = templates.get("__sf_LeastHeap")
     {
-        let mut copy = written(template, "__sf_LeastHeap", name, &types_of(reversed).1, kept);
+        let mut copy = written(template, "__sf_LeastHeap", name, &types_of(reversed).1, kept, idle);
         // (its methods are the copy's: `impl __sf_LeastHeap<int> {`)
         while let Some(at) = copy.iter().position(|t| word(Some(t)) == Some("__sf_LeastHeap")) {
             let open = (at..copy.len()).find(|&k| copy[k].0 == Token::LBrace).unwrap_or(copy.len());
@@ -2010,15 +2106,16 @@ fn instance(name: &str, templates: &HashMap<Name, Template>, kept: Option<&HashS
         return numpy_types(copy);
     }
     let Some(template) = templates.get(base) else { return Vec::new() };
-    let copy = numpy_types(written(template, base, name, &types, kept));
-    // (there's the code of this one: what its body asks for needn't be made)
+    let copy = numpy_types(written(template, base, name, &types, kept, idle));
+    // (there's the code of this one, or it never runs: what its body asks for needn't be made)
+    let ahead = crate::ready::library(name).is_some();
     if template.library
         && template.function
-        && crate::ready::library(name).is_some()
+        && (ahead || idle)
         && let Some((open, close)) = body(&copy, 0)
     {
         let mut head = copy[..=open].to_vec();
-        head.push((Token::Identifier(format!("{UNWRITTEN}{AHEAD}").into()), copy[open].1));
+        head.push((Token::Identifier(if ahead { format!("{UNWRITTEN}{AHEAD}").into() } else { IDLE.into() }), copy[open].1));
         head.push(copy[close].clone());
         return head;
     }
@@ -2178,8 +2275,8 @@ fn method_ahead(name: &str, method: &str) -> bool {
 }
 
 /// `template` (the generic named `base`) written out as `name`, with `types` for its parameters; a library's methods
-/// whose names aren't in `kept` without their bodies.
-fn written(template: &Template, base: &str, name: &str, types: &[Name], kept: Option<&HashSet<Name>>) -> Vec<Tok> {
+/// whose names aren't in `kept` without their bodies, and all if it's `idle`.
+fn written(template: &Template, base: &str, name: &str, types: &[Name], kept: Option<&HashSet<Name>>, idle: bool) -> Vec<Tok> {
     let lexed = |text: &str| -> Vec<Token> {
         let mut lexer = super::lexer::Lexer::new(text);
         let mut out = Vec::new();
@@ -2220,6 +2317,8 @@ fn written(template: &Template, base: &str, name: &str, types: &[Name], kept: Op
                 stub.clone()
             } else if template.library && method_ahead(name, method) {
                 format!("{UNWRITTEN}{AHEAD}").into()
+            } else if template.library && idle {
+                IDLE.into()
             } else {
                 continue;
             };
@@ -2303,6 +2402,52 @@ fn settle(tokens: &[Tok], at: std::ops::Range<usize>, fast: bool, out: &mut Vec<
             },
         }
     }
+}
+
+/// Where in the text `tokens`, the program's own, have what never runs: the branches of an `if` that numbers written
+/// there decide (`#define DEBUG 0`, `if (DEBUG == 1) { ... }`). They're read and looked through for errors as all else is;
+/// what they ask of the libraries is made without what it does, and they're left empty before the program is lowered
+/// (see `unreached::leave_never_run`). Not one with a lambda whose values' types aren't written: what's done with it says them.
+pub fn never_run(tokens: &[Tok], library: &dyn Fn(usize) -> bool) -> Vec<std::ops::Range<usize>> {
+    let mut off = Vec::new();
+    for i in 0..tokens.len() {
+        // (most have a number after the `if`, or none)
+        if word(tokens.get(i)) != Some("if") || !tokens[i + 1..].iter().take(3).any(|(t, _)| matches!(t, Token::NumberLiteral(_))) || library(tokens[i].1.start) {
+            continue;
+        }
+        let Some((open, close)) = braces(tokens, i + 1, tokens.len()) else { continue };
+        let mut condition = i + 1..open;
+        while tokens[condition.start].0 == Token::LParen && paren_end(tokens, condition.start) == Some(condition.end - 1) && condition.len() > 2 {
+            condition = condition.start + 1..condition.end - 1;
+        }
+        let alone = || number(tokens, condition.clone(), false).map(|n| n != 0);
+        let other = (word(tokens.get(close + 1)) == Some("else") && close + 2 < tokens.len()).then_some(close + 2);
+        let never = match (answer(tokens, condition.clone(), false).or_else(alone), other) {
+            (Some(false), _) => open..close,
+            (Some(true), Some(from)) => from..chain(tokens, from, tokens.len()).saturating_sub(1),
+            _ => continue,
+        };
+        let untyped = |t: &Tok| matches!(t.0, Token::Pipe | Token::OrOr | Token::Arrow) || matches!(word(Some(t)), Some("lambda" | "func" | "auto"));
+        // (`x => x + 1`)
+        let arrow = |t: &[Tok]| t[0].0 == Token::Assign && t[1].0 == Token::Greater;
+        if never.start < never.end && never.end < tokens.len() && !tokens[never.clone()].iter().any(untyped) && !tokens[never.clone()].windows(2).any(arrow) {
+            off.push(tokens[never.start].1.start..tokens[never.end].1.end);
+        }
+    }
+    off
+}
+
+/// Where the `(` at `open` is closed.
+fn paren_end(tokens: &[Tok], open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    (open..tokens.len()).find(|&k| {
+        match tokens[k].0 {
+            Token::LParen => depth += 1,
+            Token::RParen => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    })
 }
 
 /// The `{` of the `if` whose condition starts at `from`, and its `}`.

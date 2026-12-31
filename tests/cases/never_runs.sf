@@ -1,0 +1,86 @@
+// Branches that numbers in the program switch off (`#define DEBUG 0`): read and checked, never run. What only they ask of the
+// libraries is made without what it does; what the rest asks for too must be whole.
+#define DEBUG 0
+#define LEVEL 2
+
+struct Order { int id; int price; }
+struct Point { int x; int y; }
+
+int total(List<int> xs) {
+    int sum = 0;
+    for (int i = 0; i < xs.len(); i++) { sum += xs[i]; }
+    return sum;
+}
+
+int both(int n) {
+    // (the copies are asked for first by what never runs, then by what does)
+    if (DEBUG == 1) {
+        let a: list[i64] = [];
+        a.push(3); a.push(1);
+        a.sort();
+        printf("%d\n", a.len());
+    }
+    let b: list[i64] = [];
+    for (int i = 0; i < n; i++) { b.push((i * 7) % 5); }
+    b.sort();
+    int sum = 0;
+    for (int i = 0; i < n; i++) { sum = sum * 3 + b[i] as int; }
+    return sum;
+}
+
+int orders(int n) {
+    int sum = 0;
+    if (LEVEL > 1) {
+        let points: list[Point] = [];
+        for (int i = 0; i < n; i++) { points.push(Point { x: (i * 5) % 7, y: i }); }
+        points.sort_by(|a, b| a.x - b.x);
+        for (int i = 0; i < n; i++) { sum = sum * 2 + points[i].y; }
+    } else {
+        let orders: list[Order] = [];
+        for (int i = 0; i < n; i++) { orders.push(Order { id: i, price: (i * 5) % 7 }); }
+        orders.sort_by(|a, b| a.price - b.price);
+        for (int i = 0; i < n; i++) { sum = sum * 2 + orders[i].id; }
+        let names: dict[string, int] = {};
+        names["a"] = sum;
+        sum += names["a"];
+    }
+    return sum;
+}
+
+int chain(int n) {
+    if (n == 1) {
+        return 10;
+    } else if (LEVEL == 1) {
+        let s: Set<int> = {1, 2};
+        return s.len();
+    } else if (LEVEL == 2 && n > 3) {
+        return 30;
+    } else {
+        return 40;
+    }
+}
+
+int inside(int n) {
+    int sum = 0;
+    for (int i = 0; i < n; i++) {
+        if (0) {
+            if (i == 1) { break; }
+            sum += 1000;
+        } else {
+            if (1 < 2) { sum += i; } else { sum += 5000; }
+        }
+        if (DEBUG != 0 || LEVEL >= 3) { return -1; }
+    }
+    return sum;
+}
+
+int main() {
+    let xs: list[int] = [4, 2, 9];
+    if (DEBUG) { xs.sort(); xs.reverse(); }
+    printf("%d %d %d %d\n", total(xs), xs[0], xs[1], xs[2]);
+    printf("%d %d\n", both(6), orders(8));
+    printf("%d %d %d\n", chain(1), chain(3), chain(4));
+    printf("%d\n", inside(5));
+    if (DEBUG == 0) { printf("quiet\n"); } else { printf("%d\n", total([1, 2])); }
+    return 0;
+}

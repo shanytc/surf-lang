@@ -755,6 +755,19 @@ impl Parser {
         self.lexer.reading.is_some() || self.lexer.generics.as_ref().is_some_and(|g| g.abridged())
     }
 
+    /// Whether the program `stream` has no errors.
+    pub(crate) fn has_no_errors(stream: TokenStream, windows: bool) -> bool {
+        let mut parser = Parser::from_stream(stream);
+        parser.defs.windows = windows;
+        parser.parse_program().is_ok()
+    }
+
+    /// Whether there are errors in what never runs, or something was asked of the libraries for it that wasn't read (see
+    /// `generics::never_run`), known once that's looked through: the program is to be read again, whole.
+    pub fn is_wrong_apart(&self) -> bool {
+        self.lexer.checked.as_ref().is_some_and(|checked| !checked.is_right() || self.asked_for_more())
+    }
+
     /// Whether something was asked of the libraries that wasn't read: the program is to be read again, whole.
     pub fn asked_for_more(&self) -> bool {
         self.lexer.reading.as_ref().is_some_and(|r| r.asked())
@@ -984,6 +997,8 @@ impl Parser {
             }
         }
         crate::fast::done("tokens made, generics found");
+        // (and what's left out of it is looked through beside what else is done)
+        let checked = if self.probing || self.first_pass { None } else { self.lexer.apart(self.defs.windows) };
         let mut nodes = match read {
             Some((parser, nodes)) => {
                 *self = parser;
@@ -991,6 +1006,7 @@ impl Parser {
             }
             None => self.read_items(members),
         };
+        self.lexer.checked = checked;
         if self.probing && !self.first_pass {
             let types = super::types::Types::infer_with(&nodes, HashMap::default(), &self.defs);
             self.probed = self.generic_calls(&nodes, &types);
