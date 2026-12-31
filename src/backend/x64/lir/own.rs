@@ -203,7 +203,8 @@ pub(super) fn own_fields(f: &mut Func) {
 /// The tests of whether a new place's address, in registers `named`, is null answered: its maker has written there. Whether
 /// there were any (`if xs != null { read its fields }` before a loop).
 fn never_null(f: &mut Func, named: &[NumberSet]) -> bool {
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let new = |v: &V| writes[*v] == 1 && named.iter().any(|names| names.contains(v));
     let mut any = false;
     for b in f.order.clone() {
@@ -230,7 +231,8 @@ pub(super) fn alone(f: &Func) -> ByNumber<usize> {
 
 /// The new places `f` makes, by the register with the address of each, and all those it's copied to.
 fn made_here(f: &Func) -> (Vec<V>, Vec<NumberSet>) {
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     // (each new place's address, with the registers it's copied to)
     let mut copies: Vec<(V, V)> = Vec::new();
     for &b in &f.order {
@@ -313,7 +315,8 @@ fn one_held(f: &mut Func, head: B, cells: &[V], named: &[NumberSet], held: &Numb
 /// from there to a loop come to from `outside`, if nothing on it could change either.
 fn read_before(f: &Func, outside: &[B], names: &NumberSet, disp: i64, size: u8) -> Option<V> {
     let [mut b] = outside[..] else { return None };
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let before = preds(f);
     for _ in 0..16 {
         for ins in f.blocks[b].ins.iter().rev() {
@@ -382,7 +385,8 @@ fn through(f: &mut Func, head: B, body: &NumberSet, outside: &[B], cell: V, name
         }
     }
     for to in exits.into_iter().filter(|_| !writes.is_empty()) {
-        f.blocks.push(Block { ins: writes.clone(), term: Term::Jmp(to), weight: f.blocks[to].weight });
+        let weight = f.blocks[to].weight;
+        f.blocks.push(Block { ins: writes.clone(), term: Term::Jmp(to), weight });
         let out = f.blocks.len() - 1;
         for &b in body {
             retarget(&mut f.blocks[b].term, to, out);

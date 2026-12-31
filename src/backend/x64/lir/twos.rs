@@ -851,7 +851,8 @@ pub(super) fn others(f: &Func, b: B) -> Vec<(V, V, i64)> {
     if !f.heads.iter().any(|head| f.order.contains(head)) {
         return Vec::new();
     }
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     // element `index` of the array at `array`, elements of `bytes` bytes: (index, array, bytes)
     let element = |ins: &[Ins], pointer: V| -> Option<(V, V, i64)> {
         let made = |v: V| if writes[v] == 1 { ins.iter().find(|i| i.writes(v)) } else { None };
@@ -939,13 +940,15 @@ fn enter(f: &mut Func, b: B, ins: Vec<Ins>) {
 
 /// The registers written once that hold a number: read from the program's data they're in no register's way.
 pub(super) fn numbers(f: &Func) -> ByNumber<u64> {
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter_map(|ins| if let Ins::FConst { dst, bits } = ins { (writes[*dst] == 1).then_some((*dst, *bits)) } else { None }).collect()
 }
 
 /// The pointers written once that are a number of bytes from another place: from which, and how many.
 pub(super) fn starts(f: &Func) -> ByNumber<(Base, i64)> {
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let mut from = ByNumber::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
         match ins {
@@ -1168,7 +1171,8 @@ fn rewritten(f: &mut Func, code: &[Ins], live: &[V], from: &ByNumber<(Base, i64)
     let mut through: NumberSet = live.iter().copied().filter(|v| !inside.contains(v)).collect();
     through.extend(out.iter().flat_map(|i| i.uses()).filter(|v| f.float[*v] && !inside.contains(v)));
     // (nor for a number only this code read, which is in the program's data now)
-    let (all, _) = counts(f);
+    let counted = counts(f);
+    let (all, _) = &*counted;
     let mut here: ByNumber<u32> = Default::default();
     code.iter().for_each(|ins| ins.each_use(|v| *here.entry(v).or_default() += 1));
     through.retain(|v| !(numbers.contains_key(v) && here.get(v) == Some(&all[*v])));

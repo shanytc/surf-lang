@@ -369,7 +369,8 @@ fn four(f: &mut Func, head: B) -> Option<()> {
     if results.is_empty() || results.len() > 4 {
         return None;
     }
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let numbers: ByNumber<u64> = f
         .order
         .iter()

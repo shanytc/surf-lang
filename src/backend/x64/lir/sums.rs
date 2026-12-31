@@ -32,7 +32,8 @@ struct Sum {
 
 /// The sums of the loop whose one block is `ins`, of which `latch` reads registers at its end.
 fn sums(f: &Func, ins: &[Ins], latch: &[V]) -> Vec<Sum> {
-    let (_, given) = counts(f);
+    let counted = counts(f);
+    let (_, given) = &*counted;
     let numbers: ByNumber<i64> = f
         .order
         .iter()
@@ -117,7 +118,8 @@ fn turned(f: &mut Func, test: B) -> Option<()> {
     if sum.is_empty() {
         return None;
     }
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     let ins = &f.blocks[round].ins;
     let up = ins.iter().position(|ins| matches!(ins, Ins::Bin { op: BinOp::Add, wide: false, dst, a, b: Op::I(1) } if *dst == i && *a == i))?;
     // (all else that reads the counter makes it 64 bits, before it's one more, for this round alone)
@@ -170,7 +172,8 @@ pub(super) fn two_steps(f: &mut Func) {
     if !some(f, |ins| matches!(ins, Ins::Bin { op: BinOp::Mul, b: Op::I(by), .. } if *by > 2 && ((by + 1).count_ones() == 1 || (by - 1).count_ones() == 1))) {
         return;
     }
-    let (reads, _) = counts(f);
+    let counted = counts(f);
+    let (reads, _) = &*counted;
     for b in f.order.clone() {
         if f.blocks[b].weight <= 1 {
             continue;

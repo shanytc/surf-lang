@@ -203,7 +203,8 @@ pub(super) fn known(f: &mut Func) -> bool {
         }
     }
     asked.words = asked.place.len().div_ceil(64);
-    let (reads, _) = counts(f);
+    let counted = counts(f);
+    let (reads, _) = &*counted;
     let into = ways_in(f);
     let mut after: Vec<Option<Vec<u64>>> = vec![None; f.blocks.len()];
     let on_the_way = |f: &Func, after: &[Option<Vec<u64>>], p: B, b: B| {

@@ -8354,6 +8354,15 @@ impl Parser {
         names.into_iter().filter(|n| self.foreign_calls.contains_key(n)).collect()
     }
 
+    /// The functions the program calls itself that Windows' C library lacks (see `clib::missing`): looked for in `nodes`, the
+    /// program lowered, only if it calls one.
+    pub fn missing_on_windows(&self, nodes: &[IRNode], functions: &super::lower::Functions) -> Vec<Name> {
+        if !self.foreign_calls.keys().any(|name| super::clib::missing_on_windows(name)) {
+            return Vec::new();
+        }
+        self.called_here(super::clib::missing(nodes, functions))
+    }
+
     /// The errors for the functions `names` the lowered program calls that are neither its own,
     /// Surf's, nor the C library's (see `clib::unknown`), each where it's first called.
     pub fn unknown_calls(&self, names: &[Name]) -> Vec<Diagnostic> {

@@ -757,7 +757,7 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
             return Err(parser.unknown_calls(&unknown));
         }
         if target.os == surf_lang::backend::Os::Windows {
-            let missing = parser.called_here(surf_lang::frontend::clib::missing(&ir, &functions));
+            let missing = parser.missing_on_windows(&ir, &functions);
             if !missing.is_empty() {
                 return Err(parser.unknown_calls(&missing));
             }

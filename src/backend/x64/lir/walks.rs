@@ -65,7 +65,8 @@ pub(super) fn walks(f: &mut Func) {
         if !here(&worth) {
             continue;
         }
-        let (_, writes) = counts(f);
+        let counted = counts(f);
+        let (_, writes) = &*counted;
         // what the loop changes, and where; and what's read outside it
         let mut defs: ByNumber<Vec<(B, usize)>> = Default::default();
         let mut elsewhere: NumberSet = Default::default();
@@ -244,7 +245,8 @@ pub(super) fn sums_without_jumps(f: &mut Func) {
     if !f.order.iter().any(|b| matches!(f.blocks[*b].term, Term::Br { cmp: Cmp::Regs(..), yes, no, .. } if yes != no && (adds(yes, no) || adds(no, yes)))) {
         return;
     }
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     let mut inside: NumberSet = Default::default();
     for head in f.heads.clone() {
         if f.order.contains(&head) && head != f.order[0] {

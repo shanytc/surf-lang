@@ -40,6 +40,7 @@ mod choices;
 mod downward;
 mod sums;
 mod held;
+mod kept;
 mod lanes;
 mod nulls;
 mod numbers;
@@ -72,7 +73,9 @@ use crate::frontend::{Expr, IRNode, Literal, Part, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::{HashMap, HashSet};
 use crate::frontend::without_places;
+use kept::{kept, Answers, Counts, Watched};
 use numbers::{ByNumber, NumberSet};
+use std::rc::Rc;
 
 /// A virtual register.
 type V = usize;
@@ -2639,9 +2642,11 @@ struct Func {
     exact: NumberSet,
     /// the ones made to hold a value kept in the frame for one instruction: they must get a register
     unspillable: Vec<bool>,
-    blocks: Vec<Block>,
+    blocks: Watched<Vec<Block>>,
     /// the blocks in the order their code is written; the first is where the function starts
-    order: Vec<B>,
+    order: Watched<Vec<B>>,
+    /// what's been found out about it as it is (see `kept`)
+    kept: Answers,
     /// the bytes of each place in the frame
     slots: Vec<i64>,
     /// the most bytes of arguments one of its calls passes on the stack
@@ -4806,7 +4811,7 @@ struct Lower<'c, 'a> {
     /// for the next loop's test `a && b && ...`: what `a` says of the variables (and how they
     /// move), which holds where the rest of the test is worked out (see `branch`); and `a` itself
     test_ranges: Vec<(Name, (i64, i64))>,
-    test_first: String,
+    test_first: Option<Expr>,
     /// int variables known to be at least others where the code being made runs, `(x, y)` for
     /// `x >= y`: the later parts of a test `x >= y && ...` (see `branch`)
     at_least: Vec<(Name, Name)>,
@@ -4829,7 +4834,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let function = name.to_string();
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
-        let f = Func { wide: Vec::new(), float: Vec::new(), single: Vec::new(), exact: Default::default(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os && !runtime::always_fast(name) || cg.cold(name), digits: (name.contains("radix") || name.contains("sort")) && crate::frontend::preprocess::library_code(name) || runtime::is_runtime(name) && name.contains("sort"), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: Default::default(), pairs: Default::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), quiet: cg.opt >= Opt::O1, of_runtime: runtime::is_runtime(name), scouts: Vec::new() };
+        let f = Func { wide: Vec::new(), float: Vec::new(), single: Vec::new(), exact: Default::default(), unspillable: Vec::new(), blocks: Default::default(), order: Default::default(), kept: Default::default(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os && !runtime::always_fast(name) || cg.cold(name), digits: (name.contains("radix") || name.contains("sort")) && crate::frontend::preprocess::library_code(name) || runtime::is_runtime(name) && name.contains("sort"), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: Default::default(), pairs: Default::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), quiet: cg.opt >= Opt::O1, of_runtime: runtime::is_runtime(name), scouts: Vec::new() };
         let mut lower = Lower {
             cg,
             f,
@@ -4877,7 +4882,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             fixed: HashMap::default(),
             ranges: HashMap::default(),
             test_ranges: Vec::new(),
-            test_first: String::new(),
+            test_first: None,
             at_least: Vec::new(),
             counting: None,
             library: crate::frontend::preprocess::library_code(name),
@@ -5057,6 +5062,9 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// after its code. Returns the result.
     fn inline(&mut self, name: &str, node: &IRNode, args: &[Expr], used: bool) -> Op {
         let IRNode::Function { params, return_type, body, .. } = node else { unreachable!() };
+        // (each parameter's variable, and whether the code gives it another value)
+        let named: Vec<Name> = params.iter().map(|(param, _)| Name::from(format!("{name}_{param}{VAR_NAME_EXTENSION}"))).collect();
+        let given: Vec<bool> = named.iter().map(|var| assigns(body, var)).collect();
         // (a parameter given a variable of the caller's in a register, or one and a number
         // (`swap(a, i, i + 1)`), that the code neither assigns nor takes the address of: the code
         // reads that in its place, as nothing it does can change the caller's variable; so
@@ -5067,8 +5075,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         // parameter tends to take longer instructions than a copy of it)
         if !self.f.small {
             let addressed = pointed(body);
-            for (i, (param, _)) in params.iter().enumerate() {
-                let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
+            for (i, var) in named.iter().enumerate() {
                 let Some(arg) = args.get(i) else { continue };
                 let local = |v: &str| matches!(self.vars.get(v), Some((Place::Reg(_), ty)) if !ty.is_float());
                 let simple = match arg {
@@ -5078,8 +5085,8 @@ impl<'c, 'a> Lower<'c, 'a> {
                     }
                     _ => false,
                 };
-                let same_type = self.cg.types.of(arg).resolved() == self.cg.types.var(&var).resolved();
-                if simple && same_type && !assigns(body, &var) && !addressed.contains(var.as_str()) {
+                let same_type = self.cg.types.of(arg).resolved() == self.cg.types.var(var).resolved();
+                if simple && same_type && !given[i] && !addressed.contains(var.as_str()) {
                     let code = substituted.get_or_insert_with(|| body.clone());
                     fn replaced(e: &mut Expr, name: &str, value: &Expr) {
                         if matches!(e, Expr::Variable(v) if v == name) {
@@ -5090,7 +5097,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                             replaced(c, name, value);
                         }
                     }
-                    crate::frontend::cells::exprs_mut(code, &mut |e| replaced(e, &var, arg));
+                    crate::frontend::cells::exprs_mut(code, &mut |e| replaced(e, var, arg));
                     stand_in[i] = true;
                 }
             }
@@ -5101,9 +5108,9 @@ impl<'c, 'a> Lower<'c, 'a> {
         // never uses isn't, if that can't be seen)
         let tys: Vec<Ty> = params
             .iter()
-            .map(|(param, declared)| {
-                let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
-                if VarKind::of(declared, None) == VarKind::Str { Ty::ptr_to(Ty::U8) } else { self.cg.types.var(&var).resolved() }
+            .zip(&named)
+            .map(|((_, declared), var)| {
+                if VarKind::of(declared, None) == VarKind::Str { Ty::ptr_to(Ty::U8) } else { self.cg.types.var(var).resolved() }
             })
             .collect();
         // (a float parameter's argument as a float: an int converted)
@@ -5117,11 +5124,10 @@ impl<'c, 'a> Lower<'c, 'a> {
         let in_memory = pointed(body);
         self.unshared.extend(unshared(body, &self.cg.unkept));
         let taken = std::mem::take(&mut self.taken_slots);
-        for (i, (param, _)) in params.iter().enumerate() {
-            let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
+        for (i, var) in named.iter().enumerate() {
             let ty = tys[i].clone();
             let memory = in_memory.contains(var.as_str());
-            if !memory && !common::mentions(body, &var) {
+            if !memory && !common::mentions(body, var) {
                 continue;
             }
             let place = if memory {
@@ -5132,10 +5138,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 Place::Reg(self.variable(ty.is_ptr()))
             };
             let float = ty.is_float();
-            self.vars.insert(var.as_str().into(), (place, ty));
+            self.vars.insert(var.clone(), (place, ty));
             match values.get(i) {
-                Some(Some(Op::R(value))) if float => self.fassign(&var, *value),
-                Some(Some(value)) => self.assign(&var, *value),
+                Some(Some(Op::R(value))) if float => self.fassign(var, *value),
+                Some(Some(value)) => self.assign(var, *value),
                 _ => {}
             }
         }
@@ -5160,35 +5166,33 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut kept_ranges = Vec::new();
         let mut kept_shadows = Vec::new();
         let mut kept_texts = Vec::new();
-        for (i, (param, _)) in params.iter().enumerate() {
-            let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
+        for (i, var) in named.iter().enumerate() {
             if let (Some(arg), Some((Place::Reg(_), Ty::Int))) = (args.get(i), self.vars.get(var.as_str()))
-                && !assigns(body, &var)
+                && !given[i]
             {
                 if let Some(range) = self.interval(arg) {
-                    kept_ranges.push((var.clone(), self.ranges.insert(var.as_str().into(), range)));
+                    kept_ranges.push((var.clone(), self.ranges.insert(var.clone(), range)));
                 }
                 if let Expr::Variable(counter) = arg
                     && let Some(wide) = self.shadows.get(counter).copied()
                 {
-                    kept_shadows.push((var.clone(), self.shadows.insert(var.as_str().into(), wide)));
+                    kept_shadows.push((var.clone(), self.shadows.insert(var.clone(), wide)));
                 }
             }
             // (and one given a string written in the code holds it)
             if args.get(i).is_some_and(|arg| text_literal(arg) || matches!(arg, Expr::Variable(v) if self.text_params.contains(v)))
                 && matches!(self.vars.get(var.as_str()), Some((Place::Reg(_), _)))
-                && !assigns(body, &var)
-                && self.text_params.insert(var.as_str().into())
+                && !given[i]
+                && self.text_params.insert(var.clone())
             {
                 kept_texts.push(var.clone());
             }
         }
         // (and the bytes of text written in the code that a parameter is given)
         let mut kept_bytes = Vec::new();
-        for (i, (param, _)) in params.iter().enumerate() {
-            let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
+        for (i, var) in named.iter().enumerate() {
             let Some(arg) = args.get(i) else { continue };
-            if !matches!(self.vars.get(var.as_str()), Some((Place::Reg(_), _))) || assigns(body, &var) {
+            if !matches!(self.vars.get(var.as_str()), Some((Place::Reg(_), _))) || given[i] {
                 continue;
             }
             let bytes = match arg {
@@ -5198,7 +5202,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             };
             if let Some(bytes) = bytes {
                 let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-                kept_bytes.push((var.clone(), self.param_texts.insert(var.into(), bytes[..end].to_vec())));
+                kept_bytes.push((var.clone(), self.param_texts.insert(var.clone(), bytes[..end].to_vec())));
             }
         }
         self.inlining.push(name.into());
@@ -5212,13 +5216,13 @@ impl<'c, 'a> Lower<'c, 'a> {
         self.inlining.pop();
         for (var, before) in kept_ranges {
             match before {
-                Some(range) => self.ranges.insert(var.into(), range),
+                Some(range) => self.ranges.insert(var, range),
                 None => self.ranges.remove(var.as_str()),
             };
         }
         for (var, before) in kept_shadows {
             match before {
-                Some(wide) => self.shadows.insert(var.into(), wide),
+                Some(wide) => self.shadows.insert(var, wide),
                 None => self.shadows.remove(var.as_str()),
             };
         }
@@ -5227,7 +5231,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         for (var, before) in kept_bytes.into_iter().rev() {
             match before {
-                Some(bytes) => self.param_texts.insert(var.into(), bytes),
+                Some(bytes) => self.param_texts.insert(var, bytes),
                 None => self.param_texts.remove(var.as_str()),
             };
         }
@@ -6451,9 +6455,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         if self.is_float(e) || !is_comparison(op) || self.is_float(left) || self.is_float(right) || calls_anything(left) || calls_anything(right) {
             return false;
         }
-        let key = |e: &Expr| without_places(&format!("{e:?}"));
-        let (l, r, t, o) = (key(left), key(right), key(then), key(otherwise));
-        (t == l && o == r) || (t == r && o == l)
+        (then.is_same_elsewhere(left) && otherwise.is_same_elsewhere(right)) || (then.is_same_elsewhere(right) && otherwise.is_same_elsewhere(left))
     }
 
     /// Loop `nodes[i]`, if it and a loop in it count over a few numbers each (from a number up to
@@ -6718,7 +6720,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         self.counted.clear();
         self.once = false;
         self.test_ranges.clear();
-        self.test_first.clear();
+        self.test_first = None;
         self.branch(cond, test, exit);
         self.start(test);
         if halving.even {
@@ -7833,14 +7835,13 @@ impl<'c, 'a> Lower<'c, 'a> {
             // neither calls anything, so working one out once more changes nothing)
             Expr::Ternary { cond, then, otherwise } if self.min_max(e, cond, then, otherwise) => {
                 let Expr::Binary { left, op, right } = &**cond else { unreachable!() };
-                let key = |e: &Expr| without_places(&format!("{e:?}"));
                 let wide = self.is_ptr(e);
                 let compared_wide = self.is_ptr(left) || self.is_ptr(right);
                 let (l, r) = (self.expr(left), self.expr(right));
                 let (l, r) = if compared_wide { (self.wide(l), self.wide(r)) } else { (l, r) };
                 let a = self.reg(l, compared_wide);
                 let b = self.reg(r, compared_wide);
-                let (yes, no) = if key(then) == key(left) { (a, b) } else { (b, a) };
+                let (yes, no) = if then.is_same_elsewhere(left) { (a, b) } else { (b, a) };
                 let (yes, no) = if wide && !compared_wide { (self.wide(Op::R(yes)), self.wide(Op::R(no))) } else { (Op::R(yes), Op::R(no)) };
                 let (yes, no) = (self.reg(yes, wide), self.reg(no, wide));
                 let dst = self.v(wide);
@@ -9538,21 +9539,20 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
         }
         let wanted = if and { Token::BangEqual } else { Token::EqualEqual };
-        let mut tested: Option<(&'e Expr, Name)> = None;
+        let mut tested: Option<&'e Expr> = None;
         let mut numbers = Vec::new();
         for part in parts {
             let Expr::Binary { left, op, right } = part else { break };
             let Some(c) = CodeGen::constant(right) else { break };
             // (the same reading, wherever each is written: its checks fail first in the first)
-            let key = without_places(&format!("{left:?}"));
-            if *op != wanted || tested.as_ref().is_some_and(|(_, k)| *k != key) || !fits(c) {
+            if *op != wanted || tested.is_some_and(|first| !first.is_same_elsewhere(left)) || !fits(c) {
                 break;
             }
             if tested.is_none() {
                 if !small_int(&self.cg.types.of(left).resolved()) || !read_only(left) {
                     break;
                 }
-                tested = Some((&**left, key.into()));
+                tested = Some(&**left);
             }
             numbers.push(c);
         }
@@ -9568,7 +9568,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             return None;
         }
         let mask = numbers.iter().fold(0u64, |m, c| m | 1 << (c - lo));
-        Some((tested?.0, lo, hi - lo, mask, numbers.len()))
+        Some((tested?, lo, hi - lo, mask, numbers.len()))
     }
 
     /// Go to `yes` if `cond` holds, else to `no`.
@@ -9663,7 +9663,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let and = *op == Token::AndAnd;
                 // (a loop's test: after its first part, what that part says holds; see `stmts`)
                 let test = (std::mem::take(&mut self.test_ranges), std::mem::take(&mut self.test_first));
-                let test_ranges = if and && !test.0.is_empty() && parts.first().is_some_and(|p| without_places(&format!("{p:?}")) == test.1) { test.0 } else { Vec::new() };
+                let test_ranges = if and && !test.0.is_empty() && parts.first().zip(test.1.as_ref()).is_some_and(|(p, first)| p.is_same_elsewhere(first)) { test.0 } else { Vec::new() };
                 let mut before: Vec<(Name, Option<(i64, i64)>)> = Vec::new();
                 let mut pushed = 0;
                 let mut i = 0;
@@ -12532,9 +12532,9 @@ impl<'c, 'a> Lower<'c, 'a> {
                         while let Expr::Binary { left, op: Token::AndAnd, .. } = first {
                             first = left;
                         }
-                        (self.bounded(&start_ranges, &Some(first.clone()), body, step), without_places(&format!("{first:?}")))
+                        (self.bounded(&start_ranges, &Some(first.clone()), body, step), Some(first.clone()))
                     }
-                    _ => (Vec::new(), String::new()),
+                    _ => (Vec::new(), None),
                 };
                 self.once = cond.is_none() || self.counted_loop(&starts, cond, body, step).is_some();
                 // (neither for the shorter code: both make a loop's code several times as long)
@@ -12848,14 +12848,13 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
         }
         // the largest such values in the body and the test, each once (by how it's written)
-        let mut found: Vec<(Name, Expr, String, Expr)> = Vec::new();
-        fn find(lower: &Lower, e: &Expr, counters: &[(Name, i64)], changed: &HashSet<Name>, found: &mut Vec<(Name, Expr, String, Expr)>) {
+        let mut found: Vec<(Expr, String, Expr)> = Vec::new();
+        fn find(lower: &Lower, e: &Expr, counters: &[(Name, i64)], changed: &HashSet<Name>, found: &mut Vec<(Expr, String, Expr)>) {
             if lower.cg.types.of(e).resolved() == Ty::Int
                 && let Some((i, k)) = linear(lower, e, counters, changed)
             {
-                let key = format!("{e:?}");
-                if !found.iter().any(|(seen, ..)| *seen == key) {
-                    found.push((key.into(), e.clone(), i.to_string(), k));
+                if !found.iter().any(|(seen, ..)| seen.is_same(e)) {
+                    found.push((e.clone(), i.to_string(), k));
                 }
                 return;
             }
@@ -12870,7 +12869,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         // (for the shorter code, only a place in a list of structs, `i * 72`: a multiplication, a
         // sign extension and a register more than a pointer moved, see `walks`)
         if self.f.small {
-            found.retain(|(_, e, _, k)| matches!(e, Expr::Binary { op: Token::Star, .. }) && CodeGen::constant(k).is_some_and(|k| k > 9));
+            found.retain(|(e, _, k)| matches!(e, Expr::Binary { op: Token::Star, .. }) && CodeGen::constant(k).is_some_and(|k| k > 9));
         }
         found.truncate(3);
         if found.is_empty() {
@@ -12879,8 +12878,8 @@ impl<'c, 'a> Lower<'c, 'a> {
         // a variable for each, set before the loop and moved with its counter
         let mut before = Vec::new();
         let mut moves: Vec<(Name, IRNode)> = Vec::new();
-        let mut names: Vec<(String, String)> = Vec::new();
-        for (key, e, i, k) in &found {
+        let mut names: Vec<(Expr, String)> = Vec::new();
+        for (e, i, k) in &found {
             let name = format!("{}.reduced{}", i, self.f.wide.len());
             let v = self.variable(false);
             self.vars.insert(name.as_str().into(), (Place::Reg(v), Ty::Int));
@@ -12919,12 +12918,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                     }
                 }
             }
-            names.push((key.to_string(), name));
+            names.push((e.clone(), name));
         }
         let replace = |e: &mut Expr| {
-            fn walk(e: &mut Expr, names: &[(String, String)]) {
-                let key = format!("{e:?}");
-                if let Some((_, name)) = names.iter().find(|(k, _)| *k == key) {
+            fn walk(e: &mut Expr, names: &[(Expr, String)]) {
+                if let Some((_, name)) = names.iter().find(|(of, _)| of.is_same(e)) {
                     *e = Expr::Variable(name.as_str().into());
                     return;
                 }
@@ -12977,7 +12975,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             && step_only(&new_step, i)
             && let Some(&(first, last)) = starts.get(i)
             && let Some((least, most)) = self.interval(right)
-            && let Some((name, e)) = found.iter().zip(&names).find_map(|((_, e, c, k), (_, name))| (c == i && CodeGen::constant(k).is_some_and(|k| k > 0)).then(|| (name.clone(), e.clone())))
+            && let Some((name, e)) = found.iter().zip(&names).find_map(|((e, c, k), (_, name))| (c == i && CodeGen::constant(k).is_some_and(|k| k > 0)).then(|| (name.clone(), e.clone())))
         {
             // where the counter is when it's tested
             let tested = match op {
@@ -13300,8 +13298,6 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         let marks = |n: &&IRNode| !matches!(n, IRNode::Eval(Expr::At { expr, .. }) if matches!(**expr, Expr::Literal(_)));
         let ways: [Vec<&IRNode>; 2] = [then_branch.iter().filter(marks).collect(), else_branch.iter().filter(marks).collect()];
-        let key = |e: &Expr| without_places(&format!("{e:?}"));
-        let mut stored: Option<String> = None;
         let mut moved: Vec<(Name, [i64; 2])> = Vec::new();
         let mut values: [Option<&Expr>; 2] = [None, None];
         let mut store_at: Option<&Expr> = None;
@@ -13315,14 +13311,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                             Expr::Unary { op: Token::Star, expr } => &**expr,
                             _ => dst,
                         };
-                        let fine = key(value) == key(left) || key(value) == key(right) || CodeGen::constant(value).is_some() || matches!(value, Expr::Variable(v) if matches!(self.vars.get(v), Some((Place::Reg(_), _))));
-                        if !fine || reads_changed(address) || reads_changed(value) || !harmless(address) || stored.as_ref().is_some_and(|s| *s != key(address)) {
+                        let fine = value.is_same_elsewhere(left) || value.is_same_elsewhere(right) || CodeGen::constant(value).is_some() || matches!(value, Expr::Variable(v) if matches!(self.vars.get(v), Some((Place::Reg(_), _))));
+                        if !fine || reads_changed(address) || reads_changed(value) || !harmless(address) || store_at.is_some_and(|first| !first.is_same_elsewhere(address)) {
                             return false;
                         }
-                        if stored.is_none() {
-                            stored = Some(key(address));
-                            store_at = Some(address);
-                        }
+                        store_at.get_or_insert(address);
                         values[w] = Some(value);
                     }
                     IRNode::Assign { name, value: Expr::Binary { left: from, op: op @ (Token::Plus | Token::Minus), right: by } }
@@ -13381,9 +13374,9 @@ impl<'c, 'a> Lower<'c, 'a> {
         let cc = Cc::of(op);
         if let (Some(address), [Some(yes), Some(no)]) = (store_at, values) {
             let pick = |this: &mut Self, value: &Expr| -> Op {
-                if key(value) == key(left) {
+                if value.is_same_elsewhere(left) {
                     Op::R(a)
-                } else if key(value) == key(right) {
+                } else if value.is_same_elsewhere(right) {
                     r
                 } else {
                     this.expr(value)
@@ -13470,7 +13463,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let Some((counter, first, by, rounds, statements)) = self.unroll.take() else { unreachable!() };
                 // (no test is made: what its first part says goes nowhere)
                 self.test_ranges.clear();
-                self.test_first.clear();
+                self.test_first = None;
                 // once for each round, the counter a number in each (and in its register, for
                 // what reads that)
                 self.counted.clear();
@@ -13498,7 +13491,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let Expr::Binary { left, right, .. } = cond else { unreachable!() };
                 let Expr::Variable(counter) = &**left else { unreachable!() };
                 self.test_ranges.clear();
-                self.test_first.clear();
+                self.test_first = None;
                 self.counted.clear();
                 self.once = false;
                 let past = IRNode::Assign { name: counter.clone(), value: (**right).clone() };
@@ -13680,9 +13673,9 @@ impl<'c, 'a> Lower<'c, 'a> {
                         self.branch(&first, shared, exit);
                         // the rest, knowing what the first part says (as `branch` would)
                         self.start(shared);
-                        let (ranges, first_text) = test_ranges;
+                        let (ranges, tested) = test_ranges;
                         let mut before: Vec<(Name, Option<(i64, i64)>)> = Vec::new();
-                        if without_places(&format!("{first:?}")) == first_text {
+                        if tested.is_some_and(|tested| first.is_same_elsewhere(&tested)) {
                             for (name, range) in &ranges {
                                 let known = self.ranges.get(name).map_or(*range, |r| (r.0.max(range.0), r.1.min(range.1)));
                                 before.push((name.clone(), self.ranges.insert(name.clone(), known)));
@@ -13991,7 +13984,11 @@ fn some(f: &Func, is: impl Fn(&Ins) -> bool) -> bool {
 }
 
 /// How often each virtual register is read and written.
-fn counts(f: &Func) -> (Vec<u32>, Vec<u32>) {
+fn counts(f: &Func) -> Counts {
+    kept(f, |k| &k.counts, || count(f))
+}
+
+fn count(f: &Func) -> (Vec<u32>, Vec<u32>) {
     let (mut reads, mut writes) = (vec![0; f.wide.len()], vec![0; f.wide.len()]);
     for &b in &f.order {
         let block = &f.blocks[b];
@@ -14072,7 +14069,8 @@ impl<T: Copy + PartialEq> std::ops::Index<&V> for Numbers<'_, T> {
 fn constants(f: &mut Func, tables: &HashMap<Name, (Vec<u8>, i64)>) -> bool {
     let mut changed = false;
     // (registers written once, with the address of a table no code changes: see `table_number`)
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     let mut symbols: ByNumber<(Name, i64)> = Default::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
@@ -14538,7 +14536,8 @@ pub(super) fn read_only_tables(cg: &CodeGen, nodes: &[IRNode]) -> HashMap<Name, 
 /// function put in place of its call gives one: `if is_zero(x)`) tests the comparison itself:
 /// `setb al` / `movzx eax, al` / `test eax, eax` / `jne` is `jb`. Returns whether anything changed.
 fn set_branches(f: &mut Func) -> bool {
-    let (reads, _) = counts(f);
+    let counted = counts(f);
+    let (reads, _) = &*counted;
     let mut changed = false;
     for &b in &f.order {
         let block = &mut f.blocks[b];
@@ -14747,7 +14746,8 @@ const DIRECT: u32 = 6;
 /// made. A function's code put in place of a call given `&s` reads `s`'s fields that way.
 fn direct_places(f: &mut Func) {
     for _ in 0..8 {
-        let (reads, writes) = counts(f);
+        let counted = counts(f);
+        let (reads, writes) = &*counted;
         let mut places: ByNumber<(Base, i64)> = Default::default();
         let mut as_base = vec![0u32; f.wide.len()];
         let mut indexed = vec![false; f.wide.len()];
@@ -14837,7 +14837,8 @@ fn direct_places(f: &mut Func) {
 /// elsewhere) isn't address 0: a test whether it is goes one way. A method's `self`, a field of a
 /// block, put in place of its call checks that.
 fn fields_not_null(f: &mut Func) -> bool {
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let mut bases = NumberSet::default();
     let mut fields = Vec::new();
     for &b in &f.order {
@@ -14952,7 +14953,8 @@ fn never_null_again(f: &mut Func) {
             }
         }
     }
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     // (numbers from 0 up that can't be big: a checked index, times a value's size)
     let mut up: NumberSet = Default::default();
     // the registers that matter: those checked, and those they're made from
@@ -15078,7 +15080,8 @@ fn read_before(f: &mut Func) {
     if !some(f, |ins| matches!(ins, Ins::Load { size: 1 | 2, .. })) {
         return;
     }
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let mut preds: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
@@ -15159,7 +15162,8 @@ fn counts_unmasked(f: &mut Func) {
     if !some(f, |ins| matches!(ins, Ins::Shift { count: Op::R(_), .. } | Ins::ShiftZeros { count: Op::R(_), .. })) {
         return;
     }
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let mut masked: ByNumber<(V, i64)> = Default::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
@@ -15200,7 +15204,8 @@ fn checked_again(f: &mut Func) {
         f.clean();
         return;
     }
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     // (what `x` is at the end of block `b`: a value and a number added to it there)
     let made_of = |b: B, x: V, f: &Func| {
         let ins = &f.blocks[b].ins;
@@ -15274,7 +15279,8 @@ fn checked_again(f: &mut Func) {
             }
         }
     }
-    let (reads, _) = counts(f);
+    let counted = counts(f);
+    let (reads, _) = &*counted;
     // (the first of them all, where one before is the same as one before it: that one goes)
     let before: ByNumber<V> = again.iter().map(|(_, d, d2)| (*d, *d2)).collect();
     for (b, d, mut d2) in again {
@@ -15302,7 +15308,8 @@ fn checked_again(f: &mut Func) {
 /// for `lea rcx, [rax+4]` / `mov dword [rcx], 7`), its registers unchanged in between. Loops
 /// unrolled through an array make those.
 fn folded_addresses(f: &mut Func) {
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     for b in f.order.clone() {
         let Block { ins, term, .. } = &mut f.blocks[b];
         let mut i = 0;
@@ -15371,7 +15378,8 @@ fn folded_addresses(f: &mut Func) {
 /// The same for a table's row that the math's first stages read in more than one block, `[base+index*8]`
 /// each time, of registers written once.
 fn rows_read(f: &mut Func) {
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     for b in f.order.clone() {
         let mut i = 0;
         while i < f.blocks[b].ins.len() {
@@ -15440,7 +15448,8 @@ fn addresses_not_null(f: &mut Func) {
     if !some(f, |ins| matches!(ins, Ins::Null { .. })) {
         return;
     }
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let mut place = vec![false; f.wide.len()];
     loop {
         let mut more = false;
@@ -15503,7 +15512,8 @@ fn carried_loads(f: &mut Func) {
     if latches.is_empty() {
         return;
     }
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     for head in f.heads.clone() {
         if !f.order.contains(&head) || !latches.iter().any(|b| f.blocks[*b].term.targets().contains(&head)) {
             continue;
@@ -15655,7 +15665,8 @@ fn made_where_rare(f: &mut Func) {
     if blocks.is_empty() {
         return;
     }
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     // (the one block that reads each value; none where more do)
     let mut reader: ByNumber<Option<B>> = Default::default();
     for &b in &f.order {
@@ -15693,7 +15704,8 @@ fn made_where_rare(f: &mut Func) {
 
 fn hoist(f: &mut Func) {
     made_where_rare(f);
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     // (a table's address is worth a register through a loop: made each time round, it's one of the few
     // instructions a cycle can start; where registers run out, it's made again: see `spill`)
     let small = f.small;
@@ -16469,7 +16481,8 @@ fn promote(f: &mut Func, private: &HashSet<Name>, touched: &(HashMap<String, Has
             if stores.is_empty() {
                 continue;
             }
-            f.blocks.push(Block { ins: stores, term: Term::Jmp(to), weight: f.blocks[to].weight });
+            let weight = f.blocks[to].weight;
+            f.blocks.push(Block { ins: stores, term: Term::Jmp(to), weight });
             let out = f.blocks.len() - 1;
             for &b in &body {
                 retarget(&mut f.blocks[b].term, to, out);
@@ -16514,7 +16527,8 @@ fn long(ins: &Ins) -> bool {
 /// A float number that's only stored (whole, 8 bytes) is stored as the int its bits are: `mov
 /// qword [m], 0` for 0.0, `mov r11, bits` / `mov [m], r11` for another, with no vector register.
 fn numbers_stored(f: &mut Func) {
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     let mut numbers: ByNumber<u64> = Default::default();
     // (the blocks the code can get to: one it can't may give the same register another number)
     for &b in &f.order {
@@ -16546,7 +16560,8 @@ fn numbers_stored(f: &mut Func) {
 
 /// A jump on an int's lowest byte, `if (x & 255) < 3`, compares just that: `cmp al, 3`.
 fn byte_tests(f: &mut Func) {
-    let (reads, _) = counts(f);
+    let counted = counts(f);
+    let (reads, _) = &*counted;
     for b in f.order.clone() {
         let block = &mut f.blocks[b];
         // (as an unsigned number)
@@ -16574,7 +16589,8 @@ fn byte_tests(f: &mut Func) {
 /// A jump on one bit of an int, `if (x >> n) & 1`, tests it where it is: `bt x, n` / `jc`, rather
 /// than shifting, masking and comparing with 0.
 fn bit_tests(f: &mut Func) {
-    let (reads, _) = counts(f);
+    let counted = counts(f);
+    let (reads, _) = &*counted;
     for b in f.order.clone() {
         let block = &mut f.blocks[b];
         // (`(x & 15) > 3`: whether a bit above those two is set, `x & 12 != 0`)
@@ -16659,7 +16675,8 @@ fn bit_tests(f: &mut Func) {
 /// too, which `ror` moves to the top, where they'd make the number too great (Hacker's Delight, 10-17; as gcc does). By a
 /// power of two: whether the lowest bits are 0.
 fn divisible(f: &mut Func) {
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     let mut tested = vec![0; reads.len()];
     let zero = |cmp: &Cmp, cc: Cc, wide: bool| match cmp {
         Cmp::Regs(v, Op::I(0)) if !wide && matches!(cc, Cc::E | Cc::Ne) => Some(*v),
@@ -16778,7 +16795,8 @@ fn divisor_test(d: u32, positive: bool) -> (u32, u32, u32) {
 /// without a jump, which the processor would guess wrong as often as the data changes its mind. The step is a number added to a
 /// variable, or an int negated.
 fn steps_by_bools(f: &mut Func) {
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let mut loaded: NumberSet = Default::default();
     let mut bools: ByNumber<V> = Default::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
@@ -16846,7 +16864,8 @@ fn made_once(ins: &[Ins], v: V, before: usize, reads: &[u32], writes: &[u32]) ->
 
 /// A `u32` shifted right by a number, `sar` and then `and` of what came in from the sign: one `shr`.
 fn shifted_zeros(f: &mut Func) {
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     for b in f.order.clone() {
         let ins = &mut f.blocks[b].ins;
         let mut i = 1;
@@ -16874,7 +16893,8 @@ fn zeros_by_itself(f: &mut Func) {
     if !some(f, |ins| matches!(ins, Ins::ShiftZeros { wide: true, count: Op::I(32), .. } | Ins::FFromInt { wide: true, .. })) {
         return;
     }
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     for b in f.order.clone() {
         let ins = &mut f.blocks[b].ins;
         let mut i = 2;
@@ -16948,7 +16968,8 @@ fn products_apart(f: &mut Func) {
         if !ins.iter().any(|ins| matches!(ins, Ins::Bin { op: BinOp::Mul, .. })) {
             continue;
         }
-        let (reads, writes) = counts(f);
+        let counted = counts(f);
+        let (reads, writes) = &*counted;
         // the product, and what's made of it by adding alone, to the variable it's of
         let product = ins.iter().enumerate().find_map(|(i, ins)| match ins {
             Ins::Bin { op: BinOp::Mul, wide, dst, a, b: Op::I(k @ 3..=215) } if dst != a && reads[*a] > 0 => Some((i, *wide, *a, *k)),
@@ -17103,7 +17124,8 @@ fn sums_of_products(f: &mut Func) {
     if !some(f, |ins| matches!(ins, Ins::Bin { op: BinOp::Mul, b: Op::I(6 | 10 | 12 | 18 | 20 | 24 | 36 | 40 | 72), .. })) {
         return;
     }
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     for b in f.order.clone() {
         let ins = &mut f.blocks[b].ins;
         for i in 0..ins.len() {
@@ -17144,7 +17166,8 @@ fn sums_of_products(f: &mut Func) {
 /// alone is part of one `lea`: `lea eax, [rcx+rcx*2+1]` for `3 * n + 1`, `lea eax, [rcx+rcx+1]`
 /// for `2 * n + 1`, `lea eax, [rcx+rdx+4]` for `a + b + 4`.
 fn leas(f: &mut Func) {
-    let (reads, _) = counts(f);
+    let counted = counts(f);
+    let (reads, _) = &*counted;
     for b in f.order.clone() {
         let ins = &mut f.blocks[b].ins;
         let mut i = 1;
@@ -17198,7 +17221,7 @@ fn leas(f: &mut Func) {
 /// on every way from the copy to where it's read the other keeps its value (`merge_copies` sees to
 /// those in one block).
 fn copies_seen_through(f: &mut Func) {
-    let (_, mut writes) = counts(f);
+    let (_, mut writes) = (*counts(f)).clone();
     let mut writers: ByNumber<NumberSet> = Default::default();
     let mut readers: ByNumber<NumberSet> = Default::default();
     for &b in &f.order {
@@ -17273,7 +17296,7 @@ fn copies_seen_through(f: &mut Func) {
 /// variable itself. Such copies come from values kept in memory and brought into registers (see
 /// `promote`), and from functions' code put in place of their calls.
 fn merge_copies(f: &mut Func) {
-    let (mut reads, mut writes) = counts(f);
+    let (mut reads, mut writes) = (*counts(f)).clone();
     for b in f.order.clone() {
         let mut i = 0;
         while i < f.blocks[b].ins.len() {
@@ -17340,7 +17363,8 @@ fn merge_copies(f: &mut Func) {
 /// `x * 8192`, `(x + 8) - 3` is `x + 5`, `(x << 1) << 12` is `x << 13`, `(x & 255) & 15` is
 /// `x & 15` (ints wrap the same way in either order).
 fn chains(f: &mut Func) {
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     // (an int number as it is in 32 bits, or a 64-bit one that an instruction can hold)
     let number = |c: i64, wide: bool| if wide { fits(c).then_some(c) } else { Some(i64::from(c as i32)) };
     for b in f.order.clone() {
@@ -17578,7 +17602,7 @@ fn differences(f: &mut Func) {
 /// What's worked out only for a way the program hardly ever goes, an error's text or a full list's growing, is worked
 /// out on that way: how many values a queue holds, read to say that it's empty.
 fn worked_out_there(f: &mut Func) {
-    let (mut reads, writes) = counts(f);
+    let (mut reads, writes) = (*counts(f)).clone();
     let mut ways: ByNumber<usize> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
@@ -17610,7 +17634,7 @@ fn worked_out_there(f: &mut Func) {
                 }
                 let ins = f.blocks[b].ins.remove(i);
                 f.blocks[to].ins.insert(0, ins);
-                (reads, _) = counts(f);
+                reads = counts(f).0.clone();
             }
         }
     }
@@ -17618,7 +17642,8 @@ fn worked_out_there(f: &mut Func) {
 
 /// `[base+t]` where `t` is `x * 4`, made for that alone, is `[base+x*4]`; so for 2 and 8.
 fn scaled_indexes(f: &mut Func) {
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     for b in f.order.clone() {
         let Block { ins, term, .. } = &mut f.blocks[b];
         let mut i = 0;
@@ -17723,7 +17748,8 @@ fn narrowed_twice(f: &mut Func) {
     if !some(f, |ins| matches!(ins, Ins::Narrow { .. })) {
         return;
     }
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let mut made: ByNumber<(bool, u8)> = Default::default();
     // (what's a small number however it's made, as a comparison's 0 or 1: the most it can be)
     let mut most: ByNumber<Option<i64>> = Default::default();
@@ -17941,7 +17967,8 @@ fn dead_stores(f: &mut Func) {
 /// once and used for nothing else (the struct a constructor makes, copied whole to its variable
 /// and left): their stores go, and the addresses worked out for them.
 fn write_only(f: &mut Func) {
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let mut alias: ByNumber<usize> = Default::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
         if let Ins::Lea { dst, addr: Addr { base: Base::Slot(slot), index: None, .. } } = ins
@@ -18056,7 +18083,8 @@ fn known_zero(f: &mut Func) {
     if !some(f, |ins| matches!(ins, Ins::Move16 { from: None, .. } | Ins::Fill { from: None, byte: 0, .. })) {
         return;
     }
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     // (the registers that are a place's address: written once, by `lea`)
     let mut alias: ByNumber<(usize, i64)> = Default::default();
     for &b in &f.order {
@@ -18298,7 +18326,8 @@ fn carries(f: &mut Func) {
     if !some(f, |ins| matches!(ins, Ins::Set { .. })) {
         return;
     }
-    let (reads, _) = counts(f);
+    let counted = counts(f);
+    let (reads, _) = &*counted;
     let natural = not_negative(f);
     for b in f.order.clone() {
         let ins = &mut f.blocks[b].ins;
@@ -18369,7 +18398,8 @@ fn low_bytes(f: &mut Func) {
         f.low = Default::default();
         return;
     }
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     let mut bits = vec![true; f.wide.len()];
     loop {
         let mut changed = false;
@@ -19041,7 +19071,8 @@ fn shared_tails(f: &mut Func) {
             f.blocks[*w].ins.truncate(len - common);
         }
         let t = f.blocks.len();
-        f.blocks.push(Block { ins: shared, term: Term::Jmp(j), weight: f.blocks[j].weight });
+        let weight = f.blocks[j].weight;
+        f.blocks.push(Block { ins: shared, term: Term::Jmp(j), weight });
         into.push(Vec::new());
         for w in &ways {
             f.blocks[*w].term = Term::Jmp(t);
@@ -19096,7 +19127,8 @@ fn retarget(term: &mut Term, from: B, to: B) {
 /// block: made where it's read instead, so that it takes no register that calls keep. For the shorter code also a place's
 /// address in the frame that only a call takes: worked out in the register it's passed in.
 fn made_where_read(f: &mut Func) {
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     for b in f.order.clone() {
         let ins = &mut f.blocks[b].ins;
         for i in (0..ins.len()).rev() {
@@ -19275,7 +19307,8 @@ fn known_reads(k: &Known) -> Few {
 /// either is written elsewhere too). What's known goes from a block to the next where that's the
 /// only way in.
 fn reuse(f: &mut Func) {
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let addressed = escaping_places(f);
     let alone = own::alone(f);
     // the numbers some values are (each written once)
@@ -19601,7 +19634,8 @@ fn sines_and_cosines(f: &mut Func) -> bool {
     if !f.order.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| of(ins).is_some())) {
         return false;
     }
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let once = |v: V| writes.get(v).is_some_and(|n| *n == 1);
     for b in f.order.clone() {
         // (the blocks that can only be got to through this one)
@@ -19767,7 +19801,8 @@ fn fuse_double(ins: &mut [Ins], at: usize, value: V, mem: FMem) -> bool {
 /// An int read from memory and wanted as 64 bits too (`sum += x` of a 64-bit sum, and `x` again): read sign-extended,
 /// one instruction, its low half being the int. (Where it's wanted as 64 bits only, `fuse` does it.)
 fn extended_loads(f: &mut Func) {
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     for &b in &f.order {
         for i in 0..f.blocks[b].ins.len() {
             let ins = &f.blocks[b].ins;
@@ -19792,7 +19827,8 @@ fn extended_loads(f: &mut Func) {
 
 fn fuse(f: &mut Func) {
     let small = f.small;
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     let once = |v: V| reads[v] == 1 && writes[v] == 1;
     // (an address and an index times 2, 4 or 8, added up only to read or write there: `[rcx+rax*4]`, for which the
     // address goes in a register, see `leas`)
@@ -20071,7 +20107,11 @@ fn settled(f: &Func, mut through: impl FnMut(B, &mut Bits)) -> Vec<Bits> {
 }
 
 /// The virtual registers whose values are still needed at the end of each block.
-fn liveness(f: &Func) -> Vec<Bits> {
+fn liveness(f: &Func) -> Rc<Vec<Bits>> {
+    kept(f, |k| &k.live, || live_ends(f))
+}
+
+fn live_ends(f: &Func) -> Vec<Bits> {
     // what each block reads before writing it, and what it writes
     let words = f.wide.len().div_ceil(64).max(1);
     let (mut reads, mut writes) = (vec![0u64; words * f.blocks.len()], vec![0u64; words * f.blocks.len()]);
@@ -20095,7 +20135,11 @@ fn liveness(f: &Func) -> Vec<Bits> {
 /// What's live at the end of each block, counting only what's read by an instruction that's kept
 /// (one with an effect, or whose result is read in turn): a counter read by nothing but its own
 /// step is dead, with the step (see `Lower::reduced`).
-fn faint(f: &Func) -> Vec<Bits> {
+fn faint(f: &Func) -> Rc<Vec<Bits>> {
+    kept(f, |k| &k.faint, || faint_ends(f))
+}
+
+fn faint_ends(f: &Func) -> Vec<Bits> {
     settled(f, |b, live| {
         let block = &f.blocks[b];
         block.term.each_use(|v| put(live, v));
@@ -20139,7 +20183,7 @@ fn remove_dead(f: &mut Func, live_out: &[Bits]) -> bool {
     let mut removed = false;
     let mut dead = Vec::new();
     for &b in &f.order {
-        let block = &mut f.blocks[b];
+        let block = &f.blocks[b];
         let mut live = live_out[b].clone();
         block.term.each_use(|v| put(&mut live, v));
         dead.clear();
@@ -20158,7 +20202,7 @@ fn remove_dead(f: &mut Func, live_out: &[Bits]) -> bool {
         if !dead.is_empty() {
             removed = true;
             let mut at = 0;
-            block.ins.retain(|_| {
+            f.blocks[b].ins.retain(|_| {
                 at += 1;
                 dead.pop_if(|last| *last + 1 == at).is_none()
             });
@@ -20738,7 +20782,8 @@ fn named_directly(ins: &mut Ins, v: V, place: &Addr) -> bool {
 /// Keep each of `spilled` in the frame: read into a register of its own for each instruction that
 /// uses it, and written back from one after each that sets it.
 fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     // (the blocks that name each: nothing of it is anywhere else)
     let mut which = vec![usize::MAX; f.wide.len()];
     spilled.iter().enumerate().for_each(|(i, v)| which[*v] = i);
@@ -20887,7 +20932,14 @@ fn around_slow_calls(f: &mut Func, only: Option<(&[V], &[Bits])>) -> Vec<usize> 
     if !f.order.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| seldom(ins, f.blocks[*b].weight))) {
         return Vec::new();
     }
-    let live_out = &*live.map_or_else(|| std::borrow::Cow::from(liveness(f)), std::borrow::Cow::from);
+    let found;
+    let live_out = match live {
+        Some(live) => live,
+        None => {
+            found = liveness(f);
+            &found
+        }
+    };
     // (the values live across each call, after it: the call's result isn't)
     let across = |f: &Func, b: B, visit: &mut dyn FnMut(usize, &Ins, &Bits)| {
         let block = &f.blocks[b];
@@ -20906,7 +20958,8 @@ fn around_slow_calls(f: &mut Func, only: Option<(&[V], &[Bits])>) -> Vec<usize> 
     let (mut rare, mut other) = (vec![false; n], vec![false; n]);
     // (a number or a place's address is made again instead: see `spill`)
     if only.is_some() {
-        let (_, writes) = counts(f);
+        let counted = counts(f);
+        let (_, writes) = &*counted;
         for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter(|ins| remade(ins)) {
             ins.defs().into_iter().filter(|d| writes[*d] == 1).for_each(|d| other[d] = true);
         }
@@ -21019,7 +21072,8 @@ fn held_already(f: &mut Func, reg: &[u8], places: &NumberSet) {
     if places.is_empty() {
         return;
     }
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     let place = |addr: &Addr| match addr {
         Addr { base: Base::Slot(slot), index: None, disp: 0 } if places.contains(slot) => Some(*slot),
         _ => None,
@@ -21181,7 +21235,8 @@ fn not_negative(f: &Func) -> Vec<bool> {
 fn unclean(f: &Func) -> Vec<bool> {
     let mut unclean = vec![false; f.wide.len()];
     // (64-bit numbers below 2^32 by how they're made: `hash >> 52`)
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let low: NumberSet = f
         .order
         .iter()
@@ -21236,7 +21291,7 @@ fn rare_last(f: &mut Func) {
     // (for the shorter code only those in loops: the jump back takes room)
     let (last, rest): (Vec<B>, Vec<B>) = f.order.iter().copied().partition(|b| *b != f.order[0] && seldom(&f.blocks[*b]) && (!f.small || f.blocks[*b].weight > 1));
     if !last.is_empty() {
-        f.order = rest.into_iter().chain(last).collect();
+        *f.order = rest.into_iter().chain(last).collect();
     }
 }
 
@@ -24920,7 +24975,8 @@ fn two_rounds(f: &mut Func, without: &NumberSet) -> NumberSet {
 /// both at once. (Only the first stages of math.sf have such exponents, and their rows start where 16
 /// bytes do.)
 fn exponents(f: &mut Func) {
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let mut any = false;
     // (the rows' doubles, read by themselves)
     let mut rows = Vec::new();
@@ -24984,7 +25040,8 @@ fn exponents(f: &mut Func) {
     }
     // (what made each by itself)
     if any {
-        let (reads, _) = counts(f);
+        let counted = counts(f);
+        let (reads, _) = &*counted;
         for b in f.order.clone() {
             f.blocks[b].ins.retain(|i| !matches!(i, Ins::FLoad { dst, .. } if rows.contains(dst) && reads[*dst] == 0));
         }
@@ -25000,7 +25057,8 @@ fn exponents(f: &mut Func) {
 /// not in one of Windows' six vector registers a function may change. Returns whether there were any.
 /// (Not for a function that's called as often: they'd be there later.)
 fn parked(f: &mut Func, quick: impl Fn(&str) -> bool) -> bool {
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     let first = f.order[0];
     let last_call = |f: &Func, b: B| {
         let block = &f.blocks[b];
@@ -25054,7 +25112,8 @@ fn parked(f: &mut Func, quick: impl Fn(&str) -> bool) -> bool {
 /// for two rounds at once: `h + l`, one addition sooner for what waits for the result. It lies between the two
 /// sums, which are the same double, so it is that double.
 fn sooner_sums(f: &mut Func, paired: &NumberSet) {
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let mut made: ByNumber<Ins> = Default::default();
     let mut from: ByNumber<u32> = Default::default();
     for &b in &f.order {
@@ -25100,7 +25159,8 @@ fn soon_rounded(f: &mut Func, paired: &NumberSet, fused: bool) {
     if f.small || !some(f, |ins| matches!(ins, Ins::FOfRaw { .. })) {
         return;
     }
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     let mut made: ByNumber<(B, usize)> = Default::default();
     for &b in &f.order {
         for (at, ins) in f.blocks[b].ins.iter().enumerate() {
@@ -25295,7 +25355,8 @@ fn masked(steps: &[Step], v: V, depth: usize) -> bool {
 fn pair_rounds(f: &mut Func, head: B, usual: Usual) {
     let steps = &usual.steps;
     let n = steps.len();
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     // the numbers, and the registers that hold one of the math library's tables' address
     let mut numbers = ByNumber::default();
     let mut tables: NumberSet = Default::default();

@@ -382,7 +382,8 @@ pub(super) fn put_aside(f: &mut Func, live: &[Bits], spilled: &[V]) -> bool {
                 continue;
             }
             let back = f.blocks.len();
-            f.blocks.push(Block { ins, term: Term::Jmp(t), weight: f.blocks[entry].weight });
+            let weight = f.blocks[entry].weight;
+            f.blocks.push(Block { ins, term: Term::Jmp(t), weight });
             for b in from {
                 match &mut f.blocks[b].term {
                     Term::Jmp(x) => *x = back,

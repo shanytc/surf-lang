@@ -215,7 +215,8 @@ pub(super) fn by_two(f: &mut Func) {
         }
         left.extend(more);
     }
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     for b in f.order.clone() {
         if f.scouts.iter().any(|(at, all)| *at == b || all.contains(&b)) {
             continue;

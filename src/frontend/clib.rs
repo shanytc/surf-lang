@@ -169,14 +169,16 @@ pub fn unknown(nodes: &[IRNode], functions: &HashMap<Name, (Vec<(Name, super::Ty
 /// The functions program `nodes` calls whose name `wanted` holds of, each once, in the order they're first called.
 fn called(nodes: &[IRNode], wanted: &(dyn Fn(&str) -> bool + Sync)) -> Vec<Name> {
     fn expr(e: &Expr, functions: &dyn Fn(&str) -> bool, found: &mut Vec<Name>) {
-        if let Expr::Call { name, .. } = e
-            && functions(name)
-            && !found.contains(name)
-        {
-            found.push(name.clone());
+        if let Expr::Call { name, .. } = e {
+            call(name, functions, found);
         }
         for c in super::optimize::children(e) {
             expr(c, functions, found);
+        }
+    }
+    fn call(name: &Name, functions: &dyn Fn(&str) -> bool, found: &mut Vec<Name>) {
+        if functions(name) && !found.contains(name) {
+            found.push(name.clone());
         }
     }
     fn stmt(n: &IRNode, functions: &dyn Fn(&str) -> bool, found: &mut Vec<Name>) {
@@ -193,7 +195,10 @@ fn called(nodes: &[IRNode], wanted: &(dyn Fn(&str) -> bool + Sync)) -> Vec<Name>
                 expr(dst, functions, found);
                 expr(value, functions, found);
             }
-            IRNode::Call { name, args } => expr(&Expr::Call { name: name.clone(), args: args.clone() }, functions, found),
+            IRNode::Call { name, args } => {
+                call(name, functions, found);
+                args.iter().for_each(|a| expr(a, functions, found));
+            }
             IRNode::If { cond, then_branch, else_branch } => {
                 expr(cond, functions, found);
                 for n in then_branch.iter().chain(else_branch.iter().flatten()) {

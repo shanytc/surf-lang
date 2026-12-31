@@ -118,7 +118,7 @@ fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Forma
         return Err(CompileError::in_sources(p.sources().clone(), p.unknown_calls(&unknown)));
     }
     if target.os == backend::Os::Windows {
-        let missing = p.called_here(frontend::clib::missing(&ir, &functions));
+        let missing = p.missing_on_windows(&ir, &functions);
         if !missing.is_empty() {
             return Err(CompileError::in_sources(p.sources().clone(), p.unknown_calls(&missing)));
         }

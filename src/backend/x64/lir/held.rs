@@ -17,7 +17,8 @@ pub(super) fn never_held(f: &mut Func, release: &[String]) {
     if f.order.iter().any(|b| f.blocks[*b].term.targets().contains(&entry)) {
         return;
     }
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     // the registers that hold a place's address for such a call only
     let mut calls_with: ByNumber<u32> = Default::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {

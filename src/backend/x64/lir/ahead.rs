@@ -51,7 +51,8 @@ pub(super) fn ahead(f: &mut Func, memset: &str) {
     if cleared.is_empty() {
         return;
     }
-    let (_, writes) = counts(f);
+    let counted = counts(f);
+    let (_, writes) = &*counted;
     cleared.retain(|(_, to, bytes)| writes[*to] == 1 && *bytes >= PLACES);
     for head in f.order.clone() {
         let Term::Br { cc: Cc::L, wide, cmp: Cmp::Regs(i, end), yes, no } = f.blocks[head].term else { continue };

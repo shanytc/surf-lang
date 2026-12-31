@@ -10,7 +10,8 @@ pub(super) fn turns(f: &mut Func) {
     if !has(f) || !some(f, other) {
         return;
     }
-    let (reads, writes) = counts(f);
+    let counted = counts(f);
+    let (reads, writes) = &*counted;
     for b in f.order.clone() {
         let mut at: ByNumber<usize> = Default::default();
         let mut gone: Vec<usize> = Vec::new();
