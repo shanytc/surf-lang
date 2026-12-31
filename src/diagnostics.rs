@@ -264,6 +264,10 @@ pub struct SourceFile {
     pub end: usize,
     /// one of Surf's libraries (a program's own file may be named as one is: `lists.sf`)
     pub library: bool,
+    /// whether what's read of it may use math, if that's known without looking through its text
+    pub math: Option<bool>,
+    /// where its lines end, once that's asked
+    lines: std::sync::OnceLock<Vec<usize>>,
 }
 
 /// The text of every file of a program (and of the names defined on the command line), one after
@@ -272,8 +276,6 @@ pub struct SourceFile {
 pub struct Sources {
     pub text: Arc<Vec<char>>,
     pub files: Vec<SourceFile>,
-    /// where the line endings are in `text`
-    lines: Vec<usize>,
     /// the file the program starts from
     pub main: usize,
 }
@@ -309,21 +311,40 @@ impl Sources {
         let mut chars: Vec<char> = Vec::with_capacity(text.len() + 1);
         chars.extend(text.chars());
         chars.push('\n');
-        self.add_read(name, &chars, &line_ends(&chars))
+        self.put(name, chars.len(), |all| all.extend_from_slice(&chars))
+    }
+
+    /// `add`, for a text of plain letters (ASCII).
+    pub fn add_plain(&mut self, name: &str, text: &str) -> usize {
+        self.put(name, text.len() + 1, |all| {
+            all.extend(text.bytes().map(char::from));
+            all.push('\n');
+        })
     }
 
     /// `add`, with the text as characters, the line ending after it among them, and where its line endings are.
-    pub fn add_read(&mut self, name: &str, chars: &[char], ends: &[usize]) -> usize {
+    pub fn add_read(&mut self, name: &str, chars: &[char], ends: Vec<usize>) -> usize {
+        let file = self.put(name, chars.len(), |all| all.extend_from_slice(chars));
+        self.files[file].lines = ends.into();
+        file
+    }
+
+    /// Add file `name`, `len` characters that `write` puts after the text of the others.
+    fn put(&mut self, name: &str, len: usize, write: impl FnOnce(&mut Vec<char>)) -> usize {
         let start = self.text.len();
         let text = Arc::make_mut(&mut self.text);
         // (room for the files after it at once, what isn't used of it no memory: a text that grows is copied each time)
-        if text.capacity() - start < chars.len() {
-            text.reserve(chars.len() + ROOM);
+        if text.capacity() - start < len {
+            text.reserve(len + ROOM);
         }
-        text.extend_from_slice(chars);
-        self.lines.extend(ends.iter().map(|at| start + at));
-        self.files.push(SourceFile { name: name.to_string(), start, end: self.text.len(), library: false });
+        write(text);
+        self.files.push(SourceFile { name: name.to_string(), start, end: self.text.len(), library: false, math: None, lines: Default::default() });
         self.files.len() - 1
+    }
+
+    /// Whether the program may use math, by its text and that of its libraries (see `runtime::text_wants_math`).
+    pub fn want_math(&self) -> bool {
+        self.files.iter().any(|f| f.math.unwrap_or_else(|| crate::frontend::runtime::text_wants_math(&self.text[f.start..f.end])))
     }
 
     /// The number of the file holding offset `pos`.
@@ -340,9 +361,11 @@ impl Sources {
     /// `file:line:column` of offset `pos`.
     pub fn location(&self, pos: usize) -> String {
         let f = self.file_at(pos);
-        let (name, start) = self.files.get(f).map_or(("", 0), |file| (file.name.as_str(), file.start));
+        let Some(file) = self.files.get(f) else { return ":1:1".to_string() };
+        let (name, start) = (&file.name, file.start);
         let before = &self.text[start..pos.min(self.text.len()).max(start)];
-        let line = self.lines.partition_point(|&at| at < pos.max(start)) - self.lines.partition_point(|&at| at < start) + 1;
+        let ends = file.lines.get_or_init(|| line_ends(&self.text[start..file.end]));
+        let line = ends.partition_point(|&at| at < pos.saturating_sub(start)) + 1;
         let column = before.iter().rev().take_while(|&&c| c != '\n').count() + 1;
         format!("{name}:{line}:{column}")
     }

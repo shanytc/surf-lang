@@ -3249,6 +3249,32 @@ pub(super) fn own(name: &str, text: &str) -> TokenStream {
     }
 }
 
+/// The queues' file for a program none of whose queues has a most it holds: nothing in it asks whether one is full.
+fn never_full() -> String {
+    let blank = |text: &str, asks: &str| text.replace(asks, &" ".repeat(asks.len()));
+    let text = blank(&blank(DEQUE, "if self.maxlen >= 0 && self.full_slow(true) { return; }"), "if self.maxlen >= 0 && self.full_slow(false) { return; }");
+    text.replace("self.maxlen >= 0", "false           ")
+}
+
+/// The tokens of Surf's libraries, for the compiler being built to have (see `libraries::lexed`).
+pub fn library_tokens() -> Vec<u8> {
+    let texts = [
+        TEXTS, BITS_FILE, RANDOM_FILE, ORDERS, ORDERING, RESULT, SEARCH, HEAP, DEQUE, &never_full(), RANGES, VECTORS, ARGS, CLONGS, LISTS, ARRAYS, MAPS, SETS, TUPLES,
+        COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION,
+    ];
+    let of_targets: HashSet<&str> = Target::ALL.iter().flat_map(|target| predefined(*target)).map(|(name, _)| name).collect();
+    let read = texts.map(|text| {
+        let chars: Vec<char> = text.chars().chain(['\n']).collect();
+        let (tokens, errors, unterminated) = lexed(&chars, 0);
+        assert!(errors.is_empty() && !unterminated, "a library has errors: {errors:?}");
+        // (a directive, a macro of the target's, or an import: see `Pre::run`)
+        let plain = |t: &Token| !matches!(t, Token::Directive(_) | Token::Dollar) && !matches!(t, Token::Identifier(name) if matches!(name.as_str(), "import" | "mod" | "use") || of_targets.contains(name.as_str()));
+        let plain = tokens.iter().all(|(t, _)| plain(t));
+        (text, tokens, plain)
+    });
+    super::libraries::lexed::made(&read, &super::runtime::names_math)
+}
+
 pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options) -> TokenStream {
     let dir = path.and_then(Path::parent).map(Path::to_path_buf).filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| options.dir.clone());
     let mut p = Pre { root: dir.clone(), ..Pre::default() };
@@ -3333,13 +3359,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         if most {
             crate::ready::without_queues();
         }
-        let blank = |text: &str, asks: &str| text.replace(asks, &" ".repeat(asks.len()));
-        let text = if most {
-            std::borrow::Cow::from(DEQUE)
-        } else {
-            let text = blank(&blank(DEQUE, "if self.maxlen >= 0 && self.full_slow(true) { return; }"), "if self.maxlen >= 0 && self.full_slow(false) { return; }");
-            std::borrow::Cow::from(text.replace("self.maxlen >= 0", "false           "))
-        };
+        let text = if most { std::borrow::Cow::from(DEQUE) } else { never_full().into() };
         p.file("deque.sf", &text, &dir, None);
     }
     found.stale = true;
@@ -4735,6 +4755,8 @@ struct Pre {
     numpy_names: Vec<Name>,
     /// what's read of the libraries, if not all of each
     in_part: Option<super::libraries::Reading>,
+    /// the names in what's read of them (see `libraries::lexed`)
+    names: super::libraries::lexed::Names,
 }
 
 /// A file read ahead of its import: its text, and its tokens as if the program were this file alone.
@@ -4841,9 +4863,12 @@ impl Pre {
     fn file(&mut self, name: &str, text: &str, dir: &Path, path: Option<PathBuf>) -> usize {
         let library = path.is_none() && LIBRARIES.contains(&name);
         let ahead = path.as_ref().and_then(|p| self.ahead.remove(p)).filter(|ahead| ahead.errors.is_empty() && ahead.text == text);
-        let index = match &ahead {
-            Some(ahead) => self.sources.add_read(name, &ahead.chars, &ahead.ends),
-            None => self.sources.add(name, text),
+        let ready = if library { super::libraries::lexed::Lexed::of(text) } else { None };
+        let ahead = ahead.map(|mut ahead| (self.sources.add_read(name, &ahead.chars, std::mem::take(&mut ahead.ends)), ahead));
+        let (index, ahead) = match ahead {
+            Some((index, ahead)) => (index, Some(ahead)),
+            None if ready.is_some() => (self.sources.add_plain(name, text), None),
+            None => (self.sources.add(name, text), None),
         };
         self.sources.files[index].library = library;
         let (start, end) = (self.sources.files[index].start, self.sources.files[index].end);
@@ -4859,19 +4884,48 @@ impl Pre {
                 (ahead.tokens, ahead.errors, ahead.hit_unterminated_string)
             }
             // (of a library, what the program can come to)
-            None if library && self.in_part.is_some() && super::libraries::read_in_part(name) => {
-                let sources = &self.sources;
-                let theirs: Vec<bool> = sources.files.iter().map(|f| f.library && super::libraries::read_in_part(&f.name)).collect();
-                let own = self.out.iter().filter(|(_, at)| !theirs[sources.file_at(at.start)]);
-                let parts = self.in_part.as_mut().expect("asked above").parts(name, end - start, own);
-                let (mut tokens, mut errors, mut unterminated) = (Vec::new(), Vec::new(), false);
-                for (from, to) in parts {
-                    let part = lexed(&sources.text[..start + to], start + from);
-                    tokens.extend(part.0);
-                    errors.extend(part.1);
-                    unterminated |= part.2;
+            None if library => {
+                let parts = match &mut self.in_part {
+                    Some(reading) if super::libraries::read_in_part(name) => {
+                        let sources = &self.sources;
+                        let theirs: Vec<bool> = sources.files.iter().map(|f| f.library && super::libraries::read_in_part(&f.name)).collect();
+                        // (most tokens are of the file the one before them is of)
+                        let mut last = 0;
+                        let own = self.out.iter().filter(|(_, at)| {
+                            if !(sources.files[last].start..sources.files[last].end).contains(&at.start) {
+                                last = sources.file_at(at.start);
+                            }
+                            !theirs[last]
+                        });
+                        reading.parts(name, end - start, own)
+                    }
+                    _ => vec![(0, end - start)],
+                };
+                if let Some(ready) = ready {
+                    // (nothing in them is another thing to this program: they're its tokens as they are)
+                    let as_they_are = ready.plain && self.modules.is_empty() && self.whole.is_empty();
+                    let mut tokens = if as_they_are { std::mem::take(&mut self.out) } else { Vec::new() };
+                    let about = parts.iter().map(|(from, to)| to - from).sum::<usize>() / 5;
+                    if tokens.capacity() - tokens.len() < about {
+                        tokens.reserve(about + (1 << 13));
+                    }
+                    let math = parts.iter().fold(false, |math, (from, to)| ready.put(*from, *to, start, &mut self.names, &mut tokens) | math);
+                    self.sources.files[index].math = Some(math);
+                    if as_they_are {
+                        self.out = tokens;
+                        return index;
+                    }
+                    (tokens, Vec::new(), false)
+                } else {
+                    let (mut tokens, mut errors, mut unterminated) = (Vec::new(), Vec::new(), false);
+                    for (from, to) in parts {
+                        let part = lexed(&self.sources.text[..start + to], start + from);
+                        tokens.extend(part.0);
+                        errors.extend(part.1);
+                        unterminated |= part.2;
+                    }
+                    (tokens, errors, unterminated)
                 }
-                (tokens, errors, unterminated)
             }
             None => lexed(&self.sources.text[..end], start),
         };

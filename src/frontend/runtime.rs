@@ -666,7 +666,7 @@ pub fn text_of(math: bool, wanted: impl Fn(&str) -> bool) -> String {
 }
 
 /// Whether `name` is a math function's.
-fn names_math(name: &str) -> bool {
+pub fn names_math(name: &str) -> bool {
     own_shared(name).is_some() || (name.starts_with(PREFIX) && math(name))
 }
 

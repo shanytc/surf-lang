@@ -937,7 +937,7 @@ impl Parser {
         let runtime = (!self.is_runtime && !self.probing).then(|| {
             let (sources, abridged) = (self.lexer.sources.clone(), self.lexer.runtime_abridged);
             crate::fast::begin(move || {
-                let math = runtime::text_wants_math(&sources.text);
+                let math = sources.want_math();
                 (math, Parser::runtime_for(math, abridged))
             })
         });

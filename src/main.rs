@@ -407,6 +407,8 @@ impl From<String> for BuildError {
 
 /// The runtime's functions made as the compiler was built (see `build.rs`).
 static READY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ready.bin"));
+/// The tokens of Surf's libraries, made then too.
+static TOKENS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tokens.bin"));
 
 /// Build the program; returns the executable's path if one was made.
 fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
@@ -489,6 +491,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     if recorded {
         incremental::keep();
     }
+    surf_lang::frontend::libraries::lexed::start(TOKENS);
     let compiled = || compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), o.emit == Emit::Exe, o.verbose);
     if recorded && o.checks && !surf_lang::free_all() && std::env::var_os("SURF_RECORD").is_none() {
         surf_lang::ready::start(READY, o.opt, o.cpu);

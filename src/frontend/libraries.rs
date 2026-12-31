@@ -6,6 +6,8 @@
 //! something is asked for that wasn't read after all, that's remembered (see `Reading::asked`), and the program is read
 //! again with everything in it.
 
+pub mod lexed;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::token::Token;

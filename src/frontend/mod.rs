@@ -17,7 +17,7 @@ pub mod texts;
 pub mod structs;
 pub mod cells;
 pub mod generics;
-mod libraries;
+pub mod libraries;
 pub mod lower;
 pub mod maps;
 pub mod matrices;
