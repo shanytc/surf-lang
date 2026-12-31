@@ -325,8 +325,8 @@ fn simple(s: &StructDef, defs: &Defs) -> bool {
         && s.fields.iter().all(|f| bytes(&f.ty).is_some())
         && !defs.bases.contains_key(&s.name)
         && !defs.bases.values().any(|(base, _)| *base == s.name)
-        && !defs.methods.contains_key(&(s.name.clone(), CONSTRUCTOR.into()))
-        && !defs.methods.contains_key(&(s.name.clone(), ("destructor").into()))
+        && !defs.methods.has(&s.name, CONSTRUCTOR)
+        && !defs.methods.has(&s.name, "destructor")
 }
 
 /// How many bytes a value of a plain type takes.

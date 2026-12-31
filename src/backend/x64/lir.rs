@@ -26043,7 +26043,7 @@ mod tests {
         // (each by one instruction, with nothing ready for a wrong index)
         assert!(sum.iter().any(|l| l.contains("*4]")) && !sum.iter().any(|l| l.starts_with("lea ") && l.contains("lit")), "{sum:#?}");
         let part = read("fn main() { let xs: list[u64] = []; for i in 0..100 { xs.push((100 - i) as u64); } xs.sort(); print(xs[0]); }", "list_sort_part_of_u64_");
-        let halves = |of: &[Name]| matches!(of, [a, b] if a.starts_with("mov dword") && b.starts_with("mov ") && b.contains("dword [") && b.contains("+4]"));
+        let halves = |of: &[String]| matches!(of, [a, b] if a.starts_with("mov dword") && b.starts_with("mov ") && b.contains("dword [") && b.contains("+4]"));
         assert!(part.iter().any(|l| l.contains("qword [")) && !part.windows(2).any(halves), "{part:#?}");
     }
 

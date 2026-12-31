@@ -249,18 +249,19 @@ pub struct Methods {
 }
 
 impl Methods {
-    pub fn get(&self, of: &(Name, Name)) -> Option<&Method> {
-        let found = self.all.get(of);
+    /// Struct `strukt`'s method `name`.
+    pub fn get(&self, strukt: &str, name: &str) -> Option<&Method> {
+        let found = super::names::of_both(&self.all, strukt, name);
         if found.is_none()
             && let Some(reading) = &self.reading
         {
-            reading.is_unread(&of.0, &of.1);
+            reading.is_unread(strukt, name);
         }
         found
     }
 
-    pub fn contains_key(&self, of: &(Name, Name)) -> bool {
-        self.get(of).is_some()
+    pub fn has(&self, strukt: &str, name: &str) -> bool {
+        self.get(strukt, name).is_some()
     }
 
     /// Whether one of the methods of struct `strukt` that weren't read is `such`.
@@ -367,12 +368,15 @@ impl Defs {
     /// The method `method` of struct `strukt`: its own, or the one of the nearest class it's made
     /// from that has one.
     pub fn method(&self, strukt: &str, method: &str) -> Option<&Method> {
-        self.lineage(strukt).into_iter().find_map(|s| self.methods.get(&(s.into(), method.into())))
+        if self.bases.is_empty() {
+            return self.methods.get(strukt, method);
+        }
+        self.lineage(strukt).into_iter().find_map(|s| self.methods.get(s, method))
     }
 
     /// The class whose method `method` struct `strukt` has (see `method`).
     pub fn method_owner(&self, strukt: &str, method: &str) -> Option<Name> {
-        self.lineage(strukt).into_iter().find(|s| self.methods.contains_key(&(s.into(), method.into()))).map(str::to_string).map(Name::from)
+        self.lineage(strukt).into_iter().find(|s| self.methods.has(s, method)).map(str::to_string).map(Name::from)
     }
 
     /// The class that declares field `field` of struct `strukt` (the first of those it's made from

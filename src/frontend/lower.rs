@@ -2915,7 +2915,7 @@ impl Lowering<'_> {
                 let Some(def) = self.defs.strukt(s) else { return false };
                 // (what a list, a map or a set holds is cleaned up with it)
                 let holds = self.surfs_own(s);
-                if !holds && self.defs.lineage(s).iter().any(|class| self.defs.methods.contains_key(&(class.into(), DESTRUCTOR.into()))) {
+                if !holds && self.defs.lineage(s).iter().any(|class| self.defs.methods.has(class, DESTRUCTOR)) {
                     return false;
                 }
                 self.defs.lineage(s).iter().all(|class| self.defs.strukt(class).is_some())
@@ -6654,7 +6654,7 @@ impl Lowering<'_> {
                 Ty::Struct(s) => {
                     let line: Vec<Name> = l.defs.lineage(s).into_iter().map(str::to_string).map(Name::from).collect();
                     for class in line {
-                        if let Some(m) = l.defs.methods.get(&(class.clone(), DESTRUCTOR.into())).cloned() {
+                        if let Some(m) = l.defs.methods.get(&class, DESTRUCTOR).cloned() {
                             let area = pointer_to(l.area(&Ty::Struct(class.into())));
                             body.push(statement(call(&m.function, vec![cast(at.clone(), area)])));
                         }

@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn a_part_is_shown_as_what_it_is() {
-        let x = || Expr::Variable("x".to_string());
+        let x = || Expr::Variable("x".into());
         assert_eq!(format!("{:?}", Part::new(x())), format!("{:?}", x()));
     }
 }

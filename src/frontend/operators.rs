@@ -63,7 +63,7 @@ pub fn cpp_method(token: &Token, unary: bool) -> Option<&'static str> {
 /// The method of struct `strukt` that `op` calls (a binary operator, or `-` alone if `unary`):
 /// Python's (C++'s), or Rust's in an `impl` of the operator's trait.
 pub fn method(defs: &Defs, strukt: &str, op: &Token, unary: bool) -> Option<Name> {
-    let has = |m: &str| defs.methods.contains_key(&(strukt.into(), m.into()));
+    let has = |m: &str| defs.methods.has(strukt, m);
     let implements = |t: &str| defs.impls.iter().any(|(s, i, _)| s == strukt && i == t);
     if unary {
         return if *op != Token::Minus {
@@ -91,7 +91,7 @@ pub fn method(defs: &Defs, strukt: &str, op: &Token, unary: bool) -> Option<Name
 pub fn reflected(defs: &Defs, strukt: &str, op: &Token) -> Option<Name> {
     let (_, python, ..) = OPERATORS.iter().find(|(t, ..)| t == op)?;
     let name = format!("__r{}", &python[2..]);
-    defs.methods.contains_key(&(strukt.into(), name.as_str().into())).then_some(name.into())
+    defs.methods.has(strukt, &name).then_some(name.into())
 }
 
 /// Surf's own numbers that are structs (see `bignum.sf`, `decimal.sf`): Rust's shared reference
@@ -105,7 +105,7 @@ pub fn widen(defs: &Defs, from: &str, to: &str) -> Option<Name> {
     if from == to {
         return None;
     }
-    defs.methods.get(&(to.into(), format!("__from_{from}__").into())).filter(|m| !m.receiver).map(|m| m.function.clone())
+    defs.methods.get(to, &format!("__from_{from}__")).filter(|m| !m.receiver).map(|m| m.function.clone())
 }
 
 /// The function that makes a value of type `from` (a string, a float) struct `to`: its
@@ -117,7 +117,7 @@ pub fn maker(defs: &Defs, to: &str, from: &Ty) -> Option<Name> {
         Ty::Struct(s) => return widen(defs, s, to),
         _ => return None,
     };
-    defs.methods.get(&(to.into(), name.into())).filter(|m| !m.receiver).map(|m| m.function.clone())
+    defs.methods.get(to, name).filter(|m| !m.receiver).map(|m| m.function.clone())
 }
 
 /// The coefficient (rounded to 28 digits, half to even) and exponent of the decimal written
@@ -238,7 +238,7 @@ fn fraction_written(text: &str, negative: bool) -> Expr {
 /// The function of struct `strukt`'s `__coerce__`, if it has one: what makes a number one of it
 /// (`complex::__coerce__(2.0)`), so that a number can be the other side of its operators.
 pub fn coerce(defs: &Defs, strukt: &str) -> Option<Name> {
-    defs.methods.get(&(strukt.into(), ("__coerce__").into())).map(|m| m.function.clone())
+    defs.methods.get(strukt, "__coerce__").map(|m| m.function.clone())
 }
 
 /// The function that makes a number of type `from` struct `strukt`: its `__coerce_int__` for an
@@ -246,7 +246,7 @@ pub fn coerce(defs: &Defs, strukt: &str) -> Option<Name> {
 /// `__coerce__`.
 pub fn coerce_from(defs: &Defs, strukt: &str, from: &Ty) -> Option<Name> {
     if matches!(from, Ty::Int | Ty::I8 | Ty::U8 | Ty::Bool | Ty::I16 | Ty::U16)
-        && let Some(m) = defs.methods.get(&(strukt.into(), ("__coerce_int__").into())).filter(|m| !m.receiver)
+        && let Some(m) = defs.methods.get(strukt, "__coerce_int__").filter(|m| !m.receiver)
     {
         return Some(m.function.clone());
     }
@@ -258,7 +258,7 @@ pub fn coerce_from(defs: &Defs, strukt: &str, from: &Ty) -> Option<Name> {
 /// number isn't made a struct first (`n * 2`, `n == 0`).
 pub fn int_method(defs: &Defs, strukt: &str, method: &str) -> Option<Name> {
     let name = format!("{}_int__", method.strip_suffix("__")?);
-    defs.methods.get(&(strukt.into(), name.as_str().into())).filter(|m| m.receiver).map(|_| name).map(Name::from)
+    defs.methods.get(strukt, &name).filter(|m| m.receiver).map(|_| name).map(Name::from)
 }
 
 /// The method that makes struct `strukt` a string, if it has one: Python's `__str__` (or
@@ -267,7 +267,7 @@ pub fn int_method(defs: &Defs, strukt: &str, method: &str) -> Option<Name> {
 pub fn display(defs: &Defs, strukt: &str) -> Option<Name> {
     (["__str__", "__repr__", "toString", "to_string", "ToString"]
         .into_iter()
-        .find(|m| defs.methods.get(&(strukt.into(), m.into())).is_some_and(|method| method.receiver))
+        .find(|m| defs.methods.get(strukt, m).is_some_and(|method| method.receiver))
         .map(str::to_string)).map(Name::from)
 }
 
@@ -280,7 +280,7 @@ pub fn function_method(defs: &Defs, strukt: &str, function: &str) -> Option<Name
     if !FUNCTIONS.contains(&function) {
         return None;
     }
-    ([format!("__{function}__"), function.to_string()].into_iter().find(|m| defs.methods.get(&(strukt.into(), m.as_str().into())).is_some_and(|method| method.receiver))).map(Name::from)
+    ([format!("__{function}__"), function.to_string()].into_iter().find(|m| defs.methods.get(strukt, m).is_some_and(|method| method.receiver))).map(Name::from)
 }
 
 /// Calls `f` with every expression in `nodes`, the parts of each after it.
@@ -560,7 +560,7 @@ impl Expand<'_> {
                 }
                 if let Some((name, function)) = self.types.operator_method(&lt, &rt, op) {
                     let (l, r) = (self.expr(left), self.expr(right));
-                    let own = |t: &Ty| matches!(t, Ty::Struct(s) if self.defs.methods.contains_key(&(s.as_str().into(), name.clone())));
+                    let own = |t: &Ty| matches!(t, Ty::Struct(s) if self.defs.methods.has(s, &name));
                     // a number made the struct first (`z + 1`, `2 * z`: see `coerce`)
                     // (only where the method takes the struct: `__mul__(self, k: int)` takes the number)
                     let takes_struct = self.types.param_types(&function).and_then(|p| p.get(1).cloned()).is_some_and(|p| matches!(p, Ty::Struct(_)) || matches!(&p, Ty::Ptr(t) if matches!(**t, Ty::Struct(_))));

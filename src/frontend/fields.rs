@@ -115,7 +115,7 @@ fn readable<'a>(ty: &Type, defs: &'a Defs) -> Option<&'a StructDef> {
     (s.newtype.is_none()
         && s.fields.iter().all(|f| bytes(&f.ty).is_some() || f.ty == Type::String)
         && !defs.bases.contains_key(name)
-        && [CONSTRUCTOR, DESTRUCTOR, "deref"].iter().all(|m| !defs.methods.contains_key(&(name.into(), m.into()))))
+        && [CONSTRUCTOR, DESTRUCTOR, "deref"].iter().all(|m| !defs.methods.has(name, m)))
     .then_some(s)
 }
 

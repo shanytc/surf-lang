@@ -718,7 +718,7 @@ mod tests {
         use super::super::{lending, loop_loans, lower, optimize, parser::Parser, structs::Defs, types::Types, IRNode, Type};
         let named: Vec<(Name, bool)> = [(SOURCE_WITHOUT_MATH, false), (&SOURCE[SOURCE_WITHOUT_MATH.len()..], true)]
             .into_iter()
-            .flat_map(|(text, math)| text.lines().filter_map(move |l| l.strip_prefix("fn ").map(|rest| (rest[..rest.find('(').unwrap()].to_string(), math))))
+            .flat_map(|(text, math)| text.lines().filter_map(move |l| l.strip_prefix("fn ").map(|rest| (rest[..rest.find('(').unwrap()].into(), math))))
             .collect();
         let known: std::collections::HashSet<&str> = named.iter().map(|(name, _)| name.as_str()).collect();
         // (what's said of 64-bit programs is so at every level)
@@ -754,7 +754,7 @@ mod tests {
         let head = |name: &str| nodes.iter().find_map(|n| if let IRNode::Function { name: n, params, return_type, .. } = n && n == name { Some((params, return_type)) } else { None }).unwrap();
         for (name, math) in &named {
             let (params, gives) = head(name);
-            let takes: Vec<Name> = params.iter().map(|(p, ty)| format!("{p}:{}", ty.name())).collect();
+            let takes: Vec<String> = params.iter().map(|(p, ty)| format!("{p}:{}", ty.name())).collect();
             let gives = if *gives == Type::Void { String::new() } else { gives.name() };
             let flags: String = [('m', *math), ('s', still.contains(name)), ('q', quiet.contains(name))].iter().filter(|(_, on)| *on).map(|(flag, _)| *flag).collect();
             text += &format!("{name};{flags};{};{gives};{}", takes.join(","), calls[name].join(" "));

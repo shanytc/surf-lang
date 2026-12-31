@@ -3,7 +3,7 @@
 //! its own of those it met, so none waits for another; one name met by two threads is there twice, and still the same name.)
 
 use super::types::Ty;
-use crate::fast::HashSet;
+use crate::fast::{HashMap, HashSet};
 use std::cell::RefCell;
 
 thread_local! {
@@ -159,6 +159,13 @@ impl std::fmt::Debug for Name {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         std::fmt::Debug::fmt(self.0, f)
     }
+}
+
+/// What `map` has for the names `a` and `b`, which needn't be kept for it.
+pub fn of_both<'m, V>(map: &'m HashMap<(Name, Name), V>, a: &str, b: &str) -> Option<&'m V> {
+    // SAFETY: these two names are gone when this function ends: `get` only compares them with the map's own.
+    let key = unsafe { (Name(std::mem::transmute::<&str, &'static str>(a)), Name(std::mem::transmute::<&str, &'static str>(b))) };
+    map.get(&key)
 }
 
 /// `ty`, to be referred to.

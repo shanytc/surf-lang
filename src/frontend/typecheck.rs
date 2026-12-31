@@ -2827,7 +2827,7 @@ impl Checker<'_> {
                 }
                 // Rust's method, written outside an `impl` of the operator's trait
                 if let (Ty::Struct(s), Some(t), Some(m)) = (lt, rust_trait, &rust_method)
-                    && self.defs.methods.contains_key(&(s.as_str().into(), m.as_str().into()))
+                    && self.defs.methods.has(s, &m)
                 {
                     return Some(
                         error

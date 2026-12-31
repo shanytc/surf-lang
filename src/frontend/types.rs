@@ -137,6 +137,9 @@ pub enum MethodTarget<'a> {
     Missing,
 }
 
+/// The names `Types::map_property` knows.
+const PROPERTIES: &[&str] = &["shape", "ndim", "size", "dtype", "Count", "Keys", "Values", "length", "Length", "Key", "Value"];
+
 impl Ty {
     /// Pointers: addresses.
     pub fn is_ptr(&self) -> bool {
@@ -631,7 +634,7 @@ pub struct Types {
     vectors: bool,
     /// the types of the parts of the expression being worked out, known already from looking at
     /// it as a vector (by where each part is: it's there for as long as they're kept)
-    known: std::cell::RefCell<HashMap<usize, Ty>>,
+    known: std::cell::RefCell<Vec<(usize, Ty)>>,
     /// variables given a map written out (`HashMap::default()`, see `maps::LITERAL`) of no type
     /// written: of the type of what's put in them first (see `new_map`)
     new_maps: HashSet<Name>,
@@ -1099,7 +1102,7 @@ impl Types {
                 if let Some(e) = self.defs.enum_def(s) {
                     return e.variants.iter().any(|v| v.fields.iter().any(|f| self.drops(&Ty::from_declared(&f.ty), seen, strings)));
                 }
-                self.defs.lineage(s).iter().any(|c| self.defs.methods.contains_key(&(c.into(), structs::DESTRUCTOR.into())))
+                self.defs.lineage(s).iter().any(|c| self.defs.methods.has(c, structs::DESTRUCTOR))
                     || self.defs.strukt(s).is_some_and(|d| d.fields.iter().any(|f| self.drops(&Ty::from_declared(&f.ty), seen, strings)))
             }
             Ty::Array(elem, n) => *n > 0 && self.drops(elem, seen, strings),
@@ -1556,6 +1559,9 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     /// (JavaScript), `d.Count`, `d.Keys` and `d.Values` (C#), its method's (true) of that name; an
     /// entry's `kv.Key` and `kv.Value` (C#), its field's (see `maps.sf`).
     pub fn map_property(&self, ty: &Ty, field: &str) -> Option<(&'static str, bool)> {
+        if !PROPERTIES.contains(&field) {
+            return None;
+        }
         // (and a matrix's and a vector's: numpy's `m.shape`, `m.ndim`, `m.size`, `m.dtype`, see
         // `matrices`)
         if super::matrices::kind(ty).is_some() {
@@ -1601,17 +1607,26 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     }
 
     pub fn field_type(&self, base: &Expr, field: &str) -> Option<Ty> {
-        if let Some(ty) = self.enum_field(&self.of(base), field) {
+        let of = self.of(base);
+        // (a struct's own field, as nearly all are: none of what's looked for below)
+        if let Some(Ty::Struct(name)) = of.record()
+            && self.fields.is_empty()
+            && !PROPERTIES.contains(&field)
+            && let Some(ty) = self.defs.field_type(&name, field)
+        {
+            return Some(Ty::from_declared(&ty));
+        }
+        if let Some(ty) = self.enum_field(&of, field) {
             return Some(ty);
         }
         // a tuple's value, by any language's name for it (`t.0`, `t.Item1`, `p.first`)
-        if let Some(Ty::Struct(tuple)) = self.of(base).record()
+        if let Some(Ty::Struct(tuple)) = of.record()
             && let Some(n) = super::tuples::numbered(&tuple)
             && let Some(canonical) = super::tuples::field(field, n)
         {
             return self.defs.field_type(&tuple, &canonical).map(|t| Ty::from_declared(&t));
         }
-        if let Some((name, call)) = self.map_property(&self.of(base), field) {
+        if let Some((name, call)) = self.map_property(&of, field) {
             return Some(if call {
                 self.of(&Expr::Method { receiver: Part::new(base.clone()), method: name.into(), args: Vec::new() })
             } else {
@@ -1621,14 +1636,13 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         // what an optional holds, and whether it holds something: of any value (one that isn't
         // an optional, or is a pointer, holds itself)
         if field == structs::VALUE {
-            let ty = self.of(base);
-            return Some(self.optional_inner(&ty).unwrap_or(ty));
+            return Some(self.optional_inner(&of).unwrap_or(of));
         }
         if structs::variant_tested(field).is_some() {
             return Some(Ty::Bool);
         }
         // what a pattern reads of an enum's value: whether it's a variant, and a variant's data
-        if let Some(Ty::Struct(name)) = self.of(base).record()
+        if let Some(Ty::Struct(name)) = of.record()
             && self.defs.enum_def(&name).is_some()
         {
             if structs::variant_tested(field).is_some() {
@@ -1638,14 +1652,14 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             return self.defs.variant_field_type(&name, variant, part).map(|t| Ty::from_declared(&t));
         }
         // a string's `s.length` (JavaScript), and `s.bytes`: its bytes, for C
-        if self.of(base) == Ty::Str {
+        if of == Ty::Str {
             return match field {
                 "length" => Some(Ty::Int),
                 "bytes" => Some(Ty::ptr_to(Ty::U8)),
                 _ => None,
             };
         }
-        match self.of(base).record()? {
+        match of.record()? {
             // JavaScript's `a.length`
             Ty::Array(..) if field == "length" => Some(Ty::Int),
             Ty::Struct(name) => match self.fields.get(&(self.defs.field_owner(&name, field).unwrap_or(name.as_str().into()), field.into())) {
@@ -1824,8 +1838,9 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         if !self.vectors {
             return self.of_value(e);
         }
-        if let Some(t) = self.known.borrow().get(&(e as *const Expr as usize)) {
-            return t.clone();
+        // (few at a time: those of what this is in)
+        if let Some((_, t)) = self.known.borrow().iter().rev().find(|(at, _)| *at == e as *const Expr as usize) {
+            return *t;
         }
         self.vector_type(e)
     }
@@ -1836,18 +1851,18 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     fn vector_type(&self, e: &Expr) -> Ty {
         let vector = |t: &Ty| matches!(t, Ty::Vector(..));
         let with = |parts: &[(&Expr, Ty)]| {
-            for (part, t) in parts {
-                self.known.borrow_mut().insert(*part as *const Expr as usize, t.clone());
-            }
+            let before = self.known.borrow().len();
+            self.known.borrow_mut().extend(parts.iter().map(|(part, t)| (*part as *const Expr as usize, *t)));
             let t = self.of_value(e);
-            for (part, _) in parts {
-                self.known.borrow_mut().remove(&(*part as *const Expr as usize));
-            }
+            self.known.borrow_mut().truncate(before);
             t
         };
         match e {
             Expr::Binary { left, op, right } if !matches!(op, Token::AndAnd | Token::OrOr) => {
                 let (l, r) = (self.by_value(left), self.by_value(right));
+                if l.is_number() && r.is_number() {
+                    return with(&[(&**left, l), (&**right, r)]);
+                }
                 match (&l, &**right) {
                     // a lane: `v[i]` is written `*(v + i)`
                     (Ty::Vector(lane, _), Expr::Bounds { .. }) if *op == Token::Plus => Ty::ptr_to((**lane).clone()),
@@ -1888,7 +1903,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 let t = self.of(expr);
                 if let Ty::Struct(s) = &t
                     && let Some(m) = super::operators::method(&self.defs, s, &Token::Minus, true)
-                    && let Some(method) = self.defs.methods.get(&(s.as_str().into(), m))
+                    && let Some(method) = self.defs.methods.get(s, &m)
                 {
                     return self.returns(&method.function);
                 }
@@ -1910,7 +1925,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             {
                 let Ty::Struct(s) = self.of(&args[0]) else { unreachable!() };
                 let m = super::operators::function_method(&self.defs, &s, name).unwrap_or_default();
-                match self.defs.methods.get(&(s.as_str().into(), m)) {
+                match self.defs.methods.get(&s, &m) {
                     Some(method) => self.returns(&method.function.clone()),
                     None => Ty::Unknown,
                 }
@@ -1963,7 +1978,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     }
 
     pub fn operator_method(&self, l: &Ty, r: &Ty, op: &Token) -> Option<(Name, Name)> {
-        let found = |s: &str, m: Name| self.defs.methods.get(&(s.into(), m)).map(|method| (m, method.function.clone()));
+        let found = |s: &str, m: Name| self.defs.methods.get(s, &m).map(|method| (m, method.function));
         // a narrower struct on the left of a wider one: the wider one's (`n + d`, a big integer
         // and a decimal: see `operators::widen`)
         if let (Ty::Struct(a), Ty::Struct(b)) = (l, r)

@@ -258,7 +258,7 @@ mod tests {
                 }
             }
         }
-        let missing: Vec<&Name> = found.iter().filter(|name| !CALLED.contains(&name.as_str())).collect();
+        let missing: Vec<&String> = found.iter().filter(|name| !CALLED.contains(&name.as_str())).collect();
         assert!(missing.is_empty(), "{missing:?}");
     }
 }

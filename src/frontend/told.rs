@@ -450,11 +450,11 @@ mod tests {
                     folders.push(path);
                 } else if path.extension().is_some_and(|e| e == "sf") {
                     let text = std::fs::read_to_string(&path).unwrap();
-                    defined.extend(text.lines().filter_map(|l| l.strip_prefix("fn ")).map(|l| l.split(['(', '<']).next().unwrap().to_string()));
+                    defined.extend(text.lines().filter_map(|l| l.strip_prefix("fn ")).map(|l| l.split(['(', '<']).next().unwrap()).map(Name::from));
                 }
             }
         }
-        let mut missing: Vec<Name> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
         for path in texts {
             let text = std::fs::read_to_string(&path).unwrap();
             for name in text.split('"').filter(|n| defined.contains(*n)) {

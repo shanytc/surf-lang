@@ -465,28 +465,28 @@ mod tests {
     /// A function of every kind of statement and expression there is once a program is lowered comes back as it was.
     #[test]
     fn a_saved_function_comes_back_as_it_was() {
-        let var = |name: &str| Expr::Variable(name.to_string());
+        let var = |name: &str| Expr::Variable(name.into());
         let int = |n: i64| Expr::Literal(Literal::Int(n));
         let mut body = vec![
             IRNode::VarDecl(vec![
-                Local { name: "f_a_var".to_string(), ty: Type::Array(Box::new(Type::Pointer(Box::new(Type::U8))), 300), init: None, data: None },
-                Local { name: "f_b_var".to_string(), ty: Type::Float, init: Some(Literal::Float(-0.0)), data: None },
+                Local { name: "f_a_var".into(), ty: Type::Array(Box::new(Type::Pointer(Box::new(Type::U8))), 300), init: None, data: None },
+                Local { name: "f_b_var".into(), ty: Type::Float, init: Some(Literal::Float(-0.0)), data: None },
             ]),
             IRNode::Loop {
                 cond: Some(Expr::Binary { left: var("f_a_var").into(), op: Token::Less, right: int(i64::MIN).into() }),
                 body: vec![IRNode::Continue(0), IRNode::Break(1)],
-                step: vec![IRNode::Assign { name: "f_a_var".to_string(), value: Expr::Unary { op: Token::Tilde, expr: int(i64::MAX).into() } }],
+                step: vec![IRNode::Assign { name: "f_a_var".into(), value: Expr::Unary { op: Token::Tilde, expr: int(i64::MAX).into() } }],
             },
             IRNode::Loop { cond: None, body: Vec::new(), step: Vec::new() },
             IRNode::If { cond: Expr::Literal(Literal::Char(0x1f600)), then_branch: vec![IRNode::Return(None)], else_branch: Some(Vec::new()) },
-            IRNode::Call { name: "g".to_string(), args: vec![Expr::Literal(Literal::String("a\0\"é".to_string())), Expr::Sizeof(Type::I128)] },
-            IRNode::Eval(Expr::At { expr: Expr::Call { name: "h".to_string(), args: Vec::new() }.into(), at: "a.sf:1:2".to_string() }),
-            IRNode::Store { dst: Expr::Cast { expr: var("f_a_var").into(), ty: Type::Pointer(Box::new(Type::I64)) }, value: Expr::Bounds { index: int(-1).into(), at: String::new() } },
+            IRNode::Call { name: "g".into(), args: vec![Expr::Literal(Literal::String("a\0\"é".into())), Expr::Sizeof(Type::I128)] },
+            IRNode::Eval(Expr::At { expr: Expr::Call { name: "h".into(), args: Vec::new() }.into(), at: "a.sf:1:2".into() }),
+            IRNode::Store { dst: Expr::Cast { expr: var("f_a_var").into(), ty: Type::Pointer(Box::new(Type::I64)) }, value: Expr::Bounds { index: int(-1).into(), at: Default::default() } },
             IRNode::Return(Some(Expr::Ternary { cond: int(0).into(), then: int(127).into(), otherwise: int(-129).into() })),
         ];
         body.extend(OPERATORS.iter().map(|op| IRNode::Eval(Expr::Binary { left: int(1).into(), op: op.clone(), right: int(2).into() })));
-        body.push(IRNode::VarDecl(WORDS.iter().map(|ty| Local { name: format!("{ty:?}"), ty: ty.clone(), init: None, data: None }).collect()));
-        let function = IRNode::Function { name: "f".to_string(), params: vec![("a".to_string(), Type::Bool)], return_type: Type::Void, body };
+        body.push(IRNode::VarDecl(WORDS.iter().map(|ty| Local { name: format!("{ty:?}").into(), ty: ty.clone(), init: None, data: None }).collect()));
+        let function = IRNode::Function { name: "f".into(), params: vec![("a".into(), Type::Bool)], return_type: Type::Void, body };
         let bytes: &'static [u8] = Box::leak(write(&function).expect("all of it can be written").into_boxed_slice());
         assert_eq!(format!("{:?}", read(bytes)), format!("{function:?}"));
         assert!(write(&IRNode::Print { args: Vec::new(), newline: true }).is_err());

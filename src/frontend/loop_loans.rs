@@ -283,7 +283,7 @@ impl Look<'_> {
         }
         match e {
             Expr::Call { name, args } => self.call(name, args, seen),
-            Expr::StructLit { name, call: true, .. } => match name.as_ref().and_then(|n| self.defs.methods.get(&(n.clone(), structs::CONSTRUCTOR.into()))) {
+            Expr::StructLit { name, call: true, .. } => match name.as_ref().and_then(|n| self.defs.methods.get(n, structs::CONSTRUCTOR)) {
                 Some(made) => seen.calls.push(made.function.clone()),
                 None => seen.noisy |= name.is_none(),
             },
