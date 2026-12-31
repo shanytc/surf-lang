@@ -88,6 +88,7 @@ fn the_libraries_functions_programs_use_most() {
         ("map", 12, "fn main() { let m: dict[string, int] = {}; for w in \"a b a\".split(\" \") { m[w] = m.get(w, 0) + 1; } printf(\"%d %d\\n\", m[\"a\"], len(m)); }", "2 2\n"),
         ("queue", 8, "from collections import deque\nfn main() { let q: deque[int] = deque([1, 2, 3]); q.append(4); q.appendleft(0); printf(\"%d %d %d\\n\", q.popleft(), q.pop(), len(q)); }", "0 4 3\n"),
         ("limited", 8, "from collections import deque\nfn main() { let q: deque[int] = deque([1, 2, 3], maxlen=3); q.append(4); q.appendleft(9); q.append(5); printf(\"%d %d %d\\n\", len(q), q.pop(), q.pop()); }", "3 5 3\n"),
+        ("missing", 12, "from collections import defaultdict\nfn main() { let d = defaultdict(int); d[\"a\"] += 1; let x = d[\"z\"]; let g = defaultdict(int); g[5] += 2; let y = g[7] + g[5]; printf(\"%d %d %d %d\\n\", x, len(d), y, len(g)); }", "0 2 2 2\n"),
         ("own", 8, "struct Ring { count: int }\nimpl Ring { fn push(&mut self, x: int) { self.count += x; } fn sort(&mut self) { self.count = -self.count; } }\nfn main() { let r = Ring { count: 1 }; r.push(4); r.sort(); let xs: list[int] = []; xs.push(2); xs.push(1); xs.sort(); printf(\"%d %d\\n\", r.count, xs[0]); }", "-5 1\n"),
     ];
     let dir = common::scratch_dir("ready_most");
@@ -101,6 +102,23 @@ fn the_libraries_functions_programs_use_most() {
             let ahead = said.lines().find_map(|l| l.split("code: ").nth(1)?.split(" functions made ahead").next()?.parse::<usize>().ok()).unwrap_or(0);
             assert!(ahead >= least, "{name} {level}: only {ahead} made ahead\n{said}");
             assert_eq!(run(&exe), (Some(0), prints.to_string(), String::new()), "{name} {level}");
+        }
+    }
+}
+
+/// A map's functions made ahead are for maps made in every way: a key that isn't there stops a program with Python's
+/// `OrderedDict`, read or added to, at every level.
+#[test]
+fn a_key_that_isnt_there_stops_an_ordered_dict() {
+    let dir = common::scratch_dir("ready_ordered");
+    for (name, does) in [("read", "printf(\"%d\\n\", d[2]);"), ("added_to", "d[2] += 5; printf(\"%d\\n\", d[2]);")] {
+        let source = dir.join(format!("{name}.sf"));
+        std::fs::write(&source, format!("from collections import OrderedDict\nfn main() {{ let d = OrderedDict(); d[1] = 3; {does} }}")).unwrap();
+        for level in ["-O0", "-O1", "-O2", "-O3", "-Os"] {
+            let exe = dir.join(format!("{name}{level}.exe"));
+            build(&source, &exe, &[level]).unwrap_or_else(|e| panic!("{name} {level}: {e}"));
+            let (code, out, err) = run(&exe);
+            assert!(code != Some(0) && out.is_empty() && err.contains("a key that isn't in the map"), "{name} {level}: {code:?} {out} {err}");
         }
     }
 }

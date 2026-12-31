@@ -3501,6 +3501,7 @@ impl Lowering<'_> {
             IRNode::Print { args, newline } => self.print(args, *newline, out),
             // `delete p`: the destructor of what `p` points to, if it has one, then `free`
             IRNode::Call { name, args } if name == DELETE => {
+                crate::ready::varies(&self.func);
                 let pointer = self.expr(&args[0]);
                 let class = match self.types.of(&args[0]) {
                     Ty::Ptr(inner) => match *inner {

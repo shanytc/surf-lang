@@ -124,7 +124,8 @@ pub fn speed(nodes: &mut [IRNode], fast: bool, fused: bool, shared: bool, linux:
             expr(c, so);
         }
     }
-    let collections = super::lower::makes_collections(nodes);
+    // (what's made ahead is for programs that make them too)
+    let collections = super::lower::makes_collections(nodes) || crate::ready::making();
     let threads = nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if name == "__sf_blocks_shared"));
     let threads = crate::incremental::settle_flag("threads", threads);
     let so = So { fast, fused, shared, linux, collections, threads, pointer };
