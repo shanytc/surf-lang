@@ -432,7 +432,11 @@ pub fn code_parts(backend: Backend, target: Target, own: &str) -> Vec<String> {
             in_table.extend(symbols(line));
         }
     }
-    let function = |line: &str| if masm { line.strip_suffix(" proc").is_some() } else { line.strip_suffix(':').is_some_and(|name| seen.contains(name)) };
+    // (the function that starts on a line; or another name of the one after it, whose code is the same: see `fold`)
+    let function = |line: &'_ str| -> Option<usize> {
+        let name = if masm { line.strip_suffix(" proc").or_else(|| line.strip_suffix(" label near")) } else { line.strip_suffix(':').filter(|name| seen.contains(name)) };
+        name.map(str::len)
+    };
 
     // cut where a function starts
     let mut cuts = vec![0];
@@ -441,7 +445,7 @@ pub fn code_parts(backend: Backend, target: Target, own: &str) -> Vec<String> {
         while !code.is_char_boundary(at) {
             at += 1;
         }
-        let found = code[at..].match_indices("\n\n").map(|(k, _)| at + k + 2).find(|k| code[*k..].lines().next().is_some_and(function));
+        let found = code[at..].match_indices("\n\n").map(|(k, _)| at + k + 2).find(|k| code[*k..].lines().next().is_some_and(|line| function(line).is_some()));
         if let Some(found) = found.filter(|f| f > cuts.last().unwrap()) {
             cuts.push(found);
         }
@@ -452,8 +456,8 @@ pub fn code_parts(backend: Backend, target: Target, own: &str) -> Vec<String> {
     let looked: Vec<(Vec<&str>, HashSet<&str>)> = crate::fast::abreast(pieces.len(), |i| {
         let mut defined = Vec::new();
         for line in pieces[i].lines().filter(|l| !l.starts_with(' ')) {
-            if function(line) {
-                defined.push(line.trim_end_matches(" proc").trim_end_matches(':'));
+            if let Some(end) = function(line) {
+                defined.push(&line[..end]);
             } else if let Some(name) = line.strip_suffix(':').map(|l| l.trim_end_matches(':')).filter(|l| in_table.contains(l)) {
                 defined.push(name);
             }

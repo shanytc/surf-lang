@@ -119,7 +119,7 @@ pub fn speed(nodes: &mut [IRNode], fast: bool, fused: bool, shared: bool, linux:
             return;
         }
         // (a function called through a value says what it gives as `sizeof` that type: see `lower::CALL`)
-        let typed = usize::from(matches!(e, Expr::Call { name, .. } if name == super::lower::CALL));
+        let typed = usize::from(matches!(e, Expr::Call { name, .. } if name == super::lower::CALL || name == super::lower::CALL_CODE));
         for c in children_mut(e).into_iter().skip(typed) {
             expr(c, so);
         }
@@ -564,7 +564,7 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
         return;
     }
     let again = crate::incremental::roots();
-    let from: Vec<&str> = std::iter::once("main").chain(again.iter().map(String::as_str)).collect();
+    let from: Vec<&str> = std::iter::once("main").chain(again.iter().map(String::as_str)).chain(in_data(program)).collect();
     let Some(reached) = reached(program, &from, &|_, _| {}, &|_| false) else { return };
     // (the small blocks kept for reuse are freed where `main` ends: not by a program that never
     // gets one, see `__sf_block`)
@@ -579,6 +579,13 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
 
 /// Functions of a program that others which aren't in it call, with the names of those that do, each as often as it does.
 pub type Others = HashMap<Name, Vec<&'static str>>;
+
+/// The functions whose address a global starts with (C's tables of functions).
+fn in_data(program: &[IRNode]) -> impl Iterator<Item = &str> {
+    let globals = program.iter().filter_map(|n| if let IRNode::VarDecl(locals) = n { Some(locals) } else { None }).flatten();
+    let places = globals.filter_map(|l| if let Some(super::Data::Addresses(at)) = &l.data { Some(at) } else { None }).flatten();
+    places.map(|(name, _)| name.as_str()).filter(|name| name.ends_with(super::clib::OWN))
+}
 
 /// The functions of `program` (just lowered) that nothing can come to call left out, the runtime's too: a small
 /// program uses few of them, and all that's done from here on is done for each. What the code generators call
@@ -628,7 +635,7 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     // (a function of floats' texts still without its body: see `prints_floats`)
     let left_out: HashSet<&str> = program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && runtime::is_stub(body) { Some(name.as_str()) } else { None }).collect();
     let asked = runtime::ASKED.iter().copied().filter(|name| !(runtime::OF_FLOATS.contains(name) && (left_out.contains(name) || not_here(name))));
-    let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).chain(strikes_out(program, pointer)).collect();
+    let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).chain(strikes_out(program, pointer)).chain(in_data(program)).collect();
     let mut others = Others::default();
     let calls = Calls::of(program, &also, &not_here);
     let Some(mut found) = calls.reached(&from) else { return (!program.iter().any(unwritten)).then_some(others) };
@@ -788,7 +795,7 @@ pub fn wanted_of_runtime(program: &[IRNode], pointer: i64) -> HashSet<&'static s
     let again = crate::incremental::roots();
     let floats = !again.is_empty() || prints_floats(program);
     let asked = runtime::ASKED.iter().copied().filter(|name| floats || !runtime::OF_FLOATS.contains(name));
-    let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).chain(strikes_out(program, pointer)).collect();
+    let from: Vec<&str> = std::iter::once("main").chain(asked_for(asked)).chain(again.iter().map(String::as_str)).chain(strikes_out(program, pointer)).chain(in_data(program)).collect();
     let found = reached(program, &from, &also, &not_here);
     // (few of them are: those found are looked up, not each of the runtime's)
     let mut todo: Vec<&'static str> = match &found {

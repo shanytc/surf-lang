@@ -47,6 +47,7 @@ pub mod vectors;
 pub mod operators;
 pub mod threads;
 mod builders;
+pub mod c;
 pub mod clib;
 
 pub use lexer::Lexer;

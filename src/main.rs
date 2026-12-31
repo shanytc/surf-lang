@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use surf_lang::backend::{Backend, Cpu, Format, IRTranslator as IR, Opt, Target};
 use surf_lang::diagnostics::{CompileError, Diagnostic};
 use surf_lang::frontend::runtime::MathFrom;
-use surf_lang::frontend::{preprocess, Parser};
+use surf_lang::frontend::{c, preprocess, Parser};
 use surf_lang::incremental;
 use surf_lang::{setup, shared_runtime};
 use surf_lang::toolchain::{self, Linker, LinkerTools};
@@ -487,7 +487,9 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         }
     }
     let key = std::cell::LazyCell::new(|| build_key(o));
-    if recorded && !o.clean {
+    // (a program of C's is built whole each time)
+    let kept = recorded && !surf_lang::frontend::c::is_c(&o.input);
+    if kept && !o.clean {
         let compiled = |source: &str| compile(source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), true, false).ok().map(|(_, asm, libs)| (asm, libs));
         let linked = |objects: &[&[u8]], libs: &[String]| toolchain::link_objects(objects, libs, &output).ok();
         if let Some(count) = incremental::again(&output, || &**key, compiled, linked) {
@@ -501,9 +503,13 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         }
         surf_lang::fast::done("all to be built");
         begin();
+    } else if recorded && !o.clean {
+        begin();
+    }
+    if kept {
+        incremental::keep();
     }
     if recorded {
-        incremental::keep();
         toolchain::program_is(&output);
         // (a small one is made as objects at once, with no assembly to be read again)
         toolchain::want_objects(o.opt != Opt::Os && std::env::var_os("SURF_RECORD").is_none() && !given_up());
@@ -733,12 +739,21 @@ fn parts_gone(made: &[PathBuf], parts: usize) {
 fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu, checks: bool, math: MathFrom, need_main: bool, dump: bool) -> Result<(String, String, Vec<String>), BuildError> {
     surf_lang::fast::done("started");
     let options = |whole| preprocess::Options { defines: defines.to_vec(), target, dir: PathBuf::from("."), whole, fast: (!whole).then_some(opt != Opt::Os) };
+    if c::is_c(path) {
+        if !target.is_64_bit() {
+            return Err(BuildError::Message(format!("programs of C are built for 64-bit targets, not {target}")));
+        }
+        let program = c::read(file, path, source, &c::Options { defines, target, folders: &[] }).map_err(|errors| BuildError::Compile(errors.render(file)))?;
+        let parser = Parser::from_source(file, &program.start(), None, &options(true)).named(file);
+        // (without the checks of Surf's programs: C has none)
+        return compile_read(parser, Some(program), file, target, backend, format, opt, cpu, false, math, need_main, dump).map(|made| made.expect("a program read whole"));
+    }
     // (without the bodies of the libraries' methods nothing in it seems to call; if one turns out to be called,
     // or the program has errors, which may be told by what's in them, it's read again with all)
     let mut parser = Parser::from_source(file, source, Some(path), &options(dump)).named(file);
     let abridged = parser.abridged();
     if abridged || parser.runtime_abridged() {
-        match compile_read(parser, file, target, backend, format, opt, cpu, checks, math, need_main, dump) {
+        match compile_read(parser, None, file, target, backend, format, opt, cpu, checks, math, need_main, dump) {
             Ok(Some(made)) => return Ok(made),
             Err(errors @ BuildError::Compile(_)) if !abridged => return Err(errors),
             other => {
@@ -750,13 +765,17 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
         }
         parser = Parser::from_source(file, source, Some(path), &options(true)).named(file);
     }
-    compile_read(parser, file, target, backend, format, opt, cpu, checks, math, need_main, dump).map(|made| made.expect("a program read whole"))
+    compile_read(parser, None, file, target, backend, format, opt, cpu, checks, math, need_main, dump).map(|made| made.expect("a program read whole"))
 }
 
-/// `compile`, for the program `parser` is to read; None if it has to be read whole (see `Parser::abridged`).
+/// `compile`, for the program `parser` is to read (or that of C `program`, which `parser` has what it needs for); None if
+/// it has to be read whole (see `Parser::abridged`).
 #[allow(clippy::too_many_arguments)]
-fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend, format: Format, opt: Opt, cpu: Cpu, checks: bool, math: MathFrom, need_main: bool, dump: bool) -> Result<Option<(String, String, Vec<String>)>, BuildError> {
+fn compile_read(mut parser: Parser, program: Option<c::Program>, file: &str, target: Target, backend: Backend, format: Format, opt: Opt, cpu: Cpu, checks: bool, math: MathFrom, need_main: bool, dump: bool) -> Result<Option<(String, String, Vec<String>)>, BuildError> {
     let mut ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::in_sources(parser.sources().clone(), errors).render(file)))?;
+    if let Some(program) = program {
+        program.join(&mut ir, &mut parser.functions, &mut parser.defs);
+    }
     surf_lang::fast::done("the runtime read");
     if need_main && !parser.functions.contains_key("main") {
         let error = Diagnostic::error(format!("`main` function not found in `{file}`")).help("add `fn main() { ... }`: the program starts there");

@@ -204,6 +204,8 @@ impl Lower<'_, '_> {
         let both = lanes::valued(&mut plan, LanesOf::Bin(VBin::Add, lower, upper));
         plan.folds.push((total, Fold::Sum, both));
         plan.after = vec![After::default()];
+        // (one of the two from its end: each number by the one it's to be multiplied with)
+        plan.turn_round(self.cg.cpu)?;
         Some(plan)
     }
 

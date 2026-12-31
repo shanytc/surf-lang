@@ -193,6 +193,8 @@ pub struct Defs {
     /// whether the runtime's functions, known by `runtime::fact` alone, aren't among the program's yet, and whether it has
     /// the math's too (see `runtime::place`)
     pub runtime: Option<bool>,
+    /// whether the program is one of C's (see `frontend::c`): what a variable starts with is what the program gives it
+    pub c: bool,
     /// whether the program is for Windows (whose C library lacks some of C99, see `clib::missing`)
     pub windows: bool,
     /// the ints that never change (`const PLAIN: int = 4;`), by their IR names: each reads as its number

@@ -178,6 +178,8 @@ pub fn library_for(sym: &str) -> &'static str {
         .iter()
         .find(|(s, _)| *s == sym)
         .map(|(_, lib)| *lib)
+        // (one a program of C's declares: as Surf's own headers say)
+        .or_else(|| crate::frontend::clib::declared(sym).and_then(|_| crate::frontend::c::library(sym)))
         .unwrap_or("msvcrt.lib") // sensible default
 }
 
@@ -1571,7 +1573,7 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, target: Target, libs: &mut V
         match e {
             Expr::Call { name, args } => {
                 // (a call through a function value and a function's address are made in place)
-                let made = name == crate::frontend::lower::CALL || name == crate::frontend::lower::FN_ADDRESS;
+                let made = name == crate::frontend::lower::CALL || name == crate::frontend::lower::CALL_CODE || name == crate::frontend::lower::FN_ADDRESS;
                 if !made && !is_surfs(defined, name) && runtime::stand_in(name, target).is_none() && !runtime::typed_builtin(name) {
                     add(name, libs, extrns);
                     // (what a `printf` of text alone may be made with: see `plain_print`)

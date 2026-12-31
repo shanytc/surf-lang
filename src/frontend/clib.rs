@@ -5,9 +5,11 @@
 //! system loading the program, to find missing.
 
 use crate::frontend::names::Name;
-use super::lower::{CALL, FN_ADDRESS};
+use super::lower::{CALL, CALL_CODE, FN_ADDRESS};
 use super::{Expr, IRNode, PrintArg};
 use crate::fast::HashMap;
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// C99's and C11's standard library (`<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`,
 /// `<math.h>`, `<time.h>`, `<signal.h>`, `<setjmp.h>`, `<locale.h>`, `<wchar.h>`, `<wctype.h>`,
@@ -51,6 +53,15 @@ const MATH: &[&str] = &[
     "nearbyint", "fmod", "remainder", "remquo", "fmin", "fmax", "fdim", "fma", "frexp", "ldexp", "modf", "scalbn", "scalbln", "copysign", "nan",
     "nextafter", "nexttoward", "erf", "erfc", "tgamma", "lgamma",
 ];
+
+/// The function of doubles that does what C's `name`, of floats (`sinf`) or long doubles (`sinl`, doubles here), does.
+pub fn of_doubles(name: &str) -> Option<&'static str> {
+    if name == "strtof" || name == "strtold" {
+        return Some("strtod");
+    }
+    let plain = name.strip_suffix(['f', 'l'])?;
+    MATH.iter().find(|n| **n == plain).copied()
+}
 
 /// Whether C's function `name` gives a pointer, to anything: memory, or what only C looks into (a file).
 pub fn gives_pointer(name: &str) -> bool {
@@ -130,9 +141,29 @@ pub fn own(name: &str) -> Option<Name> {
     CALLED.contains(&name).then(|| format!("{name}{OWN}")).map(Name::from)
 }
 
+/// The functions of the system's that a C program declares and calls, and what each gives (a 64-bit number as an address:
+/// both come back whole). There's one program at a time.
+static DECLARED: RwLock<Option<HashMap<Name, super::Type>>> = RwLock::new(None);
+static ANY_DECLARED: AtomicBool = AtomicBool::new(false);
+
+/// The program declares these functions of the system's (none, for one that isn't C's).
+pub fn declare(functions: Vec<(Name, super::Type)>) {
+    ANY_DECLARED.store(!functions.is_empty(), Ordering::Relaxed);
+    *DECLARED.write().unwrap() = Some(functions.into_iter().collect());
+}
+
+/// What the function of the system's `name` gives, if the program declares it.
+pub fn declared(name: &str) -> Option<super::Type> {
+    if !ANY_DECLARED.load(Ordering::Relaxed) {
+        return None;
+    }
+    DECLARED.read().unwrap().as_ref()?.get(name).cloned()
+}
+
 /// Whether `name` is a function of the C library a program may call without declaring it.
 pub fn known(name: &str) -> bool {
     STANDARD.contains(&name)
+        || declared(name).is_some()
         || SYSTEM.contains(&name)
         || MATH.contains(&name)
         || [name.strip_suffix('f'), name.strip_suffix('l')].into_iter().flatten().any(|n| MATH.contains(&n))
@@ -162,7 +193,7 @@ pub fn missing(nodes: &[IRNode], functions: &HashMap<Name, (Vec<(Name, super::Ty
 /// Surf's) nor the C library's (see `known`), each once, in the order they're first called.
 pub fn unknown(nodes: &[IRNode], functions: &HashMap<Name, (Vec<(Name, super::Type)>, super::Type)>) -> Vec<Name> {
     called(nodes, &|name| {
-        name != CALL && name != FN_ADDRESS && !name.starts_with("__sf_") && !functions.contains_key(name) && !super::runtime::typed_builtin(name) && !known(name)
+        name != CALL && name != CALL_CODE && name != FN_ADDRESS && !name.starts_with("__sf_") && !functions.contains_key(name) && !super::runtime::typed_builtin(name) && !known(name)
     })
 }
 

@@ -2074,6 +2074,9 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         if let Some(head) = self.head(func) {
             return head.returns;
         }
+        if let Some(said) = super::clib::declared(func).filter(|_| !self.returns.contains_key(func)) {
+            return Ty::from_declared(&said);
+        }
         match self.returns.get(func) {
             Some(t) => t.clone(),
             None if matches!(func, "__sf_block" | "__sf_str_new") || super::clib::gives_pointer(func) => Ty::ptr_to(Ty::Unknown),
@@ -2601,7 +2604,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             // (what a map keeps of a key: the key's type, see `maps::KEPT`)
             Expr::Call { name, args } if name == super::maps::KEPT && args.len() == 1 => self.of(&args[0]),
             // a call through a function value (see `lower`): what its first argument says it gives
-            Expr::Call { name, args } if name == super::lower::CALL => match args.first() {
+            Expr::Call { name, args } if name == super::lower::CALL || name == super::lower::CALL_CODE => match args.first() {
                 Some(Expr::Sizeof(result)) => Ty::from_declared(result),
                 _ => Ty::Unknown,
             },

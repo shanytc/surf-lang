@@ -44,7 +44,7 @@ struct Trap {
     len: i64,
     at: String,
 }
-use crate::frontend::lower::{CALL, COPY, FN_ADDRESS, INDEX, NONNULL, ZERO};
+use crate::frontend::lower::{CALL, CALL_CODE, COPY, FN_ADDRESS, INDEX, NONNULL, ZERO};
 use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
 use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, Part, PrintArg, Token, Type};
@@ -361,6 +361,10 @@ pub fn generate<'a, R: Send>(
     let on_demand = functions.contains_key("main");
     cg.called.insert(("main").into());
     cg.called.extend(crate::incremental::roots().into_iter().map(Name::from));
+    // (those whose addresses variables start with: C's tables of functions)
+    let places = cg.globals.iter().filter_map(|g| if let Some(crate::frontend::Data::Addresses(at)) = &g.data { Some(at) } else { None }).flatten();
+    let tables: Vec<Name> = places.map(|(name, _)| *name).filter(|name| name.ends_with(crate::frontend::clib::OWN)).collect();
+    cg.called.extend(tables);
     // (a program built for more than SSE2 checks the CPU as it starts: see common::CPU_CHECK)
     if cpu > Cpu::Sse2 && functions.contains_key("main") {
         cg.runtime.insert(runtime::CPU_MISSING.into());
@@ -1077,6 +1081,8 @@ impl Pushed {
 
 /// What a trap's label starts with (see `CodeGen::trap_label`).
 const TRAP: &str = "__sf_trap_";
+/// Where the address of the code to call is, in a call by address.
+const BY_ADDRESS: &str = "r11";
 
 /// More functions than this are a big program's: see `CodeGen::ahead`.
 const MANY: usize = 3000;
@@ -3459,7 +3465,10 @@ impl CodeGen<'_> {
             } else {
                 self.called.insert(function.as_str().into());
             }
-            self.emit(&format!("lea rax, [{}]", self.d.function_symbol(function)));
+            // (named only for its code to be made: see `c::Program::join`)
+            if !unused {
+                self.emit(&format!("lea rax, [{}]", self.d.function_symbol(function)));
+            }
             return;
         }
         // a 64-bit number a function gave or was given (see `by_value`), put where it's kept: the call's
@@ -3481,7 +3490,21 @@ impl CodeGen<'_> {
             Some(Expr::Sizeof(result)) if name == CALL => Some(Ty::from_declared(result)),
             _ => None,
         };
-        let (name, args) = if through.is_some() { ("", &args[1..]) } else { (name, args) };
+        // (the code at an address, called with the others: see `lower::CALL_CODE`; it's worked out after them)
+        let last: Vec<Expr>;
+        let by_address = name == CALL_CODE;
+        let through = match args.first() {
+            Some(Expr::Sizeof(result)) if by_address => Some(Ty::from_declared(result)),
+            _ => through,
+        };
+        let (name, args) = if by_address {
+            last = args[2..].iter().chain(&args[1..2]).cloned().collect();
+            ("", &last[..])
+        } else if through.is_some() {
+            ("", &args[1..])
+        } else {
+            (name, args)
+        };
         // a few bytes zeroed or copied (`-O1`): done here, up to 8 bytes at a time, in place of the
         // call (which may use rax, rcx and r11 as any call may)
         if self.opt >= Opt::O1
@@ -3614,7 +3637,7 @@ impl CodeGen<'_> {
         // simple ones (numbers, addresses, variables) are loaded straight into theirs. A simple
         // one that a call among the others could change (it's read from memory) is worked out in
         // its turn like them.
-        let in_registers = self.opt >= Opt::O1 && args.len() <= registers.len() && classes.iter().all(|c| *c == ArgClass::Int);
+        let in_registers = self.opt >= Opt::O1 && !by_address && args.len() <= registers.len() && classes.iter().all(|c| *c == ArgClass::Int);
         let any_calls = args.iter().any(|a| !self.simple(a, frame) && calls(a));
         let late: Vec<bool> =
             args.iter().map(|a| in_registers && self.simple(a, frame) && (!any_calls || self.unchanged_by_calls(a, frame))).collect();
@@ -3652,7 +3675,9 @@ impl CodeGen<'_> {
         } else if surf {
             self.called.insert(name.into());
         }
-        let target = if through.is_some() {
+        let target = if by_address {
+            BY_ADDRESS.to_string()
+        } else if through.is_some() {
             self.d.qword(&format!("[{}]", registers[0]))
         } else if surf {
             self.d.function_symbol(name)
@@ -3703,6 +3728,8 @@ impl CodeGen<'_> {
     /// Emit a call whose arguments were pushed (in the order `pushed` says), and pop them.
     fn emit_call(&mut self, symbol: &str, classes: &[ArgClass], variadic: bool, pushed: Pushed) {
         let n = classes.len();
+        // (the last one is where the code is)
+        let classes = if symbol == BY_ADDRESS { &classes[..n - 1] } else { classes };
         let place = |i: usize| pushed.place(i, n);
         let windows = self.d.target.os == Os::Windows;
 
@@ -3740,6 +3767,10 @@ impl CodeGen<'_> {
                     _ => stack_args.push(i),
                 }
             }
+        }
+
+        if symbol == BY_ADDRESS {
+            registers.push((n - 1, BY_ADDRESS.to_string(), false));
         }
 
         // `-O1`, nothing pushed but the arguments, all going in registers: each popped into its

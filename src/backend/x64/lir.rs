@@ -460,6 +460,19 @@ fn arg_places(windows: bool, floats: &[bool]) -> Vec<ArgAt> {
     out
 }
 
+/// What a call of the code at an address is written with: that's in this register, the last of what the call is given.
+const THROUGH: &str = "r10";
+
+/// Where each argument of a call of `symbol` goes (see `arg_places`).
+fn call_places(windows: bool, symbol: &str, floats: &[bool]) -> Vec<ArgAt> {
+    if symbol != THROUGH {
+        return arg_places(windows, floats);
+    }
+    let mut places = arg_places(windows, &floats[..floats.len() - 1]);
+    places.push(ArgAt::Reg(register(THROUGH)));
+    places
+}
+
 /// A register or a number.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Op {
@@ -4785,6 +4798,11 @@ fn wide_uses(body: &[IRNode], named: bool) -> (HashMap<Name, usize>, HashMap<Nam
                         self.nodes(else_branch.as_deref().unwrap_or_default());
                     }
                     IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) => self.call(name, args),
+                    // (its lower half alone given a value: `copy.x = 0` of a struct of C's)
+                    IRNode::Store { dst, value } if low_half(dst).is_some() => {
+                        self.other(low_half(dst).expect("checked"));
+                        self.other(value);
+                    }
                     node => top_exprs(std::slice::from_ref(node), &mut |e| self.other(e)),
                 }
             }
@@ -5384,7 +5402,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// A call of `symbol` with `args` (see `Ins::Call`).
     fn call_ins(&mut self, symbol: String, args: Vec<(Op, bool)>, ret: Option<V>, variadic: bool) {
         let floats: Vec<bool> = args.iter().map(|(arg, _)| matches!(arg, Op::R(v) if self.f.float[*v])).collect();
-        let on_stack = arg_places(self.windows, &floats).iter().filter(|at| matches!(at, ArgAt::Stack(_))).count();
+        let on_stack = call_places(self.windows, &symbol, &floats).iter().filter(|at| matches!(at, ArgAt::Stack(_))).count();
         self.f.outgoing = self.f.outgoing.max(8 * on_stack as i64);
         self.f.calls = true;
         let kept = vec![None; args.len()];
@@ -8902,6 +8920,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             } else {
                 self.cg.called.insert(function.as_str().into());
             }
+            // (named only for its code to be made: see `c::Program::join`)
+            if !used {
+                return Op::I(0);
+            }
             let dst = self.v(true);
             let symbol = self.cg.d.function_symbol(function);
             self.emit(Ins::Lea { dst, addr: Addr::at(Base::Symbol(symbol), 0) });
@@ -9500,6 +9522,28 @@ impl<'c, 'a> Lower<'c, 'a> {
             let ret = used.then(|| if gives.is_float() { self.fv() } else { self.v(gives.is_ptr()) });
             let code = self.cg.d.qword(if self.windows { "[rcx]" } else { "[rdi]" });
             self.call_ins(code, passed, ret, false);
+            return ret.map_or(Op::I(0), Op::R);
+        }
+        // (a call of the code at an address, C's function pointers: see `lower::CALL_CODE`. Whether it takes `...` isn't
+        // known, so floats are given as to one that does)
+        if name == crate::frontend::lower::CALL_CODE
+            && let [Expr::Sizeof(result), code, args @ ..] = args
+        {
+            let code = self.expr(code);
+            let code = Op::R(self.reg(code, true));
+            let mut passed = Vec::with_capacity(args.len() + 1);
+            for arg in args {
+                if self.cg.types.of(arg).resolved().is_float() {
+                    passed.push((Op::R(self.fexpr(arg)), true));
+                    continue;
+                }
+                let value = self.expr(arg);
+                passed.push((if self.is_ptr(arg) { self.wide(value) } else { value }, true));
+            }
+            passed.push((code, true));
+            let gives = Ty::from_declared(result).resolved();
+            let ret = used.then(|| if gives.is_float() { self.fv() } else { self.v(gives.is_ptr()) });
+            self.call_ins(THROUGH.to_string(), passed, ret, true);
             return ret.map_or(Op::I(0), Op::R);
         }
         let leaf = self.goes_here(name);
@@ -19108,9 +19152,9 @@ fn made_where_read(f: &mut Func) {
 /// back.
 fn tail_call(f: &Func, windows: bool, bare: bool, b: B) -> bool {
     let block = &f.blocks[b];
-    let Some(Ins::Call { args, kept, ret, .. }) = block.ins.last() else { return false };
+    let Some(Ins::Call { symbol, args, kept, ret, .. }) = block.ins.last() else { return false };
     let floats: Vec<bool> = (0..args.len()).map(|i| kept[i].is_some_and(|(_, _, float)| float) || matches!(args[i].0, Op::R(v) if f.float[v])).collect();
-    if arg_places(windows, &floats).iter().any(|at| matches!(at, ArgAt::Stack(_))) {
+    if call_places(windows, symbol, &floats).iter().any(|at| matches!(at, ArgAt::Stack(_))) {
         return false;
     }
     // (for the shorter code, not where the frame given back would be written again: a jump to
@@ -20328,7 +20372,7 @@ impl Graph {
                         changed = changed_by(f, symbol, os);
                         let hint = |r: u8| if !f.small && hardly_ever(symbol) { Hint::Rarely(r) } else { Hint::Reg(r) };
                         let floats: Vec<bool> = args.iter().zip(kept).map(|((arg, _), kept)| kept.is_some_and(|(_, _, float)| float) || matches!(arg, Op::R(v) if f.float[*v])).collect();
-                        for ((arg, _), at) in args.iter().zip(arg_places(os == Os::Windows, &floats)) {
+                        for ((arg, _), at) in args.iter().zip(call_places(os == Os::Windows, symbol, &floats)) {
                             if let (Op::R(v), ArgAt::Reg(r)) = (arg, at) {
                                 g.hint(*v, hint(r));
                             }
@@ -24431,7 +24475,7 @@ impl Emit<'_, '_, '_> {
             Ins::Call { symbol, args, kept, ret, variadic } => {
                 let is_float = |i: usize| kept[i].is_some_and(|(_, _, float)| float) || matches!(args[i].0, Op::R(v) if self.f.float[v]);
                 let floats: Vec<bool> = (0..args.len()).map(is_float).collect();
-                let places = arg_places(self.windows, &floats);
+                let places = call_places(self.windows, symbol, &floats);
                 // an argument kept in the frame, into register `to`
                 let from_frame = |emit: &Self, to: u8, slot: usize, wide: bool, whole: bool, float: bool| {
                     let at = emit.mem(&Addr::slot(slot));

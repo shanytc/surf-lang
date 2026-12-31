@@ -68,7 +68,8 @@ pub fn plan(program: &[IRNode], functions: &HashMap<Name, (Vec<(Name, Type)>, Ty
     for node in program {
         let IRNode::Function { name, params, .. } = node else { continue };
         let Some((written, returns)) = functions.get(written(name).as_str()) else { continue };
-        if name == "main" || by_name(name) || addressed.contains(name.as_str()) {
+        // (one of a program of C's takes them as C's do, wherever it's called from)
+        if name == "main" || by_name(name) || addressed.contains(name.as_str()) && !name.ends_with(super::clib::OWN) {
             continue;
         }
         let result = is_wide(returns) && params.last().is_some_and(|(p, ty)| p == RET && is_place(ty));

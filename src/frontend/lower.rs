@@ -61,6 +61,9 @@ pub const NONNULL: &str = "__sf_nonnull";
 /// an object that starts with the address of its code. The code is called with `f` itself as
 /// its first argument, then `args`; what it gives is a `result`. Made by the code generators.
 pub const CALL: &str = "__sf_call";
+/// `__sf_call_code(sizeof(result), code, args...)`: a call of the function whose code is at address `code`, as C's
+/// function pointers are: it's given `args` alone. Made by the code generators.
+pub const CALL_CODE: &str = "__sf_call_code";
 /// `__sf_fn_address("name")`: the address of function `name`'s code. Made by the code generators.
 pub const FN_ADDRESS: &str = "__sf_fn_address";
 /// What a program with pointers to bytes has a function named (see `Defs::raw_bytes`).
@@ -632,7 +635,7 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
                             local.ty.clone()
                         };
                         // (a constant's type is written out: nothing in the code says it any more)
-                        let data = constants.get(&local.name).cloned();
+                        let data = constants.get(&local.name).or(local.data.as_ref()).cloned();
                         let ty = if data.is_some() && ty == Type::Infer { types.var(&local.name).declared() } else { ty };
                         // (one of zeros is where those that start with nothing are, which start as
                         // zeros, and take no room in the program's file: `let checksum = 0;`,
@@ -3268,7 +3271,7 @@ impl Lowering<'_> {
                         let size = self.size(&ty);
                         lowered.push(Local { name: local.name.clone(), ty: self.area(&ty), init: None, data: None });
                         let at = address_of(Expr::Variable(local.name.clone()));
-                        if !self.filled.remove(&local.name) {
+                        if !self.filled.remove(&local.name) && !self.defs.c {
                             let zeroed = call(ZERO, vec![at.clone(), int(size)]);
                             zeroes.push(statement(self.stamped(zeroed, &ty)));
                         }
