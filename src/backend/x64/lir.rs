@@ -66,7 +66,7 @@ use crate::backend::ir_translator::Opt;
 use crate::backend::Cpu;
 use crate::backend::target::Os;
 use crate::frontend::lower::{COPY, DROP_PREFIX, INDEX, NONNULL, ZERO};
-use crate::frontend::optimize::children;
+use crate::frontend::optimize::{children, children_mut};
 use crate::frontend::runtime;
 use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, Part, PrintArg, Token, Type};
@@ -76,6 +76,7 @@ use crate::frontend::without_places;
 use kept::{kept, Answers, Counts, Watched};
 use numbers::{ByNumber, NumberSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A virtual register.
 type V = usize;
@@ -4425,6 +4426,94 @@ pub(super) fn unused_params(nodes: &[IRNode]) -> HashMap<Name, Vec<bool>> {
     found.into_iter().flatten().collect()
 }
 
+/// What a function's body says of its variables. A function is put in place of many calls: it's looked through once. (That
+/// a parameter stands for what it's given, see `Lower::inline`, changes none of it.)
+pub(super) struct Said {
+    /// each parameter's variable
+    named: Vec<Name>,
+    /// whether the code gives it another value, names it at all, and names it as what's printed
+    given: Vec<bool>,
+    used: Vec<bool>,
+    printed: Vec<bool>,
+    /// the variables whose address is taken (see `pointed`)
+    pointed: HashSet<Name>,
+    /// see `unshared`
+    unshared: HashSet<Name>,
+    /// what it declares, each once: its bytes, if it's a struct's or an array's, and whether it's a 64-bit number whose address isn't
+    /// wanted (see `wide_locals`)
+    locals: Vec<(Name, VarKind, Option<i64>, bool)>,
+    /// see `common::assigned_at_once`, `flags` and `told::always`
+    at_once: HashSet<Name>,
+    flags: HashSet<Name>,
+    always: HashMap<Name, i64>,
+}
+
+impl Said {
+    fn of(name: &str, params: &[(Name, Type)], body: &[IRNode], unkept: &HashMap<Name, Vec<u8>>) -> Said {
+        fn printed(nodes: &[IRNode], found: &mut HashSet<Name>) {
+            for node in nodes {
+                match node {
+                    IRNode::Print { args, .. } => found.extend(args.iter().filter_map(|a| if let PrintArg::Variable(v) = a { Some(*v) } else { None })),
+                    IRNode::Loop { body, step, .. } => {
+                        printed(body, found);
+                        printed(step, found);
+                    }
+                    IRNode::If { then_branch, else_branch, .. } => {
+                        printed(then_branch, found);
+                        printed(else_branch.as_deref().unwrap_or_default(), found);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let named: Vec<Name> = params.iter().map(|(param, _)| Name::from(format!("{name}_{param}{VAR_NAME_EXTENSION}"))).collect();
+        let (all, pointed) = common::names_used(body);
+        let mut in_print = HashSet::default();
+        printed(body, &mut in_print);
+        let declared = common::locals(body);
+        let mut locals: Vec<(Name, VarKind, Option<i64>, bool)> = Vec::with_capacity(declared.len());
+        if !declared.is_empty() {
+            let numbers = if declared.iter().any(|(_, _, area)| *area == Some(8)) { wide_locals(body) } else { HashSet::default() };
+            let mut known: HashSet<Name> = HashSet::default();
+            for (local, kind, area) in declared {
+                if known.insert(local) {
+                    locals.push((local, kind, area, area == Some(8) && numbers.contains(&local)));
+                }
+            }
+        }
+        Said {
+            given: named.iter().map(|var| assigns(body, var)).collect(),
+            used: named.iter().map(|var| all.contains_key(var) || pointed.contains(var)).collect(),
+            printed: named.iter().map(|var| in_print.contains(var)).collect(),
+            named,
+            pointed,
+            unshared: unshared(body, unkept),
+            at_once: if locals.is_empty() { HashSet::default() } else { common::assigned_at_once(body) },
+            flags: if locals.is_empty() { HashSet::default() } else { flags(body) },
+            always: crate::frontend::told::always(body),
+            locals,
+        }
+    }
+}
+
+/// `e` with the values given `instead` of variables in their place. (What names none of them stays as it is: a part of an
+/// expression that's another's too is copied only to be changed.)
+fn put_instead(e: &mut Expr, instead: &[(Name, &Expr)]) {
+    fn names_any(e: &Expr, instead: &[(Name, &Expr)]) -> bool {
+        match e {
+            Expr::Variable(v) => instead.iter().any(|(name, _)| name == v),
+            _ => children(e).any(|c| names_any(c, instead)),
+        }
+    }
+    if let Expr::Variable(v) = e {
+        if let Some((_, value)) = instead.iter().find(|(name, _)| name == v) {
+            *e = (*value).clone();
+        }
+    } else if names_any(e, instead) {
+        children_mut(e).for_each(|c| put_instead(c, instead));
+    }
+}
+
 /// Whether `nodes` give variable `name` a value somewhere (an assignment, or its declaration).
 fn assigns(nodes: &[IRNode], name: &str) -> bool {
     nodes.iter().any(|node| match node {
@@ -4907,8 +4996,9 @@ impl<'c, 'a> Lower<'c, 'a> {
 
         // the parameters: the first ones arrive in registers, the rest on the stack (Windows
         // counts every parameter's 8 bytes there, System V only those that are)
-        let in_memory = pointed(body);
-        lower.unshared = unshared(body, &lower.cg.unkept);
+        let said = Said::of(&name, params, body, &lower.cg.unkept);
+        let in_memory = &said.pointed;
+        lower.unshared = said.unshared.clone();
         let mut arriving = Vec::new();
         let mut after = Vec::new();
         let param_ty = |lower: &Lower, param: &str, declared: &Type| {
@@ -4921,7 +5011,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
             let ty = param_ty(&lower, param, declared);
             let memory = in_memory.contains(var.as_str());
-            if !memory && !common::mentions(body, &var) {
+            if !memory && !said.used[i] {
                 continue; // (never used: it needs no place)
             }
             let (wide, size) = (ty.is_ptr(), size_of(&ty));
@@ -5010,7 +5100,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         for ins in after {
             lower.emit(ins);
         }
-        lower.locals(body, &in_memory);
+        lower.locals(&said.locals, in_memory);
         if lower.main && lower.cg.cpu > Cpu::Sse2 {
             // the CPU has what the program was built for (see common::CPU_CHECK)
             lower.call_ins(lower.cg.d.function_symbol(common::CPU_CHECK), Vec::new(), None, false);
@@ -5025,17 +5115,12 @@ impl<'c, 'a> Lower<'c, 'a> {
         lower
     }
 
-    /// Places for the locals of `body`: in memory if they're a struct's or array's bytes or their
+    /// Places for a body's `locals` (see `Said`): in memory if they're a struct's or array's bytes or their
     /// address is taken (`in_memory`), else in registers.
-    fn locals(&mut self, body: &[IRNode], in_memory: &HashSet<Name>) {
-        let mut declared = HashSet::default();
-        let numbers = wide_locals(body);
-        for (local, kind, area) in common::locals(body) {
-            if !declared.insert(local.clone()) {
-                continue;
-            }
+    fn locals(&mut self, locals: &[(Name, VarKind, Option<i64>, bool)], in_memory: &HashSet<Name>) {
+        for &(local, kind, area, number) in locals {
             // (a 64-bit number no address is wanted of)
-            if area == Some(8) && numbers.contains(local.as_str()) {
+            if number {
                 let place = Place::Reg(self.variable(true));
                 self.vars.insert(local.into(), (place, Ty::ptr_to(Ty::U8)));
                 continue;
@@ -5062,19 +5147,24 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// after its code. Returns the result.
     fn inline(&mut self, name: &str, node: &IRNode, args: &[Expr], used: bool) -> Op {
         let IRNode::Function { params, return_type, body, .. } = node else { unreachable!() };
-        // (each parameter's variable, and whether the code gives it another value)
-        let named: Vec<Name> = params.iter().map(|(param, _)| Name::from(format!("{name}_{param}{VAR_NAME_EXTENSION}"))).collect();
-        let given: Vec<bool> = named.iter().map(|var| assigns(body, var)).collect();
+        let said = match self.cg.said.get(name) {
+            Some(said) => said.clone(),
+            None => {
+                let said = Arc::new(Said::of(name, params, body, &self.cg.unkept));
+                self.cg.said.insert(name.into(), said.clone());
+                said
+            }
+        };
+        let Said { named, given, pointed: in_memory, .. } = &*said;
         // (a parameter given a variable of the caller's in a register, or one and a number
         // (`swap(a, i, i + 1)`), that the code neither assigns nor takes the address of: the code
         // reads that in its place, as nothing it does can change the caller's variable; so
         // `a[j]` is `a[i + 1]`, an address the caller may have read already)
-        let mut substituted: Option<Vec<IRNode>> = None;
+        let mut instead: Vec<(Name, &Expr)> = Vec::new();
         let mut stand_in = vec![false; params.len()];
         // (for the faster code: for the shorter, a variable read where the code reads its
         // parameter tends to take longer instructions than a copy of it)
         if !self.f.small {
-            let addressed = pointed(body);
             for (i, var) in named.iter().enumerate() {
                 let Some(arg) = args.get(i) else { continue };
                 let local = |v: &str| matches!(self.vars.get(v), Some((Place::Reg(_), ty)) if !ty.is_float());
@@ -5086,29 +5176,24 @@ impl<'c, 'a> Lower<'c, 'a> {
                     _ => false,
                 };
                 let same_type = self.cg.types.of(arg).resolved() == self.cg.types.var(var).resolved();
-                if simple && same_type && !given[i] && !addressed.contains(var.as_str()) {
-                    let code = substituted.get_or_insert_with(|| body.clone());
-                    fn replaced(e: &mut Expr, name: &str, value: &Expr) {
-                        if matches!(e, Expr::Variable(v) if v == name) {
-                            *e = value.clone();
-                            return;
-                        }
-                        for c in crate::frontend::optimize::children_mut(e) {
-                            replaced(c, name, value);
-                        }
-                    }
-                    crate::frontend::cells::exprs_mut(code, &mut |e| replaced(e, var, arg));
+                if simple && same_type && !given[i] && !in_memory.contains(var) {
+                    instead.push((*var, arg));
                     stand_in[i] = true;
                 }
             }
         }
+        let substituted = (!instead.is_empty()).then(|| {
+            let mut code = body.clone();
+            crate::frontend::cells::exprs_mut(&mut code, &mut |e| put_instead(e, &instead));
+            code
+        });
         let body: &[IRNode] = substituted.as_deref().unwrap_or(body);
 
         // (the arguments are worked out left to right, as always; one for a parameter the code
         // never uses isn't, if that can't be seen)
         let tys: Vec<Ty> = params
             .iter()
-            .zip(&named)
+            .zip(named)
             .map(|((_, declared), var)| {
                 if VarKind::of(declared, None) == VarKind::Str { Ty::ptr_to(Ty::U8) } else { self.cg.types.var(var).resolved() }
             })
@@ -5121,13 +5206,12 @@ impl<'c, 'a> Lower<'c, 'a> {
                 (!(self.unused(name, i) && harmless(arg)) && !stand_in[i]).then(|| if tys.get(i).is_some_and(Ty::is_float) { Op::R(self.fexpr(arg)) } else { self.expr(arg) })
             })
             .collect();
-        let in_memory = pointed(body);
-        self.unshared.extend(unshared(body, &self.cg.unkept));
+        self.unshared.extend(&said.unshared);
         let taken = std::mem::take(&mut self.taken_slots);
         for (i, var) in named.iter().enumerate() {
             let ty = tys[i].clone();
             let memory = in_memory.contains(var.as_str());
-            if !memory && !common::mentions(body, var) {
+            if !memory && !(if stand_in[i] { said.printed[i] } else { said.used[i] }) {
                 continue;
             }
             let place = if memory {
@@ -5145,10 +5229,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 _ => {}
             }
         }
-        self.locals(body, &in_memory);
-        self.at_once.extend(common::assigned_at_once(body));
-        self.flags.extend(flags(body));
-        self.always.extend(crate::frontend::told::always(body));
+        self.locals(&said.locals, in_memory);
+        self.at_once.extend(&said.at_once);
+        self.flags.extend(&said.flags);
+        self.always.extend(&said.always);
 
         let after = self.block();
         let returned = self.cg.types.returns(name).resolved();
@@ -5208,7 +5292,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         self.inlining.push(name.into());
         self.cg.inlined.insert(name.into());
         self.cg.looked.borrow_mut().insert(name.into());
-        let steady = self.steady_ranges(body);
+        let steady = if said.locals.is_empty() { Vec::new() } else { self.steady_ranges(body) };
         self.stmts(body);
         for (var, _) in steady {
             self.ranges.remove(&var);

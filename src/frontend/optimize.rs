@@ -1654,79 +1654,104 @@ pub(crate) fn visit(nodes: &[IRNode], on_node: &mut dyn FnMut(&IRNode), on_expr:
     }
 }
 
-/// The expressions directly inside one (see `children`): up to six are held right here.
-pub struct Children<'a> {
-    few: [&'a Expr; 6],
-    n: usize,
-    many: Vec<&'a Expr>,
+/// The expressions directly inside one (see `children`), one after the other. (Every step of the compiler goes through every
+/// expression this way: nothing's put together for it.)
+#[derive(Clone)]
+pub enum Children<'a> {
+    None,
+    One(&'a Expr),
+    Two(&'a Expr, &'a Expr),
+    Three(&'a Expr, &'a Expr, &'a Expr),
+    List(std::slice::Iter<'a, Expr>),
+    /// one before the list
+    Before(&'a Expr, std::slice::Iter<'a, Expr>),
+    Named(std::slice::Iter<'a, (Option<Name>, Expr)>),
 }
 
-static NO_EXPR: Expr = Expr::Literal(Literal::Int(0));
-
-impl<'a> FromIterator<&'a Expr> for Children<'a> {
-    fn from_iter<I: IntoIterator<Item = &'a Expr>>(items: I) -> Self {
-        let mut c = Children { few: [&NO_EXPR; 6], n: 0, many: Vec::new() };
-        for e in items {
-            if c.many.is_empty() && c.n < c.few.len() {
-                c.few[c.n] = e;
-                c.n += 1;
-            } else {
-                if c.many.is_empty() {
-                    c.many.extend(c.few);
-                }
-                c.many.push(e);
-            }
-        }
-        c
-    }
-}
-
-impl<'a> std::ops::Deref for Children<'a> {
-    type Target = [&'a Expr];
-    fn deref(&self) -> &[&'a Expr] {
-        if self.many.is_empty() { &self.few[..self.n] } else { &self.many }
-    }
-}
-
-impl<'a> IntoIterator for Children<'a> {
+impl<'a> Iterator for Children<'a> {
     type Item = &'a Expr;
-    type IntoIter = std::iter::Chain<std::iter::Take<std::array::IntoIter<&'a Expr, 6>>, std::vec::IntoIter<&'a Expr>>;
-    fn into_iter(self) -> Self::IntoIter {
-        let n = if self.many.is_empty() { self.n } else { 0 };
-        self.few.into_iter().take(n).chain(self.many)
+    #[inline]
+    fn next(&mut self) -> Option<&'a Expr> {
+        let (first, rest) = match self {
+            Children::None => return None,
+            Children::List(list) => return list.next(),
+            Children::Named(list) => return list.next().map(|(_, e)| e),
+            Children::One(a) => (*a, Children::None),
+            Children::Two(a, b) => (*a, Children::One(b)),
+            Children::Three(a, b, c) => (*a, Children::Two(b, c)),
+            Children::Before(a, list) => (*a, Children::List(list.clone())),
+        };
+        *self = rest;
+        Some(first)
     }
 }
 
 /// The expressions directly inside `e`.
+#[inline]
 pub fn children(e: &Expr) -> Children<'_> {
     match e {
-        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => std::iter::empty().collect(),
-        Expr::Binary { left, right, .. } => [&**left, right].into_iter().collect(),
-        Expr::Unary { expr, .. } | Expr::At { expr, .. } | Expr::Cast { expr, .. } | Expr::Field { base: expr, .. } | Expr::Bounds { index: expr, .. } => std::iter::once(&**expr).collect(),
-        Expr::Call { args, .. } => args.iter().collect(),
-        Expr::Method { receiver, args, .. } => std::iter::once(&**receiver).chain(args).collect(),
-        Expr::StructLit { fields, .. } => fields.iter().map(|(_, e)| e).collect(),
-        Expr::ArrayLit { elems, .. } => elems.iter().collect(),
-        Expr::Ternary { cond, then, otherwise } => [&**cond, then, otherwise].into_iter().collect(),
-        Expr::Chain { operands, .. } => operands.iter().collect(),
-        Expr::Bind { value, body, .. } => [&**value, body].into_iter().collect(),
-        Expr::Variant { args, .. } => args.iter().map(|(_, e)| e).collect(),
+        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => Children::None,
+        Expr::Binary { left, right, .. } => Children::Two(left, right),
+        Expr::Unary { expr, .. } | Expr::At { expr, .. } | Expr::Cast { expr, .. } | Expr::Field { base: expr, .. } | Expr::Bounds { index: expr, .. } => Children::One(expr),
+        Expr::Call { args, .. } => Children::List(args.iter()),
+        Expr::Method { receiver, args, .. } => Children::Before(receiver, args.iter()),
+        Expr::StructLit { fields, .. } => Children::Named(fields.iter()),
+        Expr::ArrayLit { elems, .. } => Children::List(elems.iter()),
+        Expr::Ternary { cond, then, otherwise } => Children::Three(cond, then, otherwise),
+        Expr::Chain { operands, .. } => Children::List(operands.iter()),
+        Expr::Bind { value, body, .. } => Children::Two(value, body),
+        Expr::Variant { args, .. } => Children::Named(args.iter()),
+    }
+}
+
+/// Those directly inside one to change (see `children_mut`), one after the other.
+pub enum ChildrenMut<'a> {
+    None,
+    One(&'a mut Expr),
+    Two(&'a mut Expr, &'a mut Expr),
+    Three(&'a mut Expr, &'a mut Expr, &'a mut Expr),
+    List(std::slice::IterMut<'a, Expr>),
+    /// one before the list
+    Before(&'a mut Expr, std::slice::IterMut<'a, Expr>),
+    Named(std::slice::IterMut<'a, (Option<Name>, Expr)>),
+}
+
+impl<'a> Iterator for ChildrenMut<'a> {
+    type Item = &'a mut Expr;
+    #[inline]
+    fn next(&mut self) -> Option<&'a mut Expr> {
+        match self {
+            ChildrenMut::None => return None,
+            ChildrenMut::List(list) => return list.next(),
+            ChildrenMut::Named(list) => return list.next().map(|(_, e)| e),
+            _ => {}
+        }
+        let (first, rest) = match std::mem::replace(self, ChildrenMut::None) {
+            ChildrenMut::One(a) => (a, ChildrenMut::None),
+            ChildrenMut::Two(a, b) => (a, ChildrenMut::One(b)),
+            ChildrenMut::Three(a, b, c) => (a, ChildrenMut::Two(b, c)),
+            ChildrenMut::Before(a, list) => (a, ChildrenMut::List(list)),
+            ChildrenMut::None | ChildrenMut::List(_) | ChildrenMut::Named(_) => return None,
+        };
+        *self = rest;
+        Some(first)
     }
 }
 
 /// The expressions directly inside `e`, to change.
-pub fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
+#[inline]
+pub fn children_mut(e: &mut Expr) -> ChildrenMut<'_> {
     match e {
-        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => Vec::new(),
-        Expr::Binary { left, right, .. } => vec![left, right],
-        Expr::Unary { expr, .. } | Expr::At { expr, .. } | Expr::Cast { expr, .. } | Expr::Field { base: expr, .. } | Expr::Bounds { index: expr, .. } => vec![expr],
-        Expr::Call { args, .. } => args.iter_mut().collect(),
-        Expr::Method { receiver, args, .. } => std::iter::once(&mut **receiver).chain(args).collect(),
-        Expr::StructLit { fields, .. } => fields.iter_mut().map(|(_, e)| e).collect(),
-        Expr::ArrayLit { elems, .. } => elems.iter_mut().collect(),
-        Expr::Ternary { cond, then, otherwise } => vec![cond, then, otherwise],
-        Expr::Chain { operands, .. } => operands.iter_mut().collect(),
-        Expr::Bind { value, body, .. } => vec![value, body],
-        Expr::Variant { args, .. } => args.iter_mut().map(|(_, e)| e).collect(),
+        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => ChildrenMut::None,
+        Expr::Binary { left, right, .. } => ChildrenMut::Two(left, right),
+        Expr::Unary { expr, .. } | Expr::At { expr, .. } | Expr::Cast { expr, .. } | Expr::Field { base: expr, .. } | Expr::Bounds { index: expr, .. } => ChildrenMut::One(expr),
+        Expr::Call { args, .. } => ChildrenMut::List(args.iter_mut()),
+        Expr::Method { receiver, args, .. } => ChildrenMut::Before(receiver, args.iter_mut()),
+        Expr::StructLit { fields, .. } => ChildrenMut::Named(fields.iter_mut()),
+        Expr::ArrayLit { elems, .. } => ChildrenMut::List(elems.iter_mut()),
+        Expr::Ternary { cond, then, otherwise } => ChildrenMut::Three(cond, then, otherwise),
+        Expr::Chain { operands, .. } => ChildrenMut::List(operands.iter_mut()),
+        Expr::Bind { value, body, .. } => ChildrenMut::Two(value, body),
+        Expr::Variant { args, .. } => ChildrenMut::Named(args.iter_mut()),
     }
 }

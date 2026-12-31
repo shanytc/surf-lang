@@ -13,7 +13,7 @@
 
 use super::structs::{self, Defs, Method, MethodSig, TraitDef};
 use super::{Expr, Heap, IRNode, Literal, Local, Part, PrintArg, Token, Type};
-use super::names::{Name, kept, kept_list};
+use super::names::{Name, Named, kept, kept_list};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -1992,17 +1992,18 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     }
 
     /// Type of a variable (IR name).
-    pub fn var(&self, name: &str) -> Ty {
+    pub fn var<N: Named + ?Sized>(&self, name: &N) -> Ty {
         let ty = self.var_now(name);
         if ty == Ty::Unknown && self.current.is_some() {
-            self.asked.borrow_mut().insert(hash(name));
+            self.asked.borrow_mut().insert(hash(name.text()));
         }
         ty
     }
 
     /// `var`, for what gives `name` its type.
-    fn var_now(&self, name: &str) -> Ty {
-        self.vars.get(name).or_else(|| self.outer.as_ref()?.vars.get(name)).cloned().or_else(|| self.made.borrow().get(name).cloned()).or_else(|| self.head_var(name)).unwrap_or(Ty::Unknown)
+    fn var_now<N: Named + ?Sized>(&self, name: &N) -> Ty {
+        let found = name.found_in(&self.vars).or_else(|| name.found_in(&self.outer.as_ref()?.vars));
+        found.cloned().or_else(|| name.found_in(&self.made.borrow()).cloned()).or_else(|| self.head_var(name.text())).unwrap_or(Ty::Unknown)
     }
 
     /// A variable of type `ty` that a code generator makes for code it writes itself (the sums of

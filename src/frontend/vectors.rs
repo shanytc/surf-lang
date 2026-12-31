@@ -424,7 +424,7 @@ impl Expand<'_> {
             _ => {}
         }
         let originals = super::optimize::children(e);
-        for (slot, original) in super::optimize::children_mut(&mut out).into_iter().zip(originals) {
+        for (slot, original) in super::optimize::children_mut(&mut out).zip(originals) {
             *slot = self.expr(original);
         }
         out

@@ -207,6 +207,56 @@ impl std::fmt::Debug for Name {
     }
 }
 
+/// What a map of names is asked for: a name, which is found by what's known of it already, or a text.
+pub trait Named {
+    fn text(&self) -> &str;
+    fn found_in<'m, V>(&self, map: &'m HashMap<Name, V>) -> Option<&'m V>;
+}
+
+impl Named for Name {
+    #[inline]
+    fn text(&self) -> &str {
+        self.0.text
+    }
+    #[inline]
+    fn found_in<'m, V>(&self, map: &'m HashMap<Name, V>) -> Option<&'m V> {
+        map.get(self)
+    }
+}
+
+impl Named for str {
+    #[inline]
+    fn text(&self) -> &str {
+        self
+    }
+    #[inline]
+    fn found_in<'m, V>(&self, map: &'m HashMap<Name, V>) -> Option<&'m V> {
+        map.get(self)
+    }
+}
+
+impl Named for String {
+    #[inline]
+    fn text(&self) -> &str {
+        self
+    }
+    #[inline]
+    fn found_in<'m, V>(&self, map: &'m HashMap<Name, V>) -> Option<&'m V> {
+        map.get(self.as_str())
+    }
+}
+
+impl<T: Named + ?Sized> Named for &T {
+    #[inline]
+    fn text(&self) -> &str {
+        (**self).text()
+    }
+    #[inline]
+    fn found_in<'m, V>(&self, map: &'m HashMap<Name, V>) -> Option<&'m V> {
+        (**self).found_in(map)
+    }
+}
+
 /// What `map` has for the names `a` and `b`, which needn't be kept for it.
 pub fn of_both<'m, V>(map: &'m HashMap<(Name, Name), V>, a: &str, b: &str) -> Option<&'m V> {
     // SAFETY: these two names are gone when this function ends: `get` only compares them with the map's own.

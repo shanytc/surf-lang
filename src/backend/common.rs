@@ -381,6 +381,14 @@ pub fn mentions(body: &[IRNode], name: &str) -> bool {
     uses.contains_key(name) || pointed.contains(name)
 }
 
+/// How often each variable is named in `body`, and those whose address is taken (see `pointed`).
+pub fn names_used(body: &[IRNode]) -> (HashMap<Name, u64>, HashSet<Name>) {
+    let mut uses: HashMap<Name, u64> = HashMap::default();
+    let mut pointed: HashSet<Name> = HashSet::default();
+    count_uses(body, 1, &mut uses, &mut pointed);
+    (uses, pointed)
+}
+
 /// The variables of a function's `body` whose address is taken (`&x`): the only ones of its own
 /// that a function it calls can change.
 pub fn pointed(body: &[IRNode]) -> HashSet<Name> {

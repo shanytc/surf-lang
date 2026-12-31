@@ -428,6 +428,7 @@ fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a HashMap<
         inline_call: way.0,
         once_limit: way.1,
         looked: Default::default(),
+        said: Default::default(),
         asked: None,
         static_texts: Default::default(),
         runtime_printf: false,
@@ -1172,6 +1173,8 @@ struct CodeGen<'a> {
     others: &'a HashMap<Name, Vec<Name>>,
     /// the functions whose bodies the code of the one being made comes from too (see `incremental::looks`)
     looked: std::cell::RefCell<BTreeSet<Name>>,
+    /// what's known of the functions put in place of calls so far (see `lir::Said`)
+    said: HashMap<Name, Arc<lir::Said>>,
     /// what `put_in_place` and `put_in_place_in` were asked for the function being made, where it matters (see `Kept`)
     asked: Option<std::cell::RefCell<Asked>>,
     /// the variables and the global arrays that only ever hold strings written in the code (see
@@ -1273,7 +1276,7 @@ mod lent {
         let CodeGen {
             types: _,
             opt, cpu, wider, lir, results_read, inline, leaf_inline, recursive, unused_params, unkept, private_globals,
-            touched_globals, tables, inline_call, once_limit, others, looked, asked, static_texts, runtime_printf,
+            touched_globals, tables, inline_call, once_limit, others, looked, said, asked, static_texts, runtime_printf,
             shared_text, called, inlined, shadow, shadow_used, frameless, unused, d, functions, range_fails,
             last_check, assigned_at_once, zero_fails, null_fails, trapping, trap_now, traps, trap_stubs, literals,
             literal_ids, labels, out, depth, loops, returns, returns_ty, runtime, c_functions, globals, lane_numbers,
@@ -1296,6 +1299,7 @@ mod lent {
         sent(once_limit);
         sent(others);
         sent(looked);
+        sent(said);
         sent(asked);
         sent(static_texts);
         sent(runtime_printf);
