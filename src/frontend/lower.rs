@@ -8723,6 +8723,12 @@ fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMa
             constants.insert(name.clone(), Data::Addresses(at));
         }
     }
+    // (and those that have theirs already: see `runtime::table`)
+    for local in nodes.iter().filter_map(|n| if let IRNode::VarDecl(locals) = n { Some(locals) } else { None }).flatten() {
+        if let Some(data) = &local.data {
+            constants.insert(local.name, data.clone());
+        }
+    }
     constants
 }
 

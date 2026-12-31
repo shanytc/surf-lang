@@ -41,7 +41,7 @@ pub struct Table<T: 'static, const NAMES: usize, const PLACES: usize> {
 }
 
 impl<T, const NAMES: usize, const PLACES: usize> Table<T, NAMES, PLACES> {
-    fn get(&self, name: &str) -> Option<&T> {
+    pub fn get(&self, name: &str) -> Option<&T> {
         let mut at = place(name) & (PLACES - 1);
         while self.places[at] != 0 {
             let (known, what) = &self.all[usize::from(self.places[at]) - 1];
@@ -56,6 +56,7 @@ impl<T, const NAMES: usize, const PLACES: usize> Table<T, NAMES, PLACES> {
 
 include!("libraries/places.rs");
 include!(concat!(env!("OUT_DIR"), "/libraries.rs"));
+include!(concat!(env!("OUT_DIR"), "/tables.rs"));
 
 /// Whether struct `name` is one of Surf's libraries' (`BigInt`, `List`, `Matrix`, ...).
 pub fn strukt(name: &str) -> bool {

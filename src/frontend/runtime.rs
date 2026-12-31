@@ -504,7 +504,10 @@ pub fn variables(math: bool) -> String {
     }
     if math {
         for part in items(&SOURCE[SOURCE_WITHOUT_MATH.len()..]).filter(|part| is_variable(part)) {
-            variables.push_str(part);
+            match without_numbers(part) {
+                Some(table) => variables.extend([table, ";\n"]),
+                None => variables.push_str(part),
+            }
         }
     }
     variables
@@ -531,6 +534,19 @@ fn items(source: &str) -> impl Iterator<Item = &str> {
         rest = after;
         Some(item)
     })
+}
+
+/// `item`, one of `items`, up to its numbers, if it's a table whose numbers are kept as they are (see `table`).
+fn without_numbers(item: &str) -> Option<&str> {
+    let (head, _) = item.split_once(" = [")?;
+    table(head.strip_prefix("let ")?.split(':').next()?).map(|_| head)
+}
+
+/// The bytes of the runtime's table `name`, if it's one of the math's: worked out as the compiler itself was built (see
+/// `src/build.rs`), so that a program that may use math needn't read thousands of numbers.
+pub fn table(name: &str) -> Option<&'static [u8]> {
+    static NUMBERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tables.bin"));
+    super::libraries::TABLES.get(name).map(|(from, to)| &NUMBERS[*from..*to])
 }
 
 /// Whether `item`, one of `items`, is a variable's.
@@ -604,8 +620,8 @@ pub fn is_stub(body: &[super::IRNode]) -> bool {
 }
 
 /// The runtime's text with only the functions `wanted` and its variables, the math's looked at too if `math`: a program uses
-/// few of them, so only those are read (see `lower::write_runtime`). Each is on the line it's on in the whole text, which
-/// an error in it names.
+/// few of them, so only those are read (see `lower::write_runtime`), and the math's tables without their numbers (see
+/// `table`). Each is on the line it's on in the whole text, which an error in it names.
 pub fn text_of(math: bool, wanted: impl Fn(&str) -> bool) -> String {
     let source = if math { SOURCE } else { SOURCE_WITHOUT_MATH };
     let mut text = String::with_capacity(32 << 10);
@@ -614,9 +630,12 @@ pub fn text_of(math: bool, wanted: impl Fn(&str) -> bool) -> String {
             Some(rest) => wanted(&rest[..rest.find('(').expect("a function's parameters")]),
             None => is_variable(part),
         };
-        if kept {
+        if kept && without_numbers(part).is_none() {
             text.push_str(part);
         } else {
+            if let Some(table) = without_numbers(part) {
+                text.extend([table, ";"]);
+            }
             text.extend(part.bytes().filter(|b| *b == b'\n').map(char::from));
         }
     }
@@ -672,6 +691,25 @@ mod tests {
             assert_eq!(part.matches("\nfn ").count() + part.matches("\nlet ").count(), 0, "{part}");
         }
         assert_eq!(text_of(true, |_| true).lines().count(), SOURCE.lines().count());
+    }
+
+    /// The math's tables have the same numbers whether they're read or taken as they were when the compiler was built.
+    #[test]
+    fn tables_are_the_same_read_or_kept() {
+        use super::super::{lower, parser::Parser, structs::Defs, IRNode};
+        let data = |source: &str| {
+            let (nodes, functions, _) = Parser::runtime(source, true);
+            let (lowered, _) = lower::lower(nodes, &functions, &Defs::default(), 8, false, false, crate::frontend::known::Copies::None);
+            let all = lowered.into_iter().filter_map(|n| if let IRNode::VarDecl(all) = n { Some(all) } else { None }).flatten();
+            all.map(|local| (local.name.to_string(), format!("{:?} {:?}", local.ty, local.data))).collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let (read, kept) = (data(SOURCE), data(&variables(true)));
+        assert!(kept.values().filter(|data| data.contains("Bytes")).count() > 20);
+        for (name, data) in &kept {
+            assert_eq!(read.get(name), Some(data), "{name}");
+        }
+        assert_eq!(read.len(), kept.len());
+        assert_eq!(items(SOURCE).filter(|part| is_variable(part) && part.lines().count() > 3 && without_numbers(part).is_none()).collect::<String>(), "");
     }
 
     /// What `runtime.facts` says of each function of the runtime is so (`SURF_BLESS=1` writes it).

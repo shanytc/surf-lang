@@ -228,8 +228,36 @@ fn libraries() {
     std::fs::write(&path, out).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }
 
+/// The tables of doubles in the math (`math.sf`'s `let NAME: [float; N] = [` and lines of numbers), each a double's 8 bytes one
+/// after another: a program that may use math has them as they are, instead of reading thousands of numbers (see
+/// `runtime::table`).
+fn tables() {
+    println!("cargo:rerun-if-changed=frontend/math.sf");
+    let text = std::fs::read_to_string("frontend/math.sf").unwrap_or_else(|e| panic!("math.sf: {e}"));
+    let (mut bytes, mut all) = (Vec::new(), BTreeMap::new());
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let Some((name, len)) = line.strip_prefix("let ").and_then(|rest| rest.strip_suffix("] = [")).and_then(|rest| rest.split_once(": [float; ")) else { continue };
+        let from = bytes.len();
+        for line in lines.by_ref().take_while(|line| line.trim_end() != "];") {
+            for number in line.split("//").next().unwrap_or_default().split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                let number: f64 = number.parse().unwrap_or_else(|_| panic!("math.sf's {name}: `{number}` isn't a number"));
+                bytes.extend(number.to_le_bytes());
+            }
+        }
+        assert_eq!((bytes.len() - from) / 8, len.parse::<usize>().expect("a table's length"), "math.sf's {name}");
+        all.insert(name.to_string(), format!("({from}, {})", bytes.len()));
+    }
+    let mut out = String::new();
+    table(&mut out, "TABLES", "(usize, usize)", &all);
+    let folder = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("cargo's OUT_DIR"));
+    std::fs::write(folder.join("tables.rs"), out).unwrap_or_else(|e| panic!("tables.rs: {e}"));
+    std::fs::write(folder.join("tables.bin"), bytes).unwrap_or_else(|e| panic!("tables.bin: {e}"));
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=frontend/libraries/places.rs");
     libraries();
+    tables();
 }

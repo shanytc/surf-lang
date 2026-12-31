@@ -1149,9 +1149,21 @@ impl Parser {
         if trusted {
             (runtime.checks, runtime.flows, runtime.lifted_flows) = (Pieces::none(), Pieces::none(), Pieces::none());
         }
-        let functions = runtime.parse_program().unwrap_or_else(|errors| {
+        let mut functions = runtime.parse_program().unwrap_or_else(|errors| {
             panic!("the runtime doesn't compile:\n{}", crate::diagnostics::CompileError::new(source, errors).render("runtime.sf"))
         });
+        // (the math's tables, where they're without their numbers: see `runtime::table`)
+        let set: HashSet<Name> = functions
+            .iter()
+            .filter_map(|n| match n {
+                IRNode::Function { name, body, .. } if name == GLOBALS_FUNCTION => Some(body.iter().filter_map(|s| if let IRNode::Assign { name, .. } = s { Some(*name) } else { None })),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        for local in functions.iter_mut().filter_map(|n| if let IRNode::VarDecl(locals) = n { Some(locals) } else { None }).flatten().filter(|local| !set.contains(&local.name)) {
+            local.data = local.name.strip_prefix(GLOBAL_PREFIX).and_then(runtime::table).map(|bytes| super::ir::Data::Bytes(bytes.to_vec()));
+        }
         (functions, runtime.functions, runtime.defs.vectors.unwrap_or(true))
     }
 
