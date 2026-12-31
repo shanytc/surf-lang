@@ -639,7 +639,7 @@ pub fn make_ready(nodes: &[IRNode], functions: &Functions, dialect: Dialect, opt
                 *how = ready::UNUSED;
             }
         }
-        made.push((New { name, params, placed: placed.contains_key(*name), by_value: by_value.contains(*name), library: !runtime::written(name), how, variables: variables.into_iter().collect(), calls, taken, code: code.into(), symbols }, looked));
+        made.push((New { name, params, placed: placed.contains_key(*name) && !lir::by_instructions(name), by_value: by_value.contains(*name), library: !runtime::written(name), how, variables: variables.into_iter().collect(), calls, taken, code: code.into(), symbols }, looked));
     }
     // (what differs from program to program: those said to, what calls one of them or has its code, and what has theirs)
     let varies = |f: &str| varying.contains(f) || runtime::math(f) || printed_by_c(f);

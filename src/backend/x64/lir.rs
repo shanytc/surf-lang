@@ -3965,6 +3965,14 @@ fn few_instructions(name: &str) -> bool {
     ) || name.starts_with("__sf_bits_")
 }
 
+/// Whether every call of the runtime's function `name` is done by instructions where it's made (see `Lower::wide_result`), or it's
+/// only for one that is: a program made with the functions made ahead has no use for its body.
+pub(super) fn by_instructions(name: &str) -> bool {
+    name.strip_prefix("__sf_wide_").is_some_and(|op| {
+        matches!(op, "add" | "sub" | "mul" | "and" | "or" | "xor" | "neg" | "not" | "set" | "from_int" | "from_pointer" | "from_u32" | "shl" | "shr" | "div" | "divide" | "cmp" | "truth")
+    })
+}
+
 /// Whether a loop in a loop of `nodes` takes a root.
 fn nested_roots(nodes: &[IRNode], depth: usize) -> bool {
     nodes.iter().any(|node| {
