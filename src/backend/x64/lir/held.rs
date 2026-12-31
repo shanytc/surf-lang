@@ -19,7 +19,7 @@ pub(super) fn never_held(f: &mut Func, release: &[String]) {
     }
     let (reads, writes) = counts(f);
     // the registers that hold a place's address for such a call only
-    let mut calls_with: HashMap<V, u32> = HashMap::default();
+    let mut calls_with: ByNumber<u32> = Default::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
         if is_release(ins)
             && let Ins::Call { args, .. } = ins
@@ -28,7 +28,7 @@ pub(super) fn never_held(f: &mut Func, release: &[String]) {
             *calls_with.entry(at).or_default() += 1;
         }
     }
-    let mut places: HashMap<V, usize> = HashMap::default();
+    let mut places: ByNumber<usize> = Default::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
         if let Ins::Lea { dst, addr: Addr { base: Base::Slot(slot), index: None, disp: 0, .. } } = ins
             && writes[*dst] == 1
@@ -45,7 +45,7 @@ pub(super) fn never_held(f: &mut Func, release: &[String]) {
         },
         _ => None,
     };
-    let mut needed: HashMap<usize, i64> = HashMap::default();
+    let mut needed: ByNumber<i64> = Default::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
         if let Some((slot, n)) = given(ins) {
             let most = needed.entry(slot).or_default();
@@ -57,9 +57,9 @@ pub(super) fn never_held(f: &mut Func, release: &[String]) {
     }
 
     // what a block leaves clear of what it finds clear; the first block clears them
-    let after = |b: B, mut clear: HashSet<usize>, calls: &mut dyn FnMut(usize, &HashSet<usize>)| {
-        let mut zeros: HashMap<usize, HashSet<i64>> = HashMap::default();
-        let mut touched: HashSet<usize> = HashSet::default();
+    let after = |b: B, mut clear: NumberSet, calls: &mut dyn FnMut(usize, &NumberSet)| {
+        let mut zeros: ByNumber<HashSet<i64>> = Default::default();
+        let mut touched: NumberSet = Default::default();
         for (at, ins) in f.blocks[b].ins.iter().enumerate() {
             let mut cleared = |addr: &Addr, bytes: i64| match addr {
                 Addr { base: Base::Slot(slot), index: None, disp, .. } if needed.contains_key(slot) => {
@@ -107,17 +107,17 @@ pub(super) fn never_held(f: &mut Func, release: &[String]) {
         }
         clear
     };
-    let all: HashSet<usize> = needed.keys().copied().collect();
-    let mut left: HashMap<B, HashSet<usize>> = f.order.iter().map(|b| (*b, all.clone())).collect();
-    let mut before: HashMap<B, Vec<B>> = HashMap::default();
+    let all: NumberSet = needed.keys().copied().collect();
+    let mut left: ByNumber<NumberSet> = f.order.iter().map(|b| (*b, all.clone())).collect();
+    let mut before: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             before.entry(to).or_default().push(b);
         }
     }
-    let found = |b: B, left: &HashMap<B, HashSet<usize>>| -> HashSet<usize> {
+    let found = |b: B, left: &ByNumber<NumberSet>| -> NumberSet {
         let from = before.get(&b).map(Vec::as_slice).unwrap_or_default();
-        if b == entry || from.is_empty() { HashSet::default() } else { all.iter().copied().filter(|slot| from.iter().all(|p| left[p].contains(slot))).collect() }
+        if b == entry || from.is_empty() { Default::default() } else { all.iter().copied().filter(|slot| from.iter().all(|p| left[p].contains(slot))).collect() }
     };
     loop {
         let mut changed = false;

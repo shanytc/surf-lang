@@ -42,6 +42,7 @@ mod sums;
 mod held;
 mod lanes;
 mod nulls;
+mod numbers;
 mod own;
 mod parts;
 mod reals;
@@ -70,6 +71,7 @@ use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, Part, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::{HashMap, HashSet};
+use numbers::{ByNumber, NumberSet};
 
 /// A virtual register.
 type V = usize;
@@ -2640,7 +2642,7 @@ struct Func {
     /// each virtual register: whether it's a float that's held as an `f32`, not as a double (see `singles`)
     single: Vec<bool>,
     /// the results of functions that give an `f32`: the doubles of those
-    exact: HashSet<V>,
+    exact: NumberSet,
     /// the ones made to hold a value kept in the frame for one instruction: they must get a register
     unspillable: Vec<bool>,
     blocks: Vec<Block>,
@@ -2668,10 +2670,10 @@ struct Func {
     /// whether a loop may be made much longer to be faster (`-O3`)
     long: bool,
     /// the registers a `Set` makes whose bits above the low byte may be anything (see `low_bytes`)
-    low: HashSet<V>,
+    low: NumberSet,
     /// the registers that hold two doubles (see `two_rounds`), which are never kept in the frame,
     /// each with the loop it's for
-    pairs: HashMap<V, B>,
+    pairs: ByNumber<B>,
     /// the loop `two_rounds` is at
     pairing: B,
     /// Surf's functions called that give the address of a new list, map, set or queue, and those that don't keep the
@@ -4691,7 +4693,7 @@ struct Lower<'c, 'a> {
     /// its int does
     moved_far: HashMap<Name, (V, i64)>,
     /// the registers of the variables never below 0 (see `list_loops::NATURAL`)
-    natural: HashSet<V>,
+    natural: NumberSet,
     /// parameters of the code put in place of calls that hold a string written in the code
     text_params: HashSet<Name>,
     /// the parameters of the code put in place of calls that are given text written in the code
@@ -4796,7 +4798,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let function = name.to_string();
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
-        let f = Func { wide: Vec::new(), float: Vec::new(), single: Vec::new(), exact: HashSet::default(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os && !runtime::always_fast(name) || cg.cold(name), digits: (name.contains("radix") || name.contains("sort")) && crate::frontend::preprocess::library_code(name) || runtime::is_runtime(name) && name.contains("sort"), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: HashSet::default(), pairs: HashMap::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), quiet: cg.opt >= Opt::O1, of_runtime: runtime::is_runtime(name), scouts: Vec::new() };
+        let f = Func { wide: Vec::new(), float: Vec::new(), single: Vec::new(), exact: Default::default(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os && !runtime::always_fast(name) || cg.cold(name), digits: (name.contains("radix") || name.contains("sort")) && crate::frontend::preprocess::library_code(name) || runtime::is_runtime(name) && name.contains("sort"), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: Default::default(), pairs: Default::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), quiet: cg.opt >= Opt::O1, of_runtime: runtime::is_runtime(name), scouts: Vec::new() };
         let mut lower = Lower {
             cg,
             f,
@@ -4809,7 +4811,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             unshared: HashSet::default(),
             shadows: HashMap::default(),
             moved_far: HashMap::default(),
-            natural: HashSet::default(),
+            natural: Default::default(),
             text_params: HashSet::default(),
             by_call: false, param_texts: HashMap::default(),
             unversioned: 0,
@@ -10673,7 +10675,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             let rounds = lane_rounds(&plan.values);
             lane_registers(&plan.values, &rounds, &plan.stores, &plan.store_at)?;
-            let written: HashSet<usize> = plan.stores.iter().map(|(array, _)| *array).collect();
+            let written: NumberSet = plan.stores.iter().map(|(array, _)| *array).collect();
             for i in 0..plan.refs.len() {
                 for j in i + 1..plan.refs.len() {
                     let (a, b) = (&plan.refs[i], &plan.refs[j]);
@@ -10708,7 +10710,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         // arrays written that may overlap others: if they start from the same place, by as much
         // as is known; else they're told apart before the rounds (see `vectorized`)
         let reach = vector_bytes(self.cg.cpu);
-        let written: HashSet<usize> = plan.stores.iter().map(|(array, _)| *array).collect();
+        let written: NumberSet = plan.stores.iter().map(|(array, _)| *array).collect();
         for i in 0..plan.refs.len() {
             for j in i + 1..plan.refs.len() {
                 let (a, b) = (&plan.refs[i], &plan.refs[j]);
@@ -14015,8 +14017,8 @@ fn reverse_postorder(f: &Func) -> Vec<B> {
 /// The numbers registers are known to hold at a place in the code: those they hold all along (`always`: each written
 /// once), and those only from here on.
 struct Numbers<'a, T> {
-    here: HashMap<V, T>,
-    always: &'a HashMap<V, T>,
+    here: ByNumber<T>,
+    always: &'a ByNumber<T>,
 }
 
 impl<T: Copy + PartialEq> Numbers<'_, T> {
@@ -14051,7 +14053,7 @@ fn constants(f: &mut Func, tables: &HashMap<Name, (Vec<u8>, i64)>) -> bool {
     let mut changed = false;
     // (registers written once, with the address of a table no code changes: see `table_number`)
     let (reads, writes) = counts(f);
-    let mut symbols: HashMap<V, (Name, i64)> = HashMap::default();
+    let mut symbols: ByNumber<(Name, i64)> = Default::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             if let Ins::Lea { dst, addr: Addr { base: Base::Symbol(s), index: None, disp } } = ins
@@ -14070,9 +14072,9 @@ fn constants(f: &mut Func, tables: &HashMap<Name, (Vec<u8>, i64)>) -> bool {
     }
     // a register written once, with a number, holds it wherever it's read: used in its place
     // where that's no longer (a small number, or the only use)
-    let mut always: HashMap<V, i64> = HashMap::default();
+    let mut always: ByNumber<i64> = Default::default();
     // (and the floats that are one number all along)
-    let mut numbers: HashMap<V, u64> = HashMap::default();
+    let mut numbers: ByNumber<u64> = Default::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             if let Ins::FConst { dst, bits } = ins
@@ -14088,11 +14090,11 @@ fn constants(f: &mut Func, tables: &HashMap<Name, (Vec<u8>, i64)>) -> bool {
             }
         }
     }
-    let mut at_end: Vec<Option<HashMap<V, i64>>> = vec![None; f.blocks.len()];
+    let mut at_end: Vec<Option<ByNumber<i64>>> = vec![None; f.blocks.len()];
     let order = reverse_postorder(f);
     for i in 0..order.len() {
         let b = order[i];
-        let known: HashMap<V, i64> = match into[b][..] {
+        let known: ByNumber<i64> = match into[b][..] {
             [only] if i > 0 => at_end[only].clone().unwrap_or_default(),
             // (where ways meet: the numbers every way seen gives alike; and where some are ways
             // round a loop not seen yet, only those in registers the loop doesn't write: a
@@ -14103,7 +14105,7 @@ fn constants(f: &mut Func, tables: &HashMap<Name, (Vec<u8>, i64)>) -> bool {
                 common.retain(|v, c| seen[1..].iter().all(|p| at_end[*p].as_ref().is_some_and(|known| known.get(v) == Some(c))));
                 let round: Vec<B> = ways.iter().copied().filter(|p| at_end[*p].is_none()).collect();
                 if !round.is_empty() {
-                    let mut body: HashSet<B> = HashSet::from_iter([b]);
+                    let mut body: NumberSet = FromIterator::from_iter([b]);
                     let mut todo = round;
                     let mut through = true;
                     while let Some(x) = todo.pop() {
@@ -14116,7 +14118,7 @@ fn constants(f: &mut Func, tables: &HashMap<Name, (Vec<u8>, i64)>) -> bool {
                         }
                     }
                     if through {
-                        let written: HashSet<V> = body.iter().flat_map(|x| f.blocks[*x].ins.iter().flat_map(Ins::defs)).collect();
+                        let written: NumberSet = body.iter().flat_map(|x| f.blocks[*x].ins.iter().flat_map(Ins::defs)).collect();
                         common.retain(|v, _| !written.contains(v));
                     } else {
                         common.clear();
@@ -14124,7 +14126,7 @@ fn constants(f: &mut Func, tables: &HashMap<Name, (Vec<u8>, i64)>) -> bool {
                 }
                 common
             }
-            _ => HashMap::default(),
+            _ => Default::default(),
         };
         let mut known = Numbers { here: known, always: &always };
         let wide = &f.wide;
@@ -14132,7 +14134,7 @@ fn constants(f: &mut Func, tables: &HashMap<Name, (Vec<u8>, i64)>) -> bool {
         // (divisor checks of numbers other than 0: they go)
         let mut sure = Vec::new();
         // the floats known here: a constant's negation is a constant too
-        let mut floats = Numbers { here: HashMap::default(), always: &numbers };
+        let mut floats = Numbers { here: Default::default(), always: &numbers };
         for (index, ins) in block.ins.iter_mut().enumerate() {
             match &*ins {
                 Ins::Zero { src, .. } if known.get(src).is_some_and(|c| *c != 0) => {
@@ -14382,7 +14384,7 @@ fn constants(f: &mut Func, tables: &HashMap<Name, (Vec<u8>, i64)>) -> bool {
 /// The number at `addr` (`size` bytes, sign-extended if `signed`), if it's in one of `tables`
 /// (whose symbols the registers in `symbols` hold) at a place known: what the table starts with
 /// there, since no code changes it (see `read_only_tables`).
-fn table_number(addr: &Addr, size: u8, signed: bool, known: &Numbers<i64>, symbols: &HashMap<V, (Name, i64)>, tables: &HashMap<Name, (Vec<u8>, i64)>) -> Option<i64> {
+fn table_number(addr: &Addr, size: u8, signed: bool, known: &Numbers<i64>, symbols: &ByNumber<(Name, i64)>, tables: &HashMap<Name, (Vec<u8>, i64)>) -> Option<i64> {
     let (symbol, start) = match &addr.base {
         Base::Symbol(s) => (s.as_str(), 0),
         Base::Reg(r) => {
@@ -14554,7 +14556,7 @@ fn thread(f: &mut Func) -> bool {
     for i in 0..f.order.len() {
         let p = f.order[i];
         let Term::Jmp(first) = f.blocks[p].term else { continue };
-        let mut known: HashMap<V, i64> = HashMap::default();
+        let mut known: ByNumber<i64> = Default::default();
         for ins in f.blocks[p].ins.iter().rev() {
             let Ins::Mov { dst, src: Op::I(c) } = ins else { break };
             known.entry(*dst).or_insert(*c);
@@ -14603,7 +14605,7 @@ fn thread(f: &mut Func) -> bool {
 }
 
 /// The value read in `v`'s place: the one that stands for it, or for that one, and so on.
-fn standing(stands: &HashMap<V, V>, mut v: V) -> V {
+fn standing(stands: &ByNumber<V>, mut v: V) -> V {
     for _ in 0..stands.len() {
         match stands.get(&v) {
             Some(first) => v = *first,
@@ -14726,7 +14728,7 @@ const DIRECT: u32 = 6;
 fn direct_places(f: &mut Func) {
     for _ in 0..8 {
         let (reads, writes) = counts(f);
-        let mut places: HashMap<V, (Base, i64)> = HashMap::default();
+        let mut places: ByNumber<(Base, i64)> = Default::default();
         let mut as_base = vec![0u32; f.wide.len()];
         let mut indexed = vec![false; f.wide.len()];
         for &b in &f.order.clone() {
@@ -14780,7 +14782,7 @@ fn direct_places(f: &mut Func) {
         // (each read of one an address in an instruction, or a copy that's one too)
         loop {
             let before = places.len();
-            let copied = |v: V, places: &HashMap<V, (Base, i64)>| copies.iter().filter(|(from, to)| *from == v && places.contains_key(to)).count() as u32;
+            let copied = |v: V, places: &ByNumber<(Base, i64)>| copies.iter().filter(|(from, to)| *from == v && places.contains_key(to)).count() as u32;
             let keep: Vec<V> = places
                 .iter()
                 .filter(|(v, (base, _))| as_base[**v] + copied(**v, &places) == reads[**v] && as_base[**v] <= most && !(indexed[**v] && matches!(base, Base::Symbol(_))))
@@ -14816,7 +14818,7 @@ fn direct_places(f: &mut Func) {
 /// block, put in place of its call checks that.
 fn fields_not_null(f: &mut Func) -> bool {
     let (_, writes) = counts(f);
-    let mut bases = HashSet::default();
+    let mut bases = NumberSet::default();
     let mut fields = Vec::new();
     for &b in &f.order {
         for ins in &mut f.blocks[b].ins {
@@ -14845,7 +14847,7 @@ fn fields_not_null(f: &mut Func) -> bool {
 
 /// Whether every value register `v` is given is a whole number from 0 up to one known: the most it can be. (`hash >> 52`,
 /// `at & 4095`, a byte; copies of those. `ways` are what gives each register its values.)
-fn at_most(v: V, ways: &HashMap<V, Vec<Option<Ins>>>, seen: &mut Vec<V>) -> Option<i64> {
+fn at_most(v: V, ways: &ByNumber<Vec<Option<Ins>>>, seen: &mut Vec<V>) -> Option<i64> {
     if seen.contains(&v) {
         // (a copy of itself, round a loop: what the others give)
         return Some(0);
@@ -14878,7 +14880,7 @@ fn never_past(f: &mut Func) {
     if !f.order.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| matches!(ins, Ins::Range { checked: true, .. } | Ins::Ext { .. }))) {
         return;
     }
-    let mut ways: HashMap<V, Vec<Option<Ins>>> = HashMap::default();
+    let mut ways: ByNumber<Vec<Option<Ins>>> = Default::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             let defs = ins.defs();
@@ -14930,9 +14932,9 @@ fn never_null_again(f: &mut Func) {
     }
     let (_, writes) = counts(f);
     // (numbers from 0 up that can't be big: a checked index, times a value's size)
-    let mut up: HashSet<V> = HashSet::default();
+    let mut up: NumberSet = Default::default();
     // the registers that matter: those checked, and those they're made from
-    let mut place: HashMap<V, usize> = HashMap::default();
+    let mut place: ByNumber<usize> = Default::default();
     loop {
         let before = (up.len(), place.len());
         for &b in &f.order {
@@ -15000,14 +15002,14 @@ fn never_null_again(f: &mut Func) {
         Term::Br { cc: cc @ (Cc::E | Cc::Ne), wide: true, cmp: Cmp::Regs(v, Op::I(0)), yes, no } if yes != no && b == if cc == Cc::Ne { yes } else { no } => Some(v),
         _ => None,
     };
-    let mut preds: HashMap<B, Vec<B>> = HashMap::default();
+    let mut preds: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             preds.entry(to).or_default().push(b);
         }
     }
-    let mut after: HashMap<B, Vec<u64>> = HashMap::default();
-    let at_start = |f: &Func, after: &HashMap<B, Vec<u64>>, b: B| {
+    let mut after: ByNumber<Vec<u64>> = Default::default();
+    let at_start = |f: &Func, after: &ByNumber<Vec<u64>>, b: B| {
         let mut known = vec![if b == f.order[0] { 0 } else { u64::MAX }; words];
         for &p in preds.get(&b).into_iter().flatten() {
             // (one not come to yet says nothing against it)
@@ -15052,7 +15054,7 @@ fn never_null_again(f: &mut Func) {
 /// each byte once, for the loop's test, and goes on with it.)
 fn read_before(f: &mut Func) {
     let (_, writes) = counts(f);
-    let mut preds: HashMap<B, Vec<B>> = HashMap::default();
+    let mut preds: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             preds.entry(to).or_default().push(b);
@@ -15130,7 +15132,7 @@ fn read_before(f: &mut Func) {
 /// shifted by the number as it was.
 fn counts_unmasked(f: &mut Func) {
     let (_, writes) = counts(f);
-    let mut masked: HashMap<V, (V, i64)> = HashMap::default();
+    let mut masked: ByNumber<(V, i64)> = Default::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             if let Ins::Bin { op: BinOp::And, dst, a, b: Op::I(mask), .. } = ins
@@ -15185,14 +15187,14 @@ fn checked_again(f: &mut Func) {
         }
         (root, added)
     };
-    let mut into: HashMap<B, Vec<B>> = HashMap::default();
+    let mut into: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             into.entry(to).or_default().push(b);
         }
     }
     // each check: by its block, what it's of, the length, where the index goes, the block after
-    let mut checks: HashMap<B, (V, Op, V, B)> = HashMap::default();
+    let mut checks: ByNumber<(V, Op, V, B)> = Default::default();
     for &b in &f.order {
         if let Term::Br { cc: Cc::Ae, wide: false, cmp: Cmp::Regs(x, length), yes, no } = f.blocks[b].term
             && into[&yes].len() == 1
@@ -15241,7 +15243,7 @@ fn checked_again(f: &mut Func) {
     }
     let (reads, _) = counts(f);
     // (the first of them all, where one before is the same as one before it: that one goes)
-    let before: HashMap<V, V> = again.iter().map(|(_, d, d2)| (*d, *d2)).collect();
+    let before: ByNumber<V> = again.iter().map(|(_, d, d2)| (*d, *d2)).collect();
     for (b, d, mut d2) in again {
         while let Some(first) = before.get(&d2) {
             d2 = *first;
@@ -15459,21 +15461,21 @@ fn carried_loads(f: &mut Func) {
         if !f.order.contains(&head) {
             continue;
         }
-        let mut preds: HashMap<B, Vec<B>> = HashMap::default();
+        let mut preds: ByNumber<Vec<B>> = Default::default();
         for &b in &f.order {
             for to in f.blocks[b].term.targets() {
                 preds.entry(to).or_default().push(b);
             }
         }
         // the loop's blocks (see `hoist`)
-        let mut around = HashSet::from_iter([head]);
+        let mut around = NumberSet::from_iter([head]);
         let mut todo = vec![f.order[0]];
         while let Some(b) = todo.pop() {
             if around.insert(b) {
                 todo.extend(f.blocks[b].term.targets());
             }
         }
-        let mut body = HashSet::from_iter([head]);
+        let mut body = NumberSet::from_iter([head]);
         let mut todo: Vec<B> = preds[&head].iter().copied().filter(|p| !around.contains(p)).collect();
         while let Some(b) = todo.pop() {
             if body.insert(b) {
@@ -15484,7 +15486,7 @@ fn carried_loads(f: &mut Func) {
         let latches: Vec<B> = preds[&head].iter().copied().filter(|p| body.contains(p)).collect();
         let (&[latch], false) = (&latches[..], outside.is_empty()) else { continue };
         // (where each register is set in the loop)
-        let mut set_in: HashMap<V, Vec<(B, usize)>> = HashMap::default();
+        let mut set_in: ByNumber<Vec<(B, usize)>> = Default::default();
         for &b in &body {
             for (k, ins) in f.blocks[b].ins.iter().enumerate() {
                 for d in ins.defs() {
@@ -15556,7 +15558,7 @@ fn carried_loads(f: &mut Func) {
         if from_x != x || x_block != read_block || x_at > read_at || (read_block == latch && read_at > s) {
             continue;
         }
-        let mut reach = HashSet::default();
+        let mut reach = NumberSet::default();
         let mut todo = vec![head];
         while let Some(b) = todo.pop() {
             if b != read_block && body.contains(&b) && reach.insert(b) {
@@ -15608,7 +15610,7 @@ fn made_where_rare(f: &mut Func) {
     }
     let (_, writes) = counts(f);
     // (the one block that reads each value; none where more do)
-    let mut reader: HashMap<V, Option<B>> = HashMap::default();
+    let mut reader: ByNumber<Option<B>> = Default::default();
     for &b in &f.order {
         for v in f.blocks[b].ins.iter().flat_map(Ins::uses).chain(f.blocks[b].term.uses()) {
             reader.entry(v).and_modify(|r| *r = r.filter(|x| *x == b)).or_insert(Some(b));
@@ -15650,8 +15652,8 @@ fn hoist(f: &mut Func) {
     let small = f.small;
     // (frame places whose address is taken: a store through a pointer may be to them; and the
     // registers that only ever hold a copy of another that's written once)
-    let mut addressed = HashSet::default();
-    let mut copies: HashMap<V, V> = HashMap::default();
+    let mut addressed = NumberSet::default();
+    let mut copies: ByNumber<V> = Default::default();
     // (the blocks the code can get to, which `counts` counts)
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
@@ -15670,21 +15672,21 @@ fn hoist(f: &mut Func) {
         if !f.order.contains(&head) {
             continue;
         }
-        let mut preds: HashMap<B, Vec<B>> = HashMap::default();
+        let mut preds: ByNumber<Vec<B>> = Default::default();
         for &b in &f.order {
             for to in f.blocks[b].term.targets() {
                 preds.entry(to).or_default().push(b);
             }
         }
         // the loop: the blocks on a way back to its head that can only be reached through it
-        let mut around = HashSet::from_iter([head]);
+        let mut around = NumberSet::from_iter([head]);
         let mut todo = vec![f.order[0]];
         while let Some(b) = todo.pop() {
             if around.insert(b) {
                 todo.extend(f.blocks[b].term.targets());
             }
         }
-        let mut body = HashSet::from_iter([head]);
+        let mut body = NumberSet::from_iter([head]);
         let mut todo: Vec<B> = preds[&head].iter().copied().filter(|p| !around.contains(p)).collect();
         while let Some(b) = todo.pop() {
             if body.insert(b) {
@@ -15699,7 +15701,7 @@ fn hoist(f: &mut Func) {
         // what the loop changes
         let mut defined = vec![false; f.wide.len()];
         let (mut calls, mut anywhere) = (false, false);
-        let (mut slots, mut symbols) = (HashSet::default(), HashSet::default());
+        let (mut slots, mut symbols) = (NumberSet::default(), HashSet::default());
         for &b in &body {
             for ins in &f.blocks[b].ins {
                 for d in ins.defs() {
@@ -15788,7 +15790,7 @@ fn hoist(f: &mut Func) {
         // for one if nothing in the loop could stop the program first)
         let safe = math && body.iter().all(|b| f.blocks[*b].ins.iter().all(|ins| ins.pure() || ins.math() || matches!(ins, Ins::Load { .. } | Ins::FLoad { .. } | Ins::Store { .. } | Ins::FStore { .. } | Ins::MemBin { .. })));
         let sure_of = |b: B, f: &Func| {
-            let mut seen = HashSet::from_iter([head]);
+            let mut seen = NumberSet::from_iter([head]);
             let mut todo = vec![head];
             while let Some(x) = todo.pop() {
                 for to in f.blocks[x].term.targets() {
@@ -15833,7 +15835,7 @@ fn hoist(f: &mut Func) {
         }
         // (a number or an address that nothing gone with it is made from goes back, to the start
         // of its block)
-        let used: HashSet<V> = moved.iter().flat_map(Ins::uses).collect();
+        let used: NumberSet = moved.iter().flat_map(Ins::uses).collect();
         let mut back: Vec<(usize, B)> = remade_from.into_iter().filter(|(i, _)| !moved[*i].defs().iter().any(|d| used.contains(d))).collect();
         back.sort();
         for &(i, b) in back.iter().rev() {
@@ -15842,7 +15844,7 @@ fn hoist(f: &mut Func) {
         }
         // (the same long number, wanted in several places, once)
         let mut numbers: HashMap<(i64, bool), V> = HashMap::default();
-        let mut same: HashMap<V, V> = HashMap::default();
+        let mut same: ByNumber<V> = Default::default();
         moved.retain(|ins| match ins {
             Ins::Mov { dst, src: Op::I(c) } if long(ins) => match numbers.get(&(*c, f.wide[*dst])) {
                 Some(first) => {
@@ -15882,7 +15884,7 @@ fn hoist(f: &mut Func) {
             }
             v
         };
-        let mut nulls = HashSet::default();
+        let mut nulls = NumberSet::default();
         let mut zeros = HashSet::default();
         let mut ranges = HashMap::default();
         for ins in &moved {
@@ -16206,7 +16208,7 @@ fn still_read(f: &Func, places: &[(usize, i64, i64)]) -> Vec<Vec<bool>> {
 /// the loop's body is neither. Loops inside others first, so the reads and writes before and after them can go on
 /// out. With `only`, only those places in the frame (and no global), each with the value kept there, whose kind its register
 /// is of (an `f32` as it is: see `singles`). The registers it makes.
-fn promote(f: &mut Func, private: &HashSet<Name>, touched: &(HashMap<String, HashSet<Name>>, HashSet<Name>), only: Option<&HashMap<usize, V>>) -> Vec<V> {
+fn promote(f: &mut Func, private: &HashSet<Name>, touched: &(HashMap<String, HashSet<Name>>, HashSet<Name>), only: Option<&ByNumber<V>>) -> Vec<V> {
     let escaping = escaping_places(f);
     let mut made = Vec::new();
     // (the ways into each block, looked for again only once a loop was changed)
@@ -16224,14 +16226,14 @@ fn promote(f: &mut Func, private: &HashSet<Name>, touched: &(HashMap<String, Has
             }
         }
         // the loop, as in `hoist`
-        let mut around = HashSet::from_iter([head]);
+        let mut around = NumberSet::from_iter([head]);
         let mut todo = vec![f.order[0]];
         while let Some(b) = todo.pop() {
             if around.insert(b) {
                 todo.extend(f.blocks[b].term.targets());
             }
         }
-        let mut body = HashSet::from_iter([head]);
+        let mut body = NumberSet::from_iter([head]);
         let mut todo: Vec<B> = preds[head].iter().copied().filter(|p| !around.contains(p)).collect();
         while let Some(b) = todo.pop() {
             if body.insert(b) {
@@ -16250,7 +16252,7 @@ fn promote(f: &mut Func, private: &HashSet<Name>, touched: &(HashMap<String, Has
         // what it may keep: each with its bytes and whether it's a float, or None if it can't
         let mut kept: HashMap<Kept, Option<(u8, bool)>> = HashMap::default();
         // (and the bytes each read or write of a place in the frame covers)
-        let mut covered: HashMap<usize, Vec<(i64, i64)>> = HashMap::default();
+        let mut covered: ByNumber<Vec<(i64, i64)>> = Default::default();
         let mut note = |k: Kept, how: Option<(u8, bool)>, bytes: i64| {
             if let Kept::Frame(slot, disp) = &k {
                 covered.entry(*slot).or_default().push((*disp, bytes));
@@ -16266,9 +16268,9 @@ fn promote(f: &mut Func, private: &HashSet<Name>, touched: &(HashMap<String, Has
         // (how often each is read or written in the loop, and those written)
         let mut accesses: HashMap<Kept, usize> = HashMap::default();
         let mut stored: HashSet<Kept> = HashSet::default();
-        let mut passed: HashSet<usize> = HashSet::default();
+        let mut passed: NumberSet = Default::default();
         // (places in the frame used some other way: an element at an index, a copy of 16 bytes)
-        let mut other_ways: HashSet<usize> = HashSet::default();
+        let mut other_ways: NumberSet = Default::default();
         let mut touch_other = |addr: &Addr, note: &mut dyn FnMut(Kept, Option<(u8, bool)>, i64)| match &addr.base {
             Base::Symbol(s) => note(Kept::Global(s.clone()), None, 0),
             Base::Slot(slot) => {
@@ -16466,7 +16468,7 @@ fn long(ins: &Ins) -> bool {
 /// qword [m], 0` for 0.0, `mov r11, bits` / `mov [m], r11` for another, with no vector register.
 fn numbers_stored(f: &mut Func) {
     let (reads, writes) = counts(f);
-    let mut numbers: HashMap<V, u64> = HashMap::default();
+    let mut numbers: ByNumber<u64> = Default::default();
     // (the blocks the code can get to: one it can't may give the same register another number)
     for &b in &f.order {
         let block = &f.blocks[b];
@@ -16479,7 +16481,7 @@ fn numbers_stored(f: &mut Func) {
             }
         }
     }
-    let mut stored = HashSet::default();
+    let mut stored = NumberSet::default();
     for &b in &f.order {
         for ins in &mut f.blocks[b].ins {
             if let Ins::FStore { addr, src, single: false } = ins
@@ -16631,7 +16633,7 @@ fn divisible(f: &mut Func) {
         }
     }
     // (the most what's worked out can be where the number is divisible)
-    let mut most: HashMap<V, i64> = HashMap::default();
+    let mut most: ByNumber<i64> = Default::default();
     for b in f.order.clone() {
         let mut i = 0;
         while i < f.blocks[b].ins.len() {
@@ -16730,8 +16732,8 @@ fn divisor_test(d: u32, positive: bool) -> (u32, u32, u32) {
 /// variable, or an int negated.
 fn steps_by_bools(f: &mut Func) {
     let (_, writes) = counts(f);
-    let mut loaded: HashSet<V> = HashSet::default();
-    let mut bools: HashMap<V, V> = HashMap::default();
+    let mut loaded: NumberSet = Default::default();
+    let mut bools: ByNumber<V> = Default::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
         match ins {
             Ins::Load { dst, .. } if writes[*dst] == 1 => {
@@ -16944,9 +16946,9 @@ fn products_apart(f: &mut Func) {
         let product = product.filter(sum);
         let (at, wide, n, k) = product.unwrap_or((usize::MAX, false, usize::MAX, 0));
         // what's made in a round for that round alone: a register of its own in each
-        let mut inside: HashMap<V, u32> = HashMap::default();
-        let mut early: HashSet<V> = HashSet::default();
-        let mut made: HashSet<V> = HashSet::default();
+        let mut inside: ByNumber<u32> = Default::default();
+        let mut early: NumberSet = Default::default();
+        let mut made: NumberSet = Default::default();
         for i in ins {
             for v in i.uses() {
                 *inside.entry(v).or_default() += 1;
@@ -16988,7 +16990,7 @@ fn products_apart(f: &mut Func) {
         };
         for round in 0..4 {
             let mut block = body.clone();
-            let names: HashMap<V, V> = if round == 0 { HashMap::default() } else { own.iter().map(|v| (*v, f.fresh(f.wide[*v], f.unspillable[*v]))).collect() };
+            let names: ByNumber<V> = if round == 0 { Default::default() } else { own.iter().map(|v| (*v, f.fresh(f.wide[*v], f.unspillable[*v]))).collect() };
             for (i, ins) in block.ins.iter_mut().enumerate() {
                 if let Some((step, pointer, by)) = moved {
                     if i == step {
@@ -17144,8 +17146,8 @@ fn leas(f: &mut Func) {
 /// those in one block).
 fn copies_seen_through(f: &mut Func) {
     let (_, mut writes) = counts(f);
-    let mut writers: HashMap<V, HashSet<B>> = HashMap::default();
-    let mut readers: HashMap<V, HashSet<B>> = HashMap::default();
+    let mut writers: ByNumber<NumberSet> = Default::default();
+    let mut readers: ByNumber<NumberSet> = Default::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             ins.defs().into_iter().for_each(|d| { writers.entry(d).or_default().insert(b); });
@@ -17169,10 +17171,10 @@ fn copies_seen_through(f: &mut Func) {
                 continue;
             }
             // each place the code gets to from the copy, and whether `from` may be another value there
-            let none = HashSet::default();
+            let none = NumberSet::default();
             let (given, read) = (writers.get(&from).unwrap_or(&none), readers.get(&to).unwrap_or(&none));
             let mut same = true;
-            let mut seen: HashSet<(B, bool)> = HashSet::default();
+            let mut seen: HashSet<(B, bool)> = Default::default();
             let mut todo = vec![(b, i + 1, false)];
             'ways: while let Some((at, first, mut stale)) = todo.pop() {
                 if first > 0 || given.contains(&at) || read.contains(&at) || at == b {
@@ -17412,7 +17414,7 @@ fn known_tests(f: &mut Func) -> bool {
     }
     // (and a test decided by one further back, on the only way to it: each block on the way
     // reached from one place, and nothing there changing the register)
-    let mut into: HashMap<B, Vec<B>> = HashMap::default();
+    let mut into: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             into.entry(to).or_default().push(b);
@@ -17524,7 +17526,7 @@ fn differences(f: &mut Func) {
 /// out on that way: how many values a queue holds, read to say that it's empty.
 fn worked_out_there(f: &mut Func) {
     let (mut reads, writes) = counts(f);
-    let mut ways: HashMap<B, usize> = HashMap::default();
+    let mut ways: ByNumber<usize> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             *ways.entry(to).or_default() += 1;
@@ -17617,7 +17619,7 @@ fn scaled_indexes(f: &mut Func) {
         }
     }
     // (and one read in other blocks too, `x` written once as well: the same wherever it's read)
-    let mut made: HashMap<V, (V, i64, u32)> = HashMap::default();
+    let mut made: ByNumber<(V, i64, u32)> = Default::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
         let (t, x, times) = match *ins {
             Ins::Bin { op: BinOp::Mul, wide: true, dst, a, b: Op::I(m @ (2 | 4 | 8)) } => (dst, a, m),
@@ -17666,9 +17668,9 @@ fn scaled_indexes(f: &mut Func) {
 /// `movzx`/`movsx` (`(u8)('0' + n)` put in a `u8`); and so where it was just read from memory as one.
 fn narrowed_twice(f: &mut Func) {
     let (_, writes) = counts(f);
-    let mut made: HashMap<V, (bool, u8)> = HashMap::default();
+    let mut made: ByNumber<(bool, u8)> = Default::default();
     // (what's a small number however it's made, as a comparison's 0 or 1: the most it can be)
-    let mut most: HashMap<V, Option<i64>> = HashMap::default();
+    let mut most: ByNumber<Option<i64>> = Default::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             if let Ins::Narrow { signed, size, dst, .. } = ins
@@ -17692,7 +17694,7 @@ fn narrowed_twice(f: &mut Func) {
         }
     }
     for b in f.order.clone() {
-        let mut read: HashMap<V, (bool, u8)> = HashMap::default();
+        let mut read: ByNumber<(bool, u8)> = Default::default();
         for ins in f.blocks[b].ins.iter_mut() {
             if let Ins::Narrow { signed, size, dst, src } = *ins
                 && (made.get(&src) == Some(&(signed, size)) || read.get(&src) == Some(&(signed, size)) || most.get(&src).is_some_and(|m| m.is_some_and(|m| m < 1 << (8 * u32::from(size) - u32::from(signed)))))
@@ -17773,7 +17775,7 @@ fn merge_stores(f: &mut Func) {
 /// `forward_stores`, which leaves such stores where reads were.
 fn dead_stores(f: &mut Func) {
     // (the places in the frame read, or whose address is worked out, anywhere)
-    let mut read: HashSet<usize> = HashSet::default();
+    let mut read: NumberSet = Default::default();
     let mut vector = false;
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
@@ -17884,7 +17886,7 @@ fn dead_stores(f: &mut Func) {
 /// and left): their stores go, and the addresses worked out for them.
 fn write_only(f: &mut Func) {
     let (_, writes) = counts(f);
-    let mut alias: HashMap<V, usize> = HashMap::default();
+    let mut alias: ByNumber<usize> = Default::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
         if let Ins::Lea { dst, addr: Addr { base: Base::Slot(slot), index: None, .. } } = ins
             && writes[*dst] == 1
@@ -17909,7 +17911,7 @@ fn write_only(f: &mut Func) {
         let others = addr.index.iter().map(|(v, _)| *v).chain(src);
         others.into_iter().all(|v| !alias.contains_key(&v)).then_some(slot)
     };
-    let mut read: HashSet<usize> = HashSet::default();
+    let mut read: NumberSet = Default::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             match ins {
@@ -17948,7 +17950,7 @@ fn write_only(f: &mut Func) {
 }
 
 /// Bytes of a place in the frame known to be 0, from each place's start: ranges, apart.
-type Zeros = HashMap<usize, Vec<(i64, i64)>>;
+type Zeros = ByNumber<Vec<(i64, i64)>>;
 
 fn zero_add(zeros: &mut Zeros, slot: usize, lo: i64, hi: i64) {
     let ranges = zeros.entry(slot).or_default();
@@ -17997,7 +17999,7 @@ fn zero_covers(zeros: &Zeros, slot: usize, lo: i64, hi: i64) -> bool {
 fn known_zero(f: &mut Func) {
     let (reads, writes) = counts(f);
     // (the registers that are a place's address: written once, by `lea`)
-    let mut alias: HashMap<V, (usize, i64)> = HashMap::default();
+    let mut alias: ByNumber<(usize, i64)> = Default::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             if let Ins::Lea { dst, addr: Addr { base: Base::Slot(slot), index: None, disp } } = ins
@@ -18030,16 +18032,16 @@ fn known_zero(f: &mut Func) {
             into[to].push(b);
         }
     }
-    let mut at_end: Vec<Option<(Zeros, HashSet<usize>)>> = vec![None; f.blocks.len()];
+    let mut at_end: Vec<Option<(Zeros, NumberSet)>> = vec![None; f.blocks.len()];
     for i in 0..f.order.len() {
         let b = f.order[i];
         let seen: Vec<B> = into[b].iter().copied().filter(|p| at_end[*p].is_some()).collect();
-        let (mut zeros, mut exposed): (Zeros, HashSet<usize>) = if i == 0 || seen.is_empty() {
-            (HashMap::default(), HashSet::default())
+        let (mut zeros, mut exposed): (Zeros, NumberSet) = if i == 0 || seen.is_empty() {
+            (Default::default(), Default::default())
         } else {
             // (what all the ways seen know)
             let (first, mut exposed) = at_end[seen[0]].clone().unwrap();
-            let mut zeros: Zeros = HashMap::default();
+            let mut zeros: Zeros = Default::default();
             for (slot, ranges) in &first {
                 for (lo, hi) in ranges {
                     if seen[1..].iter().all(|p| zero_covers(&at_end[*p].as_ref().unwrap().0, *slot, *lo, *hi)) {
@@ -18054,7 +18056,7 @@ fn known_zero(f: &mut Func) {
             // calls nothing)
             let round: Vec<B> = into[b].iter().copied().filter(|p| at_end[*p].is_none()).collect();
             if !round.is_empty() {
-                let mut body: HashSet<B> = HashSet::from_iter([b]);
+                let mut body: NumberSet = FromIterator::from_iter([b]);
                 let mut todo = round;
                 let mut through = true;
                 while let Some(x) = todo.pop() {
@@ -18112,7 +18114,7 @@ fn known_zero(f: &mut Func) {
         let mut gone = vec![false; f.blocks[b].ins.len()];
         for (k, ins) in f.blocks[b].ins.iter().enumerate() {
             // (a write of what may not be 0: what's known of the bytes it may write goes)
-            let write = |zeros: &mut Zeros, exposed: &HashSet<usize>, addr: &Addr, size: i64| match (place(addr), slot_of(addr)) {
+            let write = |zeros: &mut Zeros, exposed: &NumberSet, addr: &Addr, size: i64| match (place(addr), slot_of(addr)) {
                 (Some((slot, d)), _) => zero_take(zeros, slot, d, d + size),
                 (None, Some(slot)) => {
                     zeros.remove(&slot);
@@ -18327,7 +18329,7 @@ fn low_bytes(f: &mut Func) {
     // block is cleared all the same: writing a byte waits for the register's last value, and
     // those in a loop would each wait for the round before, a chain the processor can't run
     // side by side, as gcc does)
-    let mut sets: HashMap<V, bool> = HashMap::default();
+    let mut sets: ByNumber<bool> = Default::default();
     for &b in &f.order {
         let mut first = true;
         for ins in &f.blocks[b].ins {
@@ -18390,7 +18392,7 @@ fn low_bit(bits: &dyn Fn(V) -> Option<bool>, ins: &Ins) -> Option<bool> {
 }
 
 /// How a test turns out, if whether its register is odd decides it.
-fn parity_decides(bits: &HashMap<V, bool>, cc: Cc, cmp: &Cmp) -> Option<bool> {
+fn parity_decides(bits: &ByNumber<bool>, cc: Cc, cmp: &Cmp) -> Option<bool> {
     match cmp {
         Cmp::Test(x, mask) if mask & 1 == 1 && matches!(cc, Cc::E | Cc::Ne) => {
             // (`x & mask` isn't 0 where x is odd; where it's even, only a mask of 1 says it is)
@@ -18414,7 +18416,7 @@ fn parity_decides(bits: &HashMap<V, bool>, cc: Cc, cmp: &Cmp) -> Option<bool> {
 /// gcc does with Collatz's `3 * n + 1`, which is even: it's halved next, untested). Returns whether
 /// anything changed.
 fn parity(f: &mut Func) -> bool {
-    let mut into: HashMap<B, Vec<B>> = HashMap::default();
+    let mut into: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             into.entry(to).or_default().push(b);
@@ -18423,7 +18425,7 @@ fn parity(f: &mut Func) -> bool {
     let mut changed = false;
     for p in f.order.clone() {
         let Some(&[q]) = into.get(&p).map(Vec::as_slice) else { continue };
-        let mut bits: HashMap<V, bool> = HashMap::default();
+        let mut bits: ByNumber<bool> = Default::default();
         if let Term::Br { cc, cmp, yes, no, .. } = &f.blocks[q].term
             && yes != no
         {
@@ -18536,7 +18538,7 @@ fn float_divisions(f: &mut Func) {
         return;
     }
     // the loops: each one's first block (where a later one jumps back to) and its blocks
-    let at: HashMap<B, usize> = f.order.iter().enumerate().map(|(i, b)| (*b, i)).collect();
+    let at: ByNumber<usize> = f.order.iter().enumerate().map(|(i, b)| (*b, i)).collect();
     let mut into: Vec<Vec<B>> = vec![Vec::new(); f.blocks.len()];
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
@@ -18565,11 +18567,11 @@ fn float_divisions(f: &mut Func) {
         }
     }
     let _ = &at;
-    let mut loops: HashMap<B, HashSet<B>> = HashMap::default();
+    let mut loops: ByNumber<NumberSet> = Default::default();
     for (t, h) in back {
         {
             {
-                let body = loops.entry(h).or_insert_with(|| HashSet::from_iter([h]));
+                let body = loops.entry(h).or_insert_with(|| FromIterator::from_iter([h]));
                 let mut todo = vec![t];
                 while let Some(x) = todo.pop() {
                     if body.insert(x) {
@@ -18783,7 +18785,7 @@ fn same_blocks(f: &mut Func) {
     }
     loop {
         let mut first: HashMap<Name, B> = HashMap::default();
-        let mut instead: HashMap<B, B> = HashMap::default();
+        let mut instead: ByNumber<B> = Default::default();
         for &b in &f.order[1..] {
             let block = &f.blocks[b];
             if matches!(block.term, Term::Open) {
@@ -19079,9 +19081,9 @@ fn tail_call(f: &Func, windows: bool, bare: bool, b: B) -> bool {
 /// The places in the frame whose address a pointer may hold: a write through a pointer may be to
 /// them. An address only compared or worked with (the check that two arrays don't overlap, before
 /// a loop copies one to the other a vector at a time) isn't one.
-fn escaping_places(f: &Func) -> HashSet<usize> {
+fn escaping_places(f: &Func) -> NumberSet {
     // the registers made from a place's address: it, moved, or with something added
-    let mut from: HashMap<V, usize> = HashMap::default();
+    let mut from: ByNumber<usize> = Default::default();
     loop {
         let before = from.len();
         for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
@@ -19098,7 +19100,7 @@ fn escaping_places(f: &Func) -> HashSet<usize> {
             break;
         }
     }
-    let mut escaping = HashSet::default();
+    let mut escaping = NumberSet::default();
     for block in f.order.iter().map(|b| &f.blocks[*b]) {
         for ins in &block.ins {
             let worked_with = match ins {
@@ -19168,7 +19170,7 @@ enum Known {
 
 /// The number `op` is, if it's a register that holds one all along (`numbers`): two divisions by one number each load their
 /// multiplier.
-fn number_in(numbers: &HashMap<V, i64>, op: Op) -> Op {
+fn number_in(numbers: &ByNumber<i64>, op: Op) -> Op {
     match op {
         Op::R(v) => numbers.get(&v).map_or(op, |c| Op::I(*c)),
         Op::I(_) => op,
@@ -19207,7 +19209,7 @@ fn reuse(f: &mut Func) {
     let addressed = escaping_places(f);
     let alone = own::alone(f);
     // the numbers some values are (each written once)
-    let mut numbers: HashMap<V, i64> = HashMap::default();
+    let mut numbers: ByNumber<i64> = Default::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             if let Ins::Mov { dst, src: Op::I(c) } = ins
@@ -19220,8 +19222,8 @@ fn reuse(f: &mut Func) {
     // the floats read by nothing but divisions by one number, two or more of them (and where they're
     // changed: `sum += x`): known across any
     // call, the quotient takes no register its dividend didn't (`sum / N` printed, then returned)
-    let mut others: HashSet<V> = HashSet::default();
-    let mut float_numbers: HashMap<V, u64> = HashMap::default();
+    let mut others: NumberSet = Default::default();
+    let mut float_numbers: ByNumber<u64> = Default::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
         if let Ins::FConst { dst, bits } = ins
             && writes[*dst] == 1
@@ -19241,13 +19243,13 @@ fn reuse(f: &mut Func) {
         }
     }
     others.extend(f.order.iter().flat_map(|b| f.blocks[*b].term.uses()));
-    let by_one: HashMap<V, usize> = divided.keys().fold(HashMap::default(), |mut m, (a, ..)| {
+    let by_one: ByNumber<usize> = divided.keys().fold(Default::default(), |mut m, (a, ..)| {
         *m.entry(*a).or_default() += 1;
         m
     });
     divided.retain(|(a, ..), n| *n > 1 && by_one[a] == 1 && !others.contains(a));
     // the values that stand for others: each is read in the other's place
-    let mut stands: HashMap<V, V> = HashMap::default();
+    let mut stands: ByNumber<V> = Default::default();
     let mut into = vec![Vec::new(); f.blocks.len()];
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
@@ -19282,7 +19284,7 @@ fn reuse(f: &mut Func) {
                 let round: Vec<B> = ways.iter().copied().filter(|p| at_end[*p].is_none()).collect();
                 // the loop: the blocks that get to a way round without going through this one
                 // (none can be got to from where the function starts but through it)
-                let mut body: HashSet<B> = HashSet::from_iter([b]);
+                let mut body: NumberSet = FromIterator::from_iter([b]);
                 let mut todo = round;
                 let mut through = true;
                 while let Some(x) = todo.pop() {
@@ -19297,7 +19299,7 @@ fn reuse(f: &mut Func) {
                 if !through {
                     Vec::new()
                 } else {
-                    let mut written: HashSet<V> = HashSet::default();
+                    let mut written: NumberSet = Default::default();
                     let mut memory = false;
                     for x in &body {
                         for ins in &f.blocks[*x].ins {
@@ -19533,7 +19535,7 @@ fn sines_and_cosines(f: &mut Func) -> bool {
     let once = |v: V| writes.get(v).is_some_and(|n| *n == 1);
     for b in f.order.clone() {
         // (the blocks that can only be got to through this one)
-        let mut around = HashSet::from_iter([b]);
+        let mut around = NumberSet::from_iter([b]);
         let mut todo = if b == f.order[0] { Vec::new() } else { vec![f.order[0]] };
         while let Some(x) = todo.pop() {
             if around.insert(x) {
@@ -19596,7 +19598,7 @@ fn sines_and_cosines(f: &mut Func) -> bool {
 /// `compare`, which reads `value`, reading it from memory instead (it's `size` bytes there,
 /// sign-extended if `signed`); returns whether it could. (`short` has the values that are one or two
 /// bytes read from memory too: how many, and whether sign-extended.)
-fn fuse_compare(cc: Cc, wide: bool, compare: &mut Cmp, value: V, addr: &Addr, size: u8, signed: bool, short: &HashMap<V, (u8, bool)>) -> bool {
+fn fuse_compare(cc: Cc, wide: bool, compare: &mut Cmp, value: V, addr: &Addr, size: u8, signed: bool, short: &ByNumber<(u8, bool)>) -> bool {
     let compared = if wide { 8 } else { 4 };
     let whole = size >= 4 && size >= compared;
     match *compare {
@@ -19724,8 +19726,8 @@ fn fuse(f: &mut Func) {
     let once = |v: V| reads[v] == 1 && writes[v] == 1;
     // (an address and an index times 2, 4 or 8, added up only to read or write there: `[rcx+rax*4]`, for which the
     // address goes in a register, see `leas`)
-    let mut scaled: HashSet<V> = HashSet::default();
-    let mut based: HashMap<V, u32> = HashMap::default();
+    let mut scaled: NumberSet = Default::default();
+    let mut based: ByNumber<u32> = Default::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
         match ins {
             Ins::Shift { left: true, wide: true, dst, count: Op::I(1..=3), .. } | Ins::Bin { op: BinOp::Mul, wide: true, dst, b: Op::I(2 | 4 | 8), .. } if once(*dst) => drop(scaled.insert(*dst)),
@@ -19738,7 +19740,7 @@ fn fuse(f: &mut Func) {
         }
     }
     let place = |v: V| writes[v] == 1 && based.get(&v) == Some(&(reads[v] as u32));
-    let short: HashMap<V, (u8, bool)> = f
+    let short: ByNumber<(u8, bool)> = f
         .order
         .iter()
         .flat_map(|b| &f.blocks[*b].ins)
@@ -20493,7 +20495,7 @@ impl Graph {
             appear.retain(|v| !std::mem::replace(&mut seen[*v], true));
             // (the ones never given a value are the parameters: before all others)
             let mut again: Vec<V> = stack.iter().copied().filter(|v| !f.float[*v]).collect();
-            let placed: HashSet<V> = stack.iter().copied().filter(|v| f.float[*v]).collect();
+            let placed: NumberSet = stack.iter().copied().filter(|v| f.float[*v]).collect();
             again.extend(appear.iter().rev().filter(|v| placed.contains(v)));
             again.extend(stack.iter().copied().filter(|v| f.float[*v] && !seen[*v]));
             let (other, other_saved, spilled) = choose(again);
@@ -20810,7 +20812,7 @@ fn around_slow_calls(f: &mut Func, only: Option<&[V]>) -> Vec<usize> {
             }
         });
     }
-    let chosen: HashMap<V, usize> = (0..n)
+    let chosen: ByNumber<usize> = (0..n)
         .filter(|v| rare[*v] && !other[*v] && !f.float[*v] && only.is_none_or(|only| only.contains(v)))
         .map(|v| {
             f.slots.push(8);
@@ -20871,7 +20873,7 @@ fn slots_named(f: &Func) -> Vec<bool> {
 
 /// What `around_slow_calls` writes before a call and reads back after it, in its places `around`, stays in its register
 /// `reg` where the call doesn't change that one.
-fn saved_for_nothing(f: &mut Func, reg: &[u8], around: &HashSet<usize>, os: Os) {
+fn saved_for_nothing(f: &mut Func, reg: &[u8], around: &NumberSet, os: Os) {
     if around.is_empty() {
         return;
     }
@@ -20905,7 +20907,7 @@ fn saved_for_nothing(f: &mut Func, reg: &[u8], around: &HashSet<usize>, os: Os) 
 /// What's read from its place in the frame (one of `places`, see `spill`) while a register still
 /// holds it, just written there or just read: from the register instead, which is shorter, and at once.
 /// Done once each value has its register `reg`: nothing is kept in one any longer than it was.
-fn held_already(f: &mut Func, reg: &[u8], places: &HashSet<usize>) {
+fn held_already(f: &mut Func, reg: &[u8], places: &NumberSet) {
     if places.is_empty() {
         return;
     }
@@ -20968,16 +20970,16 @@ fn held_already(f: &mut Func, reg: &[u8], places: &HashSet<usize>) {
 
 /// A machine register for each virtual register of `f` (which changes: what's never read goes,
 /// and what gets no register is kept in the frame).
-fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, HashSet<B>> {
+fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, NumberSet> {
     // (the places `around_slow_calls` made: see `saved_for_nothing`)
-    let mut around: HashSet<usize> = HashSet::default();
+    let mut around: NumberSet = Default::default();
     if !f.small {
         around.extend(around_slow_calls(f, None));
     }
     // (the registers `promote` made: one kept in the frame after all stays there)
-    let mut made: HashSet<V> = HashSet::default();
+    let mut made: NumberSet = Default::default();
     // (the places in the frame values are kept in: nothing else is there, and no pointer is to one)
-    let mut places: HashSet<usize> = HashSet::default();
+    let mut places: NumberSet = Default::default();
     tidy(f);
     f.renumber();
     for _ in 0..64 {
@@ -21011,7 +21013,7 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, HashSet<B>> {
                 // (a value kept in the frame for want of registers somewhere in the function is
                 // still kept in a register in each loop that uses it, read before the loop and
                 // written back after: it's in the frame only where registers run short)
-                let fresh: HashMap<usize, V> = kept_at.into_iter().filter(|(_, v)| !made.contains(v)).collect();
+                let fresh: ByNumber<V> = kept_at.into_iter().filter(|(_, v)| !made.contains(v)).collect();
                 if !fresh.is_empty() {
                     made.extend(promote(f, &HashSet::default(), &(HashMap::default(), HashSet::default()), Some(&fresh)));
                     merge_copies(f);
@@ -21072,7 +21074,7 @@ fn unclean(f: &Func) -> Vec<bool> {
     let mut unclean = vec![false; f.wide.len()];
     // (64-bit numbers below 2^32 by how they're made: `hash >> 52`)
     let (_, writes) = counts(f);
-    let low: HashSet<V> = f
+    let low: NumberSet = f
         .order
         .iter()
         .flat_map(|b| &f.blocks[*b].ins)
@@ -24472,7 +24474,7 @@ impl Emit<'_, '_, '_> {
         // (a loop's first block starts at a multiple of 16 bytes, for the faster code: the
         // processor fetches and caches instructions by 16 and 32 bytes, and a short loop across
         // such a line takes more rounds of it, as gcc and clang do)
-        let at: HashMap<B, usize> = f.order.iter().enumerate().map(|(i, b)| (*b, i)).collect();
+        let at: ByNumber<usize> = f.order.iter().enumerate().map(|(i, b)| (*b, i)).collect();
         let mut heads = vec![false; f.blocks.len()];
         // (a block out of the way that goes back to where it's from makes no loop)
         if !f.cold {
@@ -24662,7 +24664,7 @@ enum Step {
 struct Usual {
     steps: Vec<Step>,
     /// the loop's blocks, and those outside that go to its first
-    body: HashSet<B>,
+    body: NumberSet,
     outside: Vec<B>,
     /// the last block
     last: B,
@@ -24671,21 +24673,21 @@ struct Usual {
 /// The usual way round the loop whose first block is `head`, if there's one of steps two rounds of
 /// which can be mixed: they only work values out, or read memory that nothing on the way writes.
 fn usual_way(f: &Func, head: B) -> Option<Usual> {
-    let mut preds: HashMap<B, Vec<B>> = HashMap::default();
+    let mut preds: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             preds.entry(to).or_default().push(b);
         }
     }
     // (as `hoist` finds a loop)
-    let mut around = HashSet::from_iter([head]);
+    let mut around = NumberSet::from_iter([head]);
     let mut todo = vec![f.order[0]];
     while let Some(b) = todo.pop() {
         if around.insert(b) {
             todo.extend(f.blocks[b].term.targets());
         }
     }
-    let mut body = HashSet::from_iter([head]);
+    let mut body = NumberSet::from_iter([head]);
     let mut todo: Vec<B> = preds.get(&head)?.iter().copied().filter(|p| !around.contains(p)).collect();
     while let Some(b) = todo.pop() {
         if body.insert(b) {
@@ -24713,7 +24715,7 @@ fn usual_way(f: &Func, head: B) -> Option<Usual> {
         _ => None,
     };
     let mut steps = Vec::new();
-    let mut starts: HashMap<B, usize> = HashMap::default();
+    let mut starts: ByNumber<usize> = Default::default();
     let mut left: Vec<(usize, B)> = Vec::new();
     let mut b = head;
     loop {
@@ -24783,8 +24785,8 @@ fn usual_way(f: &Func, head: B) -> Option<Usual> {
 /// works out is kept until both are done.
 ///
 /// The blocks of the loops it did so are given: what's left of them as they were.
-fn two_rounds(f: &mut Func, without: &HashSet<B>) -> HashSet<B> {
-    let mut paired = HashSet::default();
+fn two_rounds(f: &mut Func, without: &NumberSet) -> NumberSet {
+    let mut paired = NumberSet::default();
     if f.small {
         return paired;
     }
@@ -24819,7 +24821,7 @@ fn exponents(f: &mut Func) {
         if !ins.iter().any(|i| matches!(i, Ins::FExponent { .. })) {
             continue;
         }
-        let mut made: HashMap<V, usize> = HashMap::default();
+        let mut made: ByNumber<usize> = Default::default();
         for (at, i) in ins.iter().enumerate() {
             made.extend(i.defs().into_iter().filter(|d| writes[*d] == 1).map(|d| (d, at)));
         }
@@ -24943,10 +24945,10 @@ fn parked(f: &mut Func, quick: impl Fn(&str) -> bool) -> bool {
 /// A first stage's last step, `up = h + (l + e); if h + (l - e) >= up { return up; }`, where it isn't worked out
 /// for two rounds at once: `h + l`, one addition sooner for what waits for the result. It lies between the two
 /// sums, which are the same double, so it is that double.
-fn sooner_sums(f: &mut Func, paired: &HashSet<B>) {
+fn sooner_sums(f: &mut Func, paired: &NumberSet) {
     let (_, writes) = counts(f);
-    let mut made: HashMap<V, Ins> = HashMap::default();
-    let mut from: HashMap<B, u32> = HashMap::default();
+    let mut made: ByNumber<Ins> = Default::default();
+    let mut from: ByNumber<u32> = Default::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             made.extend(ins.defs().into_iter().filter(|d| writes[*d] == 1).map(|d| (d, ins.clone())));
@@ -24986,12 +24988,12 @@ fn sooner_sums(f: &mut Func, paired: &HashSet<B>) {
 /// multiplication and an addition. In whole numbers it takes fewer instructions but comes later: z after those
 /// two, then its bits to a general register, three steps and back. The test of z's bits stays, and nothing
 /// waits for it. The double is the same: the test said that the sum rounds to it however it's worked out.
-fn soon_rounded(f: &mut Func, paired: &HashSet<B>, fused: bool) {
+fn soon_rounded(f: &mut Func, paired: &NumberSet, fused: bool) {
     if f.small {
         return;
     }
     let (_, writes) = counts(f);
-    let mut made: HashMap<V, (B, usize)> = HashMap::default();
+    let mut made: ByNumber<(B, usize)> = Default::default();
     for &b in &f.order {
         for (at, ins) in f.blocks[b].ins.iter().enumerate() {
             made.extend(ins.defs().into_iter().filter(|d| writes[*d] == 1).map(|d| (d, (b, at))));
@@ -25093,13 +25095,13 @@ fn soon_rounded(f: &mut Func, paired: &HashSet<B>, fused: bool) {
 /// The two rounds' steps, renamed: each register is written once.
 struct Rounds {
     /// the step (its place in the round, and which round) that gives each register its value
-    made: HashMap<V, (usize, usize)>,
+    made: ByNumber<(usize, usize)>,
     /// the registers that hold a number
-    numbers: HashMap<V, u64>,
+    numbers: ByNumber<u64>,
     /// the register of each step done for both rounds at once
-    done: HashMap<usize, V>,
+    done: ByNumber<V>,
     /// the second double of a pair, on its own, and two on their own as a pair
-    seconds: HashMap<V, V>,
+    seconds: ByNumber<V>,
     both: HashMap<(V, V), V>,
     /// what's worked out once, before the loop
     before: Vec<Ins>,
@@ -25187,8 +25189,8 @@ fn pair_rounds(f: &mut Func, head: B, usual: Usual) {
     let n = steps.len();
     let (_, writes) = counts(f);
     // the numbers, and the registers that hold one of the math library's tables' address
-    let mut numbers = HashMap::default();
-    let mut tables: HashSet<V> = HashSet::default();
+    let mut numbers = ByNumber::default();
+    let mut tables: NumberSet = Default::default();
     let table = |symbol: &str| symbol.contains("__sf_g___sf_");
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
@@ -25227,8 +25229,8 @@ fn pair_rounds(f: &mut Func, head: B, usual: Usual) {
     let free: Vec<bool> = steps.iter().map(|step| !matches!(step, Step::Do(Ins::Load { addr, .. } | Ins::FLoad { addr, .. }) if !in_table(addr))).collect();
 
     // the two rounds' steps, each register written once
-    let mut names: HashMap<V, V> = HashMap::default();
-    let mut rounds = Rounds { made: HashMap::default(), numbers, done: HashMap::default(), seconds: HashMap::default(), both: HashMap::default(), before: Vec::new(), ins: Vec::new() };
+    let mut names: ByNumber<V> = Default::default();
+    let mut rounds = Rounds { made: Default::default(), numbers, done: Default::default(), seconds: Default::default(), both: Default::default(), before: Vec::new(), ins: Vec::new() };
     let mut all: Vec<Option<Step>> = Vec::with_capacity(2 * n);
     let mut originals: Vec<V> = Vec::new();
     for round in 0..2 {
@@ -25345,7 +25347,7 @@ fn pair_rounds(f: &mut Func, head: B, usual: Usual) {
     // in an order that has each after what it waits for, else as they were
     let live = has_live(f, usual.last);
     let unit = |i: usize| if together[i % n] { i % n } else { i };
-    let mut ways: Vec<HashSet<usize>> = vec![HashSet::default(); 2 * n];
+    let mut ways: Vec<NumberSet> = vec![Default::default(); 2 * n];
     let mut left = vec![0usize; 2 * n];
     for (i, list) in waits.iter().enumerate() {
         for &w in list {
@@ -25503,7 +25505,7 @@ fn pair_rounds(f: &mut Func, head: B, usual: Usual) {
         _ => None,
     };
     let copy = |f: &Func, dst: V, src: V| if f.float[dst] { Ins::FMov { dst, src } } else { Ins::Mov { dst, src: Op::R(src) } };
-    let over: HashSet<V> = kept.iter().map(|(v, _)| *v).collect();
+    let over: NumberSet = kept.iter().map(|(v, _)| *v).collect();
     let tested: Vec<V> = last.iter().flat_map(|(_, _, cmp)| {
         let mut uses = Few::new();
         cmp.uses(&mut uses);
@@ -25897,7 +25899,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], re
     }
     // (two rounds of a loop at once, if the registers they need are there)
     let alone = f.clone();
-    let mut without: HashSet<B> = HashSet::default();
+    let mut without: NumberSet = Default::default();
     let reg = loop {
         let mut paired = Default::default();
         if together {

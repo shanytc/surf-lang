@@ -15,7 +15,7 @@ fn number_only(f: &Func, b: B) -> Option<(V, i64, B)> {
 /// See the top of this file. Whether any choice was found.
 pub(super) fn two_numbers(f: &mut Func) -> bool {
     let mut changed = false;
-    let mut ways: HashMap<B, usize> = HashMap::default();
+    let mut ways: ByNumber<usize> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             *ways.entry(to).or_default() += 1;

@@ -74,7 +74,7 @@ fn always_through(f: &Func, by: B, to: B) -> bool {
     if start == by {
         return true;
     }
-    let mut seen = HashSet::from_iter([start]);
+    let mut seen = NumberSet::from_iter([start]);
     let mut todo = vec![start];
     while let Some(b) = todo.pop() {
         if b == to {
@@ -141,12 +141,12 @@ fn asked(f: &Func, head: B, i: V, end: Op, wide: bool, whole: &[(V, i64)]) -> Op
         }
         needed.sort();
         // (how many reads each register's value took, one after the other, and the most it can be if that's known)
-        let mut reads: HashMap<V, usize> = HashMap::default();
-        let mut most: HashMap<V, i64> = HashMap::default();
+        let mut reads: ByNumber<usize> = Default::default();
+        let mut most: ByNumber<i64> = Default::default();
         // (and the addresses made of one that stays the same and such a number: that, and the most it is)
-        let mut places: HashMap<V, (V, i64)> = HashMap::default();
+        let mut places: ByNumber<(V, i64)> = Default::default();
         // (the registers that hold the counter, as 64 bits say)
-        let mut counter: HashSet<V> = HashSet::from_iter([i]);
+        let mut counter: NumberSet = FromIterator::from_iter([i]);
         let mut again = Vec::new();
         for &at in &needed {
             let mut one = ins[at].clone();
@@ -220,7 +220,7 @@ fn asked(f: &Func, head: B, i: V, end: Op, wide: bool, whole: &[(V, i64)]) -> Op
 }
 
 /// `addr` as it is `AHEAD` rounds on, if all it reads of the counter is an index. Whether it is.
-fn further(addr: &mut Addr, counter: &HashSet<V>) -> bool {
+fn further(addr: &mut Addr, counter: &NumberSet) -> bool {
     if matches!(addr.base, Base::Reg(b) if counter.contains(&b)) {
         return false;
     }
@@ -249,7 +249,7 @@ fn ask(f: &mut Func, head: B, i: V, end: Op, wide: bool, out: B, asked: Asked) {
             Op::R(limit)
         }
     };
-    let mut names: HashMap<V, V> = HashMap::default();
+    let mut names: ByNumber<V> = Default::default();
     let mut ins = Vec::new();
     for mut one in asked.ins {
         one.uses_mut().into_iter().for_each(|u| *u = names.get(u).copied().unwrap_or(*u));

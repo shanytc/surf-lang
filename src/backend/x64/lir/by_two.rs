@@ -68,7 +68,7 @@ fn times(ins: &Ins, v: V) -> usize {
     ins.uses().iter().filter(|u| **u == v).count()
 }
 
-fn found(f: &Func, b: B, (reads, writes): (&[u32], &[u32]), left: &HashSet<V>) -> Option<Loop> {
+fn found(f: &Func, b: B, (reads, writes): (&[u32], &[u32]), left: &NumberSet) -> Option<Loop> {
     let block = &f.blocks[b];
     let Term::Br { cc: Cc::L, wide, cmp: Cmp::Regs(counter, bound), yes, no } = &block.term else { return None };
     let (counter, wide, out) = (*counter, *wide, *no);
@@ -106,7 +106,7 @@ fn found(f: &Func, b: B, (reads, writes): (&[u32], &[u32]), left: &HashSet<V>) -
     }
     // (a round that waits for the last one's product, or for more than one step from it, gains nothing: how much later each round is
     // done than the one before, once they're all waiting. A copy is no step)
-    let mut ready: HashMap<V, u32> = HashMap::default();
+    let mut ready: ByNumber<u32> = Default::default();
     let mut done = [0; 2];
     for round in 0..2 * WAITING {
         for ins in &block.ins {
@@ -169,11 +169,11 @@ fn renamed(f: &Func, ins: &[Ins], stays: &dyn Fn(V) -> bool) -> Option<Vec<Ins>>
         Ins::Mov { dst, src: Op::R(src) } if f.wide[*dst] == f.wide[*src] && !f.float[*dst] && !stays(*dst) => Some((*dst, *src)),
         _ => None,
     };
-    let handed: HashSet<V> = ins.iter().filter_map(copy).map(|(dst, _)| dst).filter(|dst| ins.iter().all(|one| !one.writes(*dst) || copy(one).is_some())).collect();
+    let handed: NumberSet = ins.iter().filter_map(copy).map(|(dst, _)| dst).filter(|dst| ins.iter().all(|one| !one.writes(*dst) || copy(one).is_some())).collect();
     if handed.is_empty() {
         return None;
     }
-    let mut at: HashMap<V, V> = HashMap::default();
+    let mut at: ByNumber<V> = Default::default();
     let mut out = Vec::new();
     for one in ins {
         if let Some((dst, src)) = copy(one).filter(|(dst, _)| handed.contains(dst)) {
@@ -201,7 +201,7 @@ fn renamed(f: &Func, ins: &[Ins], stays: &dyn Fn(V) -> bool) -> Option<Vec<Ins>>
 /// See the top of this file.
 pub(super) fn by_two(f: &mut Func) {
     // (what a loop in vector registers leaves is a few rounds)
-    let mut left: HashSet<V> = f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter_map(|ins| if let Ins::Vector(k) = ins { Some([k.counter, k.counter_out]) } else { None }).flatten().collect();
+    let mut left: NumberSet = f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter_map(|ins| if let Ins::Vector(k) = ins { Some([k.counter, k.counter_out]) } else { None }).flatten().collect();
     // (and it goes on from a copy of the counter)
     loop {
         let more: Vec<V> = f
@@ -224,8 +224,8 @@ pub(super) fn by_two(f: &mut Func) {
         let ins = f.blocks[b].ins.clone();
 
         // what's made in a round for that round alone has a register of its own in the second
-        let mut names: HashMap<V, V> = HashMap::default();
-        let mut early: HashSet<V> = HashSet::default();
+        let mut names: ByNumber<V> = Default::default();
+        let mut early: NumberSet = Default::default();
         for (i, one) in ins.iter().enumerate() {
             early.extend(one.uses().iter().filter(|v| !ins[..i].iter().any(|before| before.writes(**v))));
         }

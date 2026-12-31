@@ -4,8 +4,8 @@
 use super::*;
 
 /// The blocks of the loop entered through `head`, and those outside it that go there.
-pub(super) fn loop_at(f: &Func, head: B) -> (HashSet<B>, Vec<B>) {
-    let mut preds: HashMap<B, Vec<B>> = HashMap::default();
+pub(super) fn loop_at(f: &Func, head: B) -> (NumberSet, Vec<B>) {
+    let mut preds: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             let from = preds.entry(to).or_default();
@@ -15,14 +15,14 @@ pub(super) fn loop_at(f: &Func, head: B) -> (HashSet<B>, Vec<B>) {
         }
     }
     // (what the code gets to without going through `head`)
-    let mut around = HashSet::from_iter([head]);
+    let mut around = NumberSet::from_iter([head]);
     let mut todo = vec![f.order[0]];
     while let Some(b) = todo.pop() {
         if around.insert(b) {
             todo.extend(f.blocks[b].term.targets());
         }
     }
-    let mut body = HashSet::from_iter([head]);
+    let mut body = NumberSet::from_iter([head]);
     let into = preds.get(&head).cloned().unwrap_or_default();
     let mut todo: Vec<B> = into.iter().copied().filter(|p| !around.contains(p)).collect();
     while let Some(b) = todo.pop() {
@@ -51,8 +51,8 @@ pub(super) fn walks(f: &mut Func) {
         }
         let (_, writes) = counts(f);
         // what the loop changes, and where; and what's read outside it
-        let mut defs: HashMap<V, Vec<(B, usize)>> = HashMap::default();
-        let mut elsewhere: HashSet<V> = HashSet::default();
+        let mut defs: ByNumber<Vec<(B, usize)>> = Default::default();
+        let mut elsewhere: NumberSet = Default::default();
         for &b in &f.order {
             if !body.contains(&b) {
                 f.blocks[b].ins.iter().for_each(|ins| elsewhere.extend(ins.uses()));
@@ -77,7 +77,7 @@ pub(super) fn walks(f: &mut Func) {
         // with it, `at` in `for v { for k in 0..counts[v] { a[at] = v; at += 1; } }`)
         if !found.is_empty() {
             let live_out = liveness(f);
-            let after: HashSet<B> = body.iter().flat_map(|b| f.blocks[*b].term.targets()).filter(|to| !body.contains(to)).collect();
+            let after: NumberSet = body.iter().flat_map(|b| f.blocks[*b].term.targets()).filter(|to| !body.contains(to)).collect();
             let after: Vec<Bits> = after.into_iter().map(|b| abreast::live_in(f, &live_out, b)).collect();
             found.retain(|(v, ..)| !after.iter().any(|live| has(live, *v)));
         }
@@ -221,7 +221,7 @@ const FEW: usize = 4;
 /// processor, and a jump guessed wrong costs some fifteen cycles; this costs one or two, always.
 pub(super) fn sums_without_jumps(f: &mut Func) {
     let (reads, writes) = counts(f);
-    let mut inside: HashSet<B> = HashSet::default();
+    let mut inside: NumberSet = Default::default();
     for head in f.heads.clone() {
         if f.order.contains(&head) && head != f.order[0] {
             let (body, outside) = loop_at(f, head);
@@ -230,7 +230,7 @@ pub(super) fn sums_without_jumps(f: &mut Func) {
             }
         }
     }
-    let mut into: HashMap<B, usize> = HashMap::default();
+    let mut into: ByNumber<usize> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             *into.entry(to).or_default() += 1;

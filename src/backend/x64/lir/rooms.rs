@@ -23,7 +23,7 @@ pub(super) fn room_known(f: &mut Func) -> bool {
     if !f.order.iter().any(|&b| grows(b, f)) {
         return false;
     }
-    let mut into: HashMap<B, Vec<B>> = HashMap::default();
+    let mut into: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             into.entry(to).or_default().push(b);
@@ -53,7 +53,7 @@ pub(super) fn room_known(f: &mut Func) -> bool {
 
 /// Whether, on every way to instruction `end` of block `b`, where a queue is as `state` says, it was asked whether it's
 /// empty, and holds fewer now than then.
-fn fewer(f: &Func, into: &HashMap<B, Vec<B>>, b: B, end: usize, state: State) -> bool {
+fn fewer(f: &Func, into: &ByNumber<Vec<B>>, b: B, end: usize, state: State) -> bool {
     let mut seen: HashSet<(B, State)> = HashSet::default();
     let mut left = vec![(b, end, state)];
     while let Some((b, end, mut s)) = left.pop() {

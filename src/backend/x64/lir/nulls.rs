@@ -23,7 +23,7 @@ const FACTS: usize = 5;
 
 /// The registers whose tests are asked about and those they're made from, by number.
 struct Asked {
-    place: HashMap<V, usize>,
+    place: ByNumber<usize>,
     words: usize,
 }
 
@@ -170,7 +170,7 @@ fn past(ins: &Ins) -> Option<(V, V)> {
 /// itself; and a block with nothing in it but such a test is gone past on each way to it that decides it. Whether any did.
 pub(super) fn known(f: &mut Func) -> bool {
     let mut changed = false;
-    let mut asked = Asked { place: HashMap::default(), words: 0 };
+    let mut asked = Asked { place: Default::default(), words: 0 };
     for b in f.order.clone() {
         let Term::Br { cc, wide, cmp, yes, no } = &f.blocks[b].term else { continue };
         if let Cmp::Regs(a, Op::R(other)) = cmp

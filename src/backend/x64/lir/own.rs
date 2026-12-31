@@ -11,12 +11,12 @@ use super::*;
 
 /// The blocks of a loop, and those outside it that lead to its head.
 pub(super) struct Loop {
-    pub body: HashSet<B>,
+    pub body: NumberSet,
     pub outside: Vec<B>,
 }
 
-pub(super) fn preds(f: &Func) -> HashMap<B, Vec<B>> {
-    let mut preds: HashMap<B, Vec<B>> = HashMap::default();
+pub(super) fn preds(f: &Func) -> ByNumber<Vec<B>> {
+    let mut preds: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             preds.entry(to).or_default().push(b);
@@ -26,11 +26,11 @@ pub(super) fn preds(f: &Func) -> HashMap<B, Vec<B>> {
 }
 
 /// The loop that's entered through `head`, if it's one (see `hoist`).
-pub(super) fn loop_at(f: &Func, head: B, preds: &HashMap<B, Vec<B>>) -> Option<Loop> {
+pub(super) fn loop_at(f: &Func, head: B, preds: &ByNumber<Vec<B>>) -> Option<Loop> {
     if !f.order.contains(&head) {
         return None;
     }
-    let mut around = HashSet::from_iter([head]);
+    let mut around = NumberSet::from_iter([head]);
     let mut todo = vec![f.order[0]];
     while let Some(b) = todo.pop() {
         if around.insert(b) {
@@ -38,7 +38,7 @@ pub(super) fn loop_at(f: &Func, head: B, preds: &HashMap<B, Vec<B>>) -> Option<L
         }
     }
     let before = preds.get(&head);
-    let mut body = HashSet::from_iter([head]);
+    let mut body = NumberSet::from_iter([head]);
     let mut todo: Vec<B> = before.into_iter().flatten().copied().filter(|p| !around.contains(p)).collect();
     while let Some(b) = todo.pop() {
         if body.insert(b) {
@@ -78,7 +78,7 @@ type How = (u8, bool);
 
 /// What a loop does with a place's fields: each with its how, whether it's written, and in how many places of the
 /// code that aren't rare.
-fn fields(f: &Func, body: &HashSet<B>, names: &HashSet<V>) -> Option<Vec<(i64, How, bool, usize)>> {
+fn fields(f: &Func, body: &NumberSet, names: &NumberSet) -> Option<Vec<(i64, How, bool, usize)>> {
     let mut found: HashMap<i64, (How, bool, usize)> = HashMap::default();
     let mine = |addr: &Addr| matches!(addr.base, Base::Reg(v) if names.contains(&v));
     for &b in body {
@@ -133,7 +133,7 @@ fn fields(f: &Func, body: &HashSet<B>, names: &HashSet<V>) -> Option<Vec<(i64, H
 
 /// Whether a loop reads and writes the place's fields often enough for its calls: what's in a register through a call
 /// is in one the function saves, or is written before the call and read after it, which is what it cost where it was.
-fn worth(f: &Func, body: &HashSet<B>, names: &HashSet<V>) -> bool {
+fn worth(f: &Func, body: &NumberSet, names: &NumberSet) -> bool {
     let (mut used, mut calls) = (0, 0);
     for &b in body {
         let block = &f.blocks[b];
@@ -154,7 +154,7 @@ fn worth(f: &Func, body: &HashSet<B>, names: &HashSet<V>) -> bool {
 }
 
 /// Whether nothing but registers `names` can have the address in them, in what `reaching` runs.
-fn unseen(f: &Func, reaching: &HashSet<B>, names: &HashSet<V>) -> bool {
+fn unseen(f: &Func, reaching: &NumberSet, names: &NumberSet) -> bool {
     reaching.iter().all(|&b| {
         let block = &f.blocks[b];
         block.ins.iter().all(|ins| match ins {
@@ -189,7 +189,7 @@ pub(super) fn own_fields(f: &mut Func) {
     // (the loops around others first: what's in registers through one is so in those inside it)
     for head in f.heads.clone() {
         let head = entered(f, head);
-        let mut held: HashSet<V> = HashSet::default();
+        let mut held: NumberSet = Default::default();
         // (one place at a time, as the blocks change)
         while let Some(cell) = one_held(f, head, &cells, &named, &held) {
             held.insert(cell);
@@ -199,7 +199,7 @@ pub(super) fn own_fields(f: &mut Func) {
 
 /// The tests of whether a new place's address, in registers `named`, is null answered: its maker has written there. Whether
 /// there were any (`if xs != null { read its fields }` before a loop).
-fn never_null(f: &mut Func, named: &[HashSet<V>]) -> bool {
+fn never_null(f: &mut Func, named: &[NumberSet]) -> bool {
     let (_, writes) = counts(f);
     let new = |v: &V| writes[*v] == 1 && named.iter().any(|names| names.contains(v));
     let mut any = false;
@@ -216,17 +216,17 @@ fn never_null(f: &mut Func, named: &[HashSet<V>]) -> bool {
 
 /// The registers with the address of a place this function made and nothing else can have, all through it: each with
 /// which of those places it is. No other address leads to such a place, and it leads to no other.
-pub(super) fn alone(f: &Func) -> HashMap<V, usize> {
+pub(super) fn alone(f: &Func) -> ByNumber<usize> {
     if f.makers.is_empty() {
-        return HashMap::default();
+        return Default::default();
     }
-    let all: HashSet<B> = f.order.iter().copied().collect();
+    let all: NumberSet = f.order.iter().copied().collect();
     let (_, named) = made_here(f);
     named.iter().enumerate().filter(|(_, names)| unseen(f, &all, names)).flat_map(|(i, names)| names.iter().map(move |v| (*v, i))).collect()
 }
 
 /// The new places `f` makes, by the register with the address of each, and all those it's copied to.
-fn made_here(f: &Func) -> (Vec<V>, Vec<HashSet<V>>) {
+fn made_here(f: &Func) -> (Vec<V>, Vec<NumberSet>) {
     let (_, writes) = counts(f);
     // (each new place's address, with the registers it's copied to)
     let mut copies: Vec<(V, V)> = Vec::new();
@@ -247,10 +247,10 @@ fn made_here(f: &Func) -> (Vec<V>, Vec<HashSet<V>>) {
             _ => None,
         }));
     }
-    let named: Vec<HashSet<V>> = cells
+    let named: Vec<NumberSet> = cells
         .iter()
         .map(|cell| {
-            let mut names = HashSet::from_iter([*cell]);
+            let mut names = NumberSet::from_iter([*cell]);
             loop {
                 let had = names.len();
                 names.extend(copies.iter().filter(|(_, src)| names.contains(src)).map(|(dst, _)| *dst).collect::<Vec<_>>());
@@ -277,7 +277,7 @@ fn entered(f: &Func, head: B) -> B {
 }
 
 /// The fields of one of `cells` in registers through the loop of `head`, but of those in `held`: which one, if any can be.
-fn one_held(f: &mut Func, head: B, cells: &[V], named: &[HashSet<V>], held: &HashSet<V>) -> Option<V> {
+fn one_held(f: &mut Func, head: B, cells: &[V], named: &[NumberSet], held: &NumberSet) -> Option<V> {
     let before = preds(f);
     let Loop { body, outside } = loop_at(f, head, &before)?;
     // (what may have run before the loop, or in it)
@@ -308,7 +308,7 @@ fn one_held(f: &mut Func, head: B, cells: &[V], named: &[HashSet<V>], held: &Has
 
 /// The register that was given the `size` bytes at `disp` of the place whose address is in `names`, on the one way there is
 /// from there to a loop come to from `outside`, if nothing on it could change either.
-fn read_before(f: &Func, outside: &[B], names: &HashSet<V>, disp: i64, size: u8) -> Option<V> {
+fn read_before(f: &Func, outside: &[B], names: &NumberSet, disp: i64, size: u8) -> Option<V> {
     let [mut b] = outside[..] else { return None };
     let (_, writes) = counts(f);
     let before = preds(f);
@@ -328,7 +328,7 @@ fn read_before(f: &Func, outside: &[B], names: &HashSet<V>, disp: i64, size: u8)
 }
 
 /// `fields` of the place at `cell` in registers through the loop of `head`.
-fn through(f: &mut Func, head: B, body: &HashSet<B>, outside: &[B], cell: V, names: &HashSet<V>, fields: &[(i64, How, bool, usize)]) {
+fn through(f: &mut Func, head: B, body: &NumberSet, outside: &[B], cell: V, names: &NumberSet, fields: &[(i64, How, bool, usize)]) {
     let weight = (f.blocks[head].weight / 8).max(1);
     let regs: Vec<(i64, How, bool, V)> = fields.iter().map(|&(disp, how, written, _)| (disp, how, written, if how.1 { f.fresh_float(false) } else { f.fresh(how.0 == 8, false) })).collect();
     let mine = |addr: &Addr| matches!(addr.base, Base::Reg(v) if names.contains(&v));

@@ -52,7 +52,7 @@ pub(super) fn scout(f: &mut Func, wanted: bool) {
     if marks.is_empty() {
         return;
     }
-    let mut scouted: HashSet<B> = HashSet::default();
+    let mut scouted: NumberSet = Default::default();
     // (the ring and the bits seen, in the frame, the same for all of them: were one in a loop inside another's, what they'd
     // read there would be the other's, which is a hash and a bit as good as any)
     let mut places: Option<(usize, usize)> = None;
@@ -86,10 +86,10 @@ pub(super) fn scout(f: &mut Func, wanted: bool) {
 }
 
 /// The blocks of the loop that each round goes through exactly once, in the order it does.
-fn each_round(f: &Func, head: B, body: &HashSet<B>) -> Vec<B> {
+fn each_round(f: &Func, head: B, body: &NumberSet) -> Vec<B> {
     // (the blocks reached from `from`, in the loop, without going through `but` or to the next round)
     let reached = |from: B, but: B| {
-        let mut seen: HashSet<B> = HashSet::default();
+        let mut seen: NumberSet = Default::default();
         let mut round = false;
         let mut todo = vec![from];
         while let Some(b) = todo.pop() {
@@ -118,7 +118,7 @@ fn each_round(f: &Func, head: B, body: &HashSet<B>) -> Vec<B> {
 
 /// How the hash of the mark that was at `at` in block `b` comes from what the loop keeps in registers from round to round,
 /// if it comes from nothing else.
-fn way(f: &Func, head: B, body: &HashSet<B>, b: B, at: usize, mark: &Ins) -> Option<Way> {
+fn way(f: &Func, head: B, body: &NumberSet, b: B, at: usize, mark: &Ins) -> Option<Way> {
     let Ins::Soon { hash, .. } = *mark else { return None };
     let blocks = each_round(f, head, body);
     let here = blocks.iter().position(|x| *x == b)?;
@@ -128,7 +128,7 @@ fn way(f: &Func, head: B, body: &HashSet<B>, b: B, at: usize, mark: &Ins) -> Opt
         round.extend(&f.blocks[*x].ins);
     }
     round.extend(&f.blocks[b].ins[..at]);
-    let mut writes: HashMap<V, usize> = HashMap::default();
+    let mut writes: ByNumber<usize> = Default::default();
     for x in body {
         for ins in &f.blocks[*x].ins {
             ins.defs().into_iter().for_each(|d| *writes.entry(d).or_default() += 1);
@@ -136,7 +136,7 @@ fn way(f: &Func, head: B, body: &HashSet<B>, b: B, at: usize, mark: &Ins) -> Opt
     }
     let mut kept: Vec<V> = Vec::new();
     loop {
-        let mut needed: HashSet<V> = kept.iter().copied().chain([hash]).collect();
+        let mut needed: NumberSet = kept.iter().copied().chain([hash]).collect();
         let mut step: Vec<usize> = Vec::new();
         for (i, ins) in round.iter().enumerate().rev() {
             let defs = ins.defs();
@@ -190,7 +190,7 @@ fn send(f: &mut Func, head: B, outside: &[B], b: B, at: usize, mark: Ins, way: W
     let own: Vec<(V, V)> = way.kept.iter().map(|v| (*v, f.fresh(f.wide[*v], false))).collect();
     // one step of the scout: the instructions, and the hash's register after it
     let step = |f: &mut Func| {
-        let mut names: HashMap<V, V> = own.iter().copied().collect();
+        let mut names: ByNumber<V> = own.iter().copied().collect();
         let mut ins = Vec::new();
         for one in &way.step {
             let mut one = one.clone();

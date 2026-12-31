@@ -11,7 +11,7 @@ pub(super) fn turns(f: &mut Func) {
     }
     let (reads, writes) = counts(f);
     for b in f.order.clone() {
-        let mut at: HashMap<V, usize> = HashMap::default();
+        let mut at: ByNumber<usize> = Default::default();
         let mut gone: Vec<usize> = Vec::new();
         for i in 0..f.blocks[b].ins.len() {
             let ins = &f.blocks[b].ins;

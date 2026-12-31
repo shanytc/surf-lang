@@ -64,12 +64,12 @@ struct Graph4<'g> {
     fours: HashMap<([N; 4], bool), Option<W>>,
     alike: HashMap<(N, N), bool>,
     /// where each number is one of a point's, and one of four worked out at once
-    in_point: HashMap<N, (W, usize)>,
-    in_four: HashMap<N, (W, usize)>,
+    in_point: ByNumber<(W, usize)>,
+    in_four: ByNumber<(W, usize)>,
     /// the numbers of each four worked out at once
-    numbers: HashMap<W, Vec<N>>,
+    numbers: ByNumber<Vec<N>>,
     /// the last of a point's numbers in the order of the program
-    rank: HashMap<W, N>,
+    rank: ByNumber<N>,
 }
 
 impl Graph4<'_> {
@@ -256,7 +256,7 @@ impl Graph4<'_> {
 
     /// The numbers `points` still wait for (`Spread`), each worked out with three others like it; false if one can't be.
     fn spread(&mut self, points: &[W], tops: &mut Vec<W>) -> bool {
-        let mut seen: HashSet<W> = HashSet::default();
+        let mut seen: NumberSet = NumberSet::default();
         let mut todo = points.to_vec();
         let mut left: Vec<(N, W)> = Vec::new();
         while let Some(w) = todo.pop() {
@@ -269,7 +269,7 @@ impl Graph4<'_> {
         }
         // how many roots and divisions, one after the other, each is made with; and which of the others
         let mut steps = vec![0usize; self.g.nodes.len()];
-        let mut needs: Vec<HashSet<N>> = vec![HashSet::default(); self.g.nodes.len()];
+        let mut needs: Vec<NumberSet> = vec![NumberSet::default(); self.g.nodes.len()];
         for n in 0..self.g.nodes.len() {
             for part in self.g.parts(n) {
                 steps[n] = steps[n].max(steps[part]);
@@ -312,7 +312,7 @@ impl Graph4<'_> {
     }
 
     /// `w` after all it's made of; false if that needs `w`.
-    fn ordered(&self, w: W, state: &mut HashMap<W, bool>, order: &mut Vec<W>) -> bool {
+    fn ordered(&self, w: W, state: &mut ByNumber<bool>, order: &mut Vec<W>) -> bool {
         match state.get(&w) {
             Some(done) => return *done,
             None => state.insert(w, false),
@@ -336,14 +336,14 @@ struct Round<'g, 'p> {
     p: &'p Graph4<'g>,
     order: &'p [W],
     /// where each value is read, and where one must be there still
-    reads: HashMap<W, Vec<usize>>,
+    reads: ByNumber<Vec<usize>>,
     /// how many registers there are
     most: usize,
     /// where the places in the frame are from
     base: V,
-    reg: HashMap<W, V>,
+    reg: ByNumber<V>,
     /// the place of each value that's in the frame
-    mem: HashMap<W, usize>,
+    mem: ByNumber<usize>,
     places: usize,
     free: Vec<usize>,
     /// the places that are a value's own, whatever is in them
@@ -498,7 +498,7 @@ impl Round<'_, '_> {
 
 /// The loop around block `b` that its points stay in registers in: the blocks that only count, `b` among them; none if
 /// a round can't go from `b` to `b` through such blocks. `moved`: the registers its places are from.
-fn hot(f: &Func, b: B, code: &std::ops::Range<usize>, bases: &HashSet<V>) -> Option<HashSet<B>> {
+fn hot(f: &Func, b: B, code: &std::ops::Range<usize>, bases: &NumberSet) -> Option<NumberSet> {
     let body = f.heads.iter().filter(|h| f.order.contains(h)).map(|h| walks::loop_at(f, *h).0).filter(|body| body.contains(&b)).min_by_key(|body| body.len())?;
     if body.contains(&f.order[0]) || body.iter().any(|x| f.blocks[*x].ins.iter().any(|ins| ins.defs().iter().any(|d| bases.contains(d)))) {
         return None;
@@ -518,10 +518,10 @@ fn hot(f: &Func, b: B, code: &std::ops::Range<usize>, bases: &HashSet<V>) -> Opt
     if !clean(b) {
         return None;
     }
-    let inside: HashSet<B> = body.iter().copied().filter(|x| clean(*x)).collect();
+    let inside: NumberSet = body.iter().copied().filter(|x| clean(*x)).collect();
     // (from `b` on, and back to it)
     let onwards = |start: B| {
-        let mut seen: HashSet<B> = HashSet::default();
+        let mut seen: NumberSet = Default::default();
         let mut todo: Vec<B> = f.blocks[start].term.targets().into_iter().collect();
         while let Some(x) = todo.pop() {
             if inside.contains(&x) && seen.insert(x) {
@@ -535,7 +535,7 @@ fn hot(f: &Func, b: B, code: &std::ops::Range<usize>, bases: &HashSet<V>) -> Opt
 }
 
 /// Loops that move points done with `x`, `y` and `z` at once (see the top of this file), but for those `without`.
-pub(super) fn in_threes(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>) {
+pub(super) fn in_threes(f: &mut Func, without: &NumberSet, paired: &NumberSet) {
     if f.small {
         return;
     }
@@ -567,7 +567,7 @@ fn points(f: &mut Func, b: B, code: std::ops::Range<usize>) -> Option<()> {
     let others = others(f, b);
     let live_out = liveness(f);
     let ins = f.blocks[b].ins[code.clone()].to_vec();
-    let made: HashSet<V> = ins.iter().flat_map(|i| i.defs()).collect();
+    let made: NumberSet = ins.iter().flat_map(|i| i.defs()).collect();
     let mut live = live_out[b].clone();
     f.blocks[b].term.each_use(|v| put(&mut live, v));
     let floats: Vec<V> = ones(&live).filter(|v| *v < f.float.len() && f.float[*v]).collect();
@@ -576,7 +576,7 @@ fn points(f: &mut Func, b: B, code: std::ops::Range<usize>) -> Option<()> {
         return None;
     }
     let g = Graph2::of(&ins, &floats, &from, &others, &numbers(f), &f.slots)?;
-    let bases: HashSet<V> = g.nodes.iter().filter_map(|n| if let Node::Load(Base::Reg(v), _) = n { Some(*v) } else { None }).chain(g.stores.iter().filter_map(|((base, _), _)| if let Base::Reg(v) = base { Some(*v) } else { None })).collect();
+    let bases: NumberSet = g.nodes.iter().filter_map(|n| if let Node::Load(Base::Reg(v), _) = n { Some(*v) } else { None }).chain(g.stores.iter().filter_map(|((base, _), _)| if let Base::Reg(v) = base { Some(*v) } else { None })).collect();
     let hot = hot(f, b, &code, &bases)?;
     if g.checks.windows(2).any(|w| w[0].1 != w[1].1) {
         return None;
@@ -593,10 +593,10 @@ fn points(f: &mut Func, b: B, code: std::ops::Range<usize>) -> Option<()> {
         points: HashMap::default(),
         fours: HashMap::default(),
         alike: HashMap::default(),
-        in_point: HashMap::default(),
-        in_four: HashMap::default(),
-        numbers: HashMap::default(),
-        rank: HashMap::default(),
+        in_point: ByNumber::default(),
+        in_four: ByNumber::default(),
+        numbers: ByNumber::default(),
+        rank: ByNumber::default(),
     };
     if stores.is_empty() || stores.len() % 3 != 0 {
         return None;
@@ -641,7 +641,7 @@ fn points(f: &mut Func, b: B, code: std::ops::Range<usize>) -> Option<()> {
     }
 
     // the order: the roots and divisions with all they need, then the points as the program does them
-    let mut needed: HashSet<W> = HashSet::default();
+    let mut needed: NumberSet = NumberSet::default();
     let mut todo: Vec<W> = news.iter().chain(&checks).copied().collect();
     while let Some(w) = todo.pop() {
         if needed.insert(w) {
@@ -649,7 +649,7 @@ fn points(f: &mut Func, b: B, code: std::ops::Range<usize>) -> Option<()> {
         }
     }
     let mut order: Vec<W> = Vec::new();
-    let mut state: HashMap<W, bool> = HashMap::default();
+    let mut state: ByNumber<bool> = ByNumber::default();
     let mut rest: Vec<W> = needed.iter().copied().filter(|w| p.rank.contains_key(w)).collect();
     rest.sort_by_key(|w| (p.rank[w], *w));
     for w in tops.iter().filter(|w| needed.contains(w)).chain(&checks).chain(&rest).chain(&news) {
@@ -659,7 +659,7 @@ fn points(f: &mut Func, b: B, code: std::ops::Range<usize>) -> Option<()> {
     }
     let roots_end = order.iter().rposition(|w| tops.contains(w)).unwrap_or(0);
 
-    let mut reads: HashMap<W, Vec<usize>> = HashMap::default();
+    let mut reads: ByNumber<Vec<usize>> = ByNumber::default();
     for (i, w) in order.iter().enumerate() {
         for part in p.parts(*w) {
             reads.entry(part).or_default().push(i);
@@ -679,7 +679,7 @@ fn points(f: &mut Func, b: B, code: std::ops::Range<usize>) -> Option<()> {
     let gone: Vec<Ins> = f.blocks[b].ins.splice(code.clone(), []).collect();
     let still = liveness(f);
     f.blocks[b].ins.splice(code.start..code.start, gone);
-    let mut through: HashSet<V> = hot.iter().flat_map(|x| ones(&still[*x])).filter(|v| *v < f.float.len() && f.float[*v]).collect();
+    let mut through: NumberSet = hot.iter().flat_map(|x| ones(&still[*x])).filter(|v| *v < f.float.len() && f.float[*v]).collect();
     through.extend(g.nodes.iter().filter_map(|n| if let Node::In(v) = n { Some(*v) } else { None }));
     let most = (float_allocatable(f).count_ones() as usize).checked_sub(through.len()).filter(|n| *n >= 8)?;
 
@@ -689,12 +689,12 @@ fn points(f: &mut Func, b: B, code: std::ops::Range<usize>) -> Option<()> {
     let mut fixed: Vec<W> = needed.iter().copied().filter(|w| p.there(*w) && !moved.iter().any(|(_, old, _)| old == w)).collect();
     fixed.sort_by_key(|w| (std::cmp::Reverse(reads.get(w).map_or(0, Vec::len)), *w));
     let homes = moved.len() + fixed.len();
-    let mut round = Round { p: &p, order: &order, reads, most, base, reg: HashMap::default(), mem: HashMap::default(), places: homes, free: Vec::new(), homes, out: Vec::new() };
+    let mut round = Round { p: &p, order: &order, reads, most, base, reg: ByNumber::default(), mem: ByNumber::default(), places: homes, free: Vec::new(), homes, out: Vec::new() };
     // (the points the roots need stay in registers from one round to the next, as many as leave room to work)
     let mut early: Vec<usize> = (0..moved.len()).filter(|t| round.next(moved[*t].1, 0) < roots_end).collect();
     early.sort_by_key(|t| round.next(moved[*t].1, 0));
     early.truncate(most / 3);
-    let held: HashMap<usize, V> = early.iter().map(|t| (*t, f.fresh_pair())).collect();
+    let held: ByNumber<V> = early.iter().map(|t| (*t, f.fresh_pair())).collect();
     for (t, (_, old, _)) in moved.iter().enumerate() {
         match held.get(&t) {
             Some(v) => {
@@ -829,7 +829,7 @@ fn points(f: &mut Func, b: B, code: std::ops::Range<usize>) -> Option<()> {
 }
 
 /// `into` done on each way into the blocks `hot`, `back` on each way out.
-fn around(f: &mut Func, hot: &HashSet<B>, into: Vec<Ins>, back: Vec<Ins>) {
+fn around(f: &mut Func, hot: &NumberSet, into: Vec<Ins>, back: Vec<Ins>) {
     let mut between: HashMap<(bool, B), B> = HashMap::default();
     for x in f.order.clone() {
         let inside = hot.contains(&x);

@@ -33,7 +33,7 @@ struct Sum {
 /// The sums of the loop whose one block is `ins`, of which `latch` reads registers at its end.
 fn sums(f: &Func, ins: &[Ins], latch: &[V]) -> Vec<Sum> {
     let (_, given) = counts(f);
-    let numbers: HashMap<V, i64> = f
+    let numbers: ByNumber<i64> = f
         .order
         .iter()
         .flat_map(|b| &f.blocks[*b].ins)

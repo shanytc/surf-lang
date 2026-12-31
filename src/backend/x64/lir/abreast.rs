@@ -42,8 +42,8 @@ struct Inner {
     end: Op,
 }
 
-fn preds(f: &Func) -> HashMap<B, Vec<B>> {
-    let mut preds: HashMap<B, Vec<B>> = HashMap::default();
+fn preds(f: &Func) -> ByNumber<Vec<B>> {
+    let mut preds: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             preds.entry(to).or_default().push(b);
@@ -53,15 +53,15 @@ fn preds(f: &Func) -> HashMap<B, Vec<B>> {
 }
 
 /// The blocks of the loop entered at `head`.
-fn body(f: &Func, preds: &HashMap<B, Vec<B>>, head: B) -> HashSet<B> {
-    let mut around = HashSet::from_iter([head]);
+fn body(f: &Func, preds: &ByNumber<Vec<B>>, head: B) -> NumberSet {
+    let mut around = NumberSet::from_iter([head]);
     let mut todo = vec![f.order[0]];
     while let Some(b) = todo.pop() {
         if around.insert(b) {
             todo.extend(f.blocks[b].term.targets());
         }
     }
-    let mut body = HashSet::from_iter([head]);
+    let mut body = NumberSet::from_iter([head]);
     let mut todo: Vec<B> = preds.get(&head).into_iter().flatten().copied().filter(|p| !around.contains(p)).collect();
     while let Some(b) = todo.pop() {
         if body.insert(b) {
@@ -73,7 +73,7 @@ fn body(f: &Func, preds: &HashMap<B, Vec<B>>, head: B) -> HashSet<B> {
 
 /// The loop entered at `head`, if it's one block after the other, each left only for outside, that work
 /// out floats and a counter.
-fn inner(f: &Func, preds: &HashMap<B, Vec<B>>, head: B, blocks: &HashSet<B>) -> Option<Inner> {
+fn inner(f: &Func, preds: &ByNumber<Vec<B>>, head: B, blocks: &NumberSet) -> Option<Inner> {
     let (mut parts, mut ways) = (Vec::new(), Vec::new());
     let mut seen = 0;
     let mut b = head;
@@ -151,7 +151,7 @@ pub(super) fn live_in(f: &Func, live_out: &[Bits], b: B) -> Bits {
 }
 
 /// The instructions of `ins` that what's in `wanted` after them is made with.
-fn made_with(ins: &[Ins], wanted: &mut HashSet<V>) -> Vec<Ins> {
+fn made_with(ins: &[Ins], wanted: &mut NumberSet) -> Vec<Ins> {
     let mut kept = Vec::new();
     for i in ins.iter().rev() {
         if i.defs().iter().any(|d| wanted.contains(d)) {
@@ -169,14 +169,14 @@ fn made_with(ins: &[Ins], wanted: &mut HashSet<V>) -> Vec<Ins> {
 /// The code for four rounds, as it's written.
 struct Four {
     /// the registers that differ from one of the four to the next: two pairs for each
-    pairs: HashMap<V, [V; 2]>,
+    pairs: ByNumber<[V; 2]>,
     /// what's the same for all four, in registers of its own
-    same: HashMap<V, V>,
+    same: ByNumber<V>,
     /// (those given a value in the inner loop)
-    changing: HashSet<V>,
-    numbers: HashMap<V, u64>,
+    changing: NumberSet,
+    numbers: ByNumber<u64>,
     /// a double that stays, twice in a register, made before the loop
-    twice: HashMap<V, V>,
+    twice: ByNumber<V>,
     /// whether it's the loop's code being written, no longer what goes before it
     looping: bool,
     before: Vec<Ins>,
@@ -270,7 +270,7 @@ impl Four {
 }
 
 /// The inner loops of `f` that can be, done four rounds of the loop around them at once.
-pub(super) fn abreast(f: &mut Func, without: &HashSet<B>) {
+pub(super) fn abreast(f: &mut Func, without: &NumberSet) {
     if f.cold {
         return;
     }
@@ -323,13 +323,13 @@ fn four(f: &mut Func, head: B) -> Option<()> {
     // what goes into the inner loop is made in the first block, or stays
     let live_out = liveness(f);
     let into = live_in(f, &live_out, head);
-    let made: HashSet<V> = first.iter().flat_map(Ins::defs).collect();
-    let within: HashSet<V> = loops.parts.iter().filter_map(|p| if let Part::Do(i) = p { Some(i.defs()) } else { None }).flatten().collect();
+    let made: NumberSet = first.iter().flat_map(Ins::defs).collect();
+    let within: NumberSet = loops.parts.iter().filter_map(|p| if let Part::Do(i) = p { Some(i.defs()) } else { None }).flatten().collect();
     let entered: Vec<V> = ones(&into).filter(|v| within.contains(v) || loops_read(&loops, *v)).collect();
     if entered.iter().any(|v| !made.contains(v) && (inside(*v) != 0 || *v == at)) {
         return None;
     }
-    let mut wanted: HashSet<V> = entered.iter().copied().collect();
+    let mut wanted: NumberSet = entered.iter().copied().collect();
     let start = made_with(&first, &mut wanted);
     // (and that in turn of the counter and what stays, not of what the round before left)
     if wanted.iter().any(|v| *v != at && inside(*v) != 0) {
@@ -337,7 +337,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
     }
 
     // what differs from one round to the next
-    let mut differ: HashSet<V> = HashSet::from_iter([at]);
+    let mut differ: NumberSet = FromIterator::from_iter([at]);
     loop {
         let before = differ.len();
         for i in start.iter().chain(loops.parts.iter().filter_map(|p| if let Part::Do(i) = p { Some(i) } else { None })) {
@@ -363,13 +363,13 @@ fn four(f: &mut Func, head: B) -> Option<()> {
 
     // what's read after it: each its place for four
     let after = live_in(f, &live_out, to);
-    let given: HashSet<V> = loops.ways.iter().flat_map(|w| &w.moves).flat_map(Ins::defs).collect();
+    let given: NumberSet = loops.ways.iter().flat_map(|w| &w.moves).flat_map(Ins::defs).collect();
     let results: Vec<V> = ones(&after).filter(|v| *v < f.wide.len() && (within.contains(v) || given.contains(v))).collect();
     if results.is_empty() || results.len() > 4 {
         return None;
     }
     let (_, writes) = counts(f);
-    let numbers: HashMap<V, u64> = f
+    let numbers: ByNumber<u64> = f
         .order
         .iter()
         .flat_map(|b| &f.blocks[*b].ins)
@@ -381,7 +381,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
     // the value of each result on each way: (a register or number, on its own or in pairs)
     let mut values: Vec<Vec<Value>> = Vec::new();
     for way in &loops.ways {
-        let mut held: HashMap<V, Value> = HashMap::default();
+        let mut held: ByNumber<Value> = Default::default();
         for i in &way.moves {
             let (dst, value) = match i {
                 Ins::Mov { dst, src: Op::R(v) } | Ins::FMov { dst, src: v } => (*dst, held.get(v).copied().unwrap_or(Value::Reg(*v))),
@@ -415,10 +415,10 @@ fn four(f: &mut Func, head: B) -> Option<()> {
             f.slots.len() - 1
         })
         .collect();
-    let mut code = Four { pairs: HashMap::default(), same: HashMap::default(), changing: within.clone(), numbers, twice: HashMap::default(), looping: false, before: Vec::new(), ins: Vec::new() };
+    let mut code = Four { pairs: Default::default(), same: Default::default(), changing: within.clone(), numbers, twice: Default::default(), looping: false, before: Vec::new(), ins: Vec::new() };
     let base = f.fresh(wide, false);
     let mut set = vec![Ins::Mov { dst: base, src: Op::R(at) }];
-    let read: HashSet<V> = values.iter().flatten().filter_map(|v| if let Value::Reg(v) = v { Some(*v) } else { None }).collect();
+    let read: NumberSet = values.iter().flatten().filter_map(|v| if let Value::Reg(v) = v { Some(*v) } else { None }).collect();
     let mut all: Vec<V> = within.iter().chain(&entered).chain(&read).copied().chain(start.iter().flat_map(Ins::defs)).filter(|v| within.contains(v) || made.contains(v)).collect();
     all.sort();
     all.dedup();
@@ -432,7 +432,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
         }
     }
     // the counter of each of the four rounds, and what's made of it: ints one by one, floats in pairs
-    let mut own: Vec<HashMap<V, V>> = vec![HashMap::default(); ROUNDS as usize];
+    let mut own: Vec<ByNumber<V>> = vec![Default::default(); ROUNDS as usize];
     own[0].insert(at, at);
     for (round, names) in own.iter_mut().enumerate().skip(1) {
         let next = f.fresh(wide, false);
@@ -560,7 +560,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
 
     // which way each round of the outer loop goes: its results are there, or four more are worked out, or
     // it's one of the last
-    let mut still: HashSet<V> = ones(&after).filter(|v| made.contains(v) && !results.contains(v)).collect();
+    let mut still: NumberSet = ones(&after).filter(|v| made.contains(v) && !results.contains(v)).collect();
     if let Some(skip) = skip {
         still.extend(enter.uses());
         still.extend(ones(&live_in(f, &live_out, skip)).filter(|v| made.contains(v)));
