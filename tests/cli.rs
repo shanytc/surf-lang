@@ -1134,3 +1134,29 @@ fn threads_still_running_lose_no_output() {
         assert!(lost.is_empty(), "{target}: {} of {} runs: {}", lost.len(), runs.len(), lost[0]);
     }
 }
+
+/// The main file is known by whatever name it's reached: a file it reads may read it in turn, however the program was
+/// named; and the folder of the output is made, if there's none, but not where a file is in its place.
+#[test]
+fn a_main_file_read_again_and_an_output_folder_that_is_not_there() {
+    let dir = workspace("main-again", "#pragma once\n#include \"other.sf\"\nfn one() -> int { return 1; }\nfn main() { printf(\"%d %d\\n\", one(), two()); }\n");
+    std::fs::write(dir.join("other.sf"), "#pragma once\n#include \"prog.sf\"\nfn two() -> int { return 2; }\n").unwrap();
+    std::fs::write(dir.join("first.sf"), "import second\nfn main() { printf(\"%d\\n\", three()); }\n").unwrap();
+    std::fs::write(dir.join("second.sf"), "import first\nfn three() -> int { return 3; }\n").unwrap();
+    std::fs::write(dir.join("itself.sf"), "#include \"itself.sf\"\nfn main() { }\n").unwrap();
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let _ = std::fs::remove_dir_all(dir.join("made"));
+    let host = Target::host();
+    let exe = format!("made/deep/{}", exe_name(host));
+    for (at, main, printed) in [(".", "prog.sf", "1 2\n"), ("sub", "../prog.sf", "1 2\n"), (".", "first.sf", "3\n"), ("sub", "../first.sf", "3\n")] {
+        let at = dir.join(at);
+        let built = surf(&[main, "-o", &exe], &at);
+        assert_eq!(built.code, 0, "{main}: {}", built.stderr);
+        let ran = Command::new(at.join(&exe)).output().expect("run the program");
+        assert_eq!(common::normalise(&ran.stdout), printed, "{main}");
+    }
+    let itself = surf(&["itself.sf"], &dir);
+    assert!(itself.code != 0 && itself.stderr.contains("`itself.sf` includes itself"), "{}", itself.stderr);
+    let in_a_file = surf(&["first.sf", "-o", &format!("prog.sf/deep/{}", exe_name(host))], &dir);
+    assert!(in_a_file.code != 0 && in_a_file.stderr.contains("cannot create prog.sf"), "{}", in_a_file.stderr);
+}

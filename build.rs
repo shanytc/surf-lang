@@ -17,6 +17,12 @@ fn main() {
         std::fs::write(&path, made).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     }
     let is = |what: &str, value: &str| std::env::var(format!("CARGO_CFG_TARGET_{what}")).is_ok_and(|v| v == value);
+    // (Rust's library asks Windows for random numbers for the names of pipes, and for tables the compiler has none of: what gives
+    // them is loaded when it's asked, not each time the compiler starts)
+    if is("ENV", "msvc") {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:bcryptprimitives.dll");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
     if is("ENV", "msvc") && is("POINTER_WIDTH", "64") {
         println!("cargo:rustc-link-arg-bins=/STACK:{ROOM}");
     }

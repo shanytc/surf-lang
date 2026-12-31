@@ -440,9 +440,10 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     if o.emit == Emit::Exe && format == Format::Object && obj_path == output {
         return Err(format!("the output {} would be overwritten by the object file; use another extension", output.display()).into());
     }
-    if let Some(dir) = output.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    }
+    // (its folder is made while the program is read: that takes Windows as long as reading a file)
+    let folder = output.parent().filter(|dir| !dir.as_os_str().is_empty()).map(Path::to_path_buf);
+    let folder = std::cell::Cell::new(folder.map(|dir| surf_lang::fast::begin(move || std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display())))));
+    let folder = std::cell::LazyCell::new(move || folder.take().map_or(Ok(()), surf_lang::fast::Later::get));
 
     let file = o.input.display().to_string();
     // (a program for 64-bit Linux is made here whole, with nothing beside it; one that uses more than is known here of C's
@@ -452,6 +453,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         let own = Backend::MASM32;
         match compile(&source, &file, &o.input, &o.defines, own, target, Format::Object, o.opt, o.cpu, o.checks, o.math_from(), true, o.verbose) {
             Ok((ir, asm, libs)) => {
+                (*folder).clone()?;
                 let (text, runtime) = toolchain::split_runtime(&asm);
                 match toolchain::linux_program(&toolchain::code_parts(own, target, text), runtime, &libs, &output) {
                     Ok(()) => {
@@ -473,11 +475,11 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     // (a big program built before: only what changed is made again, see `incremental`)
     let recorded = o.emit == Emit::Exe && linker == Linker::Surf && o.linker.is_none() && o.assembler.is_none() && !o.verbose && o.math == Math::Own;
     let recorded = recorded && backend == Backend::MASM32 && target == Target::WINDOWS_X64;
-    let key = if recorded { build_key(o) } else { String::new() };
+    let key = std::cell::LazyCell::new(|| build_key(o));
     if recorded && !o.clean {
         let compiled = |source: &str| compile(source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), true, false).ok().map(|(_, asm, libs)| (asm, libs));
         let linked = |objects: &[&[u8]], libs: &[String]| toolchain::link_objects(objects, libs, &output).ok();
-        if let Some(count) = incremental::again(&output, &key, compiled, linked) {
+        if let Some(count) = incremental::again(&output, || &**key, compiled, linked) {
             let what = match count {
                 0 => "nothing changed".to_string(),
                 1 => "1 function made again".to_string(),
@@ -509,6 +511,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         made = compiled();
     }
     let (ir, asm, libs) = made?;
+    (*folder).clone()?;
     if o.verbose {
         eprintln!("--------------- IR ---------------\n{ir}");
         eprintln!("--------------- {} ({target}) ---------------\n{asm}", backend.name().to_uppercase());
@@ -570,7 +573,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         // (the record is made and written while the objects are made and linked: they wait for nothing of it)
         let objects: std::sync::OnceLock<Option<Vec<Vec<u8>>>> = std::sync::OnceLock::new();
         let (ready, made) = std::sync::mpsc::channel();
-        let (output, key, libs, parts) = (&output, &key, &libs, &parts);
+        let (output, key, libs, parts) = (&output, key.as_str(), &libs, &parts);
         let linked = std::thread::scope(|at_once| {
             let kept = at_once.spawn(move || {
                 let record = std::panic::catch_unwind(|| incremental::record(output, &o.input, key, libs, parts, text)).ok().flatten();

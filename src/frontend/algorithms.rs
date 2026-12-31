@@ -1,6 +1,7 @@
 //! The other languages' algorithms made calls of Surf's own, written in Surf (`search.sf`, ...): Python's
 //! `bisect.bisect_left(a, x)`, Go's `sort.SearchInts(a, x)`, Java's `Arrays.binarySearch(a, x)`, ...
 
+use crate::fast::HashSet;
 use crate::frontend::names::Name;
 use super::token::Token;
 use crate::diagnostics::Span;
@@ -666,7 +667,7 @@ pub fn std_written(tokens: &mut Vec<Tok>) {
         return;
     }
     // (a function, a struct or a variable of the program's: its name after a type or another word)
-    let own: std::collections::HashSet<Name> = tokens
+    let own: HashSet<Name> = tokens
         .windows(3)
         .filter(|w| match (&w[0].0, &w[2].0) {
             (Token::Identifier(before), after) => !matches!(before.as_str(), "return" | "else" | "do" | "const" | "constexpr" | "static" | "inline" | "extern" | "new" | "case" | "not" | "and" | "or" | "in" | "print") && matches!(after, Token::LParen | Token::Assign | Token::SemiColon | Token::Comma | Token::LBracket | Token::LBrace | Token::Colon | Token::RParen | Token::Less),
@@ -697,8 +698,8 @@ pub fn std_written(tokens: &mut Vec<Tok>) {
 }
 
 /// C++'s names for `ranges.sf`'s functions, and those with how many values each is given.
-static RANGE_NAMES: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
-fn range_names() -> std::collections::HashSet<&'static str> {
+static RANGE_NAMES: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
+fn range_names() -> HashSet<&'static str> {
     let functions = super::preprocess::RANGES.lines().filter_map(|line| line.strip_prefix("fn std_")?.split('<').next());
     // (`transform_into_4`, for a list's end: `transform`)
     functions

@@ -3319,11 +3319,8 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         let defines: String = options.defines.iter().map(|(n, v)| format!("#define {n} {v}\n")).collect();
         p.file("<command line>", &defines, &dir, None);
     }
-    let canonical = path.and_then(|p| p.canonicalize().ok());
-    if let Some(c) = &canonical {
-        p.imported.insert(c.clone());
-    }
-    let main = p.file(name, text, &dir, canonical);
+    p.main_given = path.map(Path::to_path_buf);
+    let main = p.file(name, text, &dir, p.main_given.clone());
     crate::fast::done("files read");
     p.sources.main = main;
     p.sources.files[main].library = false;
@@ -4765,6 +4762,8 @@ struct Pre {
     imported: HashSet<PathBuf>,
     /// files being read (an include of one of them would never end)
     reading: Vec<PathBuf>,
+    /// the main file as it's given, till it's known how the system names it (see `name_main`)
+    main_given: Option<PathBuf>,
     modules: HashSet<Name>,
     /// what it imports from Python's modules of algorithms (see `algorithms.rs`)
     imports: super::algorithms::Imports,
@@ -5040,6 +5039,7 @@ impl Pre {
             });
             read.collect::<Vec<_>>()
         });
+        self.name_main();
         // (room for them all at once)
         let chars: usize = found.iter().flatten().map(|(.., ahead)| ahead.chars.len()).sum();
         self.sources.reserve(chars + chars / 32);
@@ -5316,7 +5316,7 @@ impl Pre {
                 if line.first().is_some_and(|(t, _)| is_word(t, "once"))
                     && let Some(p) = path
                 {
-                    self.once.insert(p.to_path_buf());
+                    self.once.insert(p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
                 }
                 // OpenMP's `#pragma omp parallel for ...`: `__sf_omp(parallel for ...)`, for what
                 // follows it (see `parallel_spellings`)
@@ -5428,9 +5428,19 @@ impl Pre {
         shown.to_string_lossy().replace('\\', "/")
     }
 
+    /// The main file is named as the system does from now on, as the files it uses are: asked once there's one, which
+    /// most programs have none of.
+    fn name_main(&mut self) {
+        let Some(given) = self.main_given.take() else { return };
+        let Ok(whole) = given.canonicalize() else { return };
+        self.reading.iter_mut().filter(|file| **file == given).for_each(|file| file.clone_from(&whole));
+        self.imported.insert(whole);
+    }
+
     /// `#include "file"` (written `written`, at `at`): its text pasted here, unless it has
     /// `#pragma once` and was read already.
     fn include(&mut self, found: &Path, written: &str, at: Span) {
+        self.name_main();
         let Ok(text) = crate::incremental::read(found) else {
             let _ = found;
             self.errors.push(Diagnostic::error(format!("cannot find `{written}`")).label(at, "looked for next to this file"));
@@ -5522,6 +5532,7 @@ impl Pre {
     /// The import at `tokens[i]`, in folder `dir`: its files read; returns where after it the
     /// program goes on.
     fn import(&mut self, tokens: &[Tok], i: usize, dir: &Path) -> usize {
+        self.name_main();
         let i = if is_word(&tokens[i].0, "pub") { i + 1 } else { i };
         let at = tokens[i].1;
         let ident = |k: usize| match tokens.get(k) {

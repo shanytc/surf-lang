@@ -1994,9 +1994,12 @@ fn built(folder: &Path, exe: &Path) -> Option<()> {
 
 /// Make the program `exe` again after a change, if it has a record with `key` and the change is one that can be:
 /// `compile` compiles the small program. How many functions were made again; None if it's all to be built.
-pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String, Vec<String>)>, link: impl FnOnce(&[&[u8]], &[String]) -> Option<()>) -> Option<usize> {
+pub fn again<'k>(exe: &Path, key: impl FnOnce() -> &'k str, compile: impl FnOnce(&str) -> Option<(String, Vec<String>)>, link: impl FnOnce(&[&[u8]], &[String]) -> Option<()>) -> Option<usize> {
     let folder = folder(exe);
-    let mut record = Record::read(&folder, key)?;
+    if !folder.is_dir() {
+        return None;
+    }
+    let mut record = Record::read(&folder, key())?;
     crate::fast::done("again: record read");
     let next = record.compare(&folder);
     crate::fast::done("again: files compared");
