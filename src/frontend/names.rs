@@ -5,6 +5,7 @@
 use super::types::Ty;
 use crate::fast::{HashMap, HashSet};
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 thread_local! {
     static NAMES: RefCell<HashSet<Name>> = RefCell::new(HashSet::default());
@@ -16,20 +17,25 @@ thread_local! {
 struct Text {
     hash: u64,
     text: &'static str,
+    /// see `Name::kinds`
+    kinds: AtomicU32,
 }
+
+/// (in `Text::kinds`: they're worked out)
+const KNOWN: u32 = 1 << 31;
 
 impl Text {
     /// (as a `str` is hashed: its bytes, and then one that's in no text)
     fn of(text: &'static str) -> Text {
         let mut hash = crate::fast::Fast::default();
         std::hash::Hasher::write(&mut hash, text.as_bytes());
-        Text { hash: hash.before(END), text }
+        Text { hash: hash.before(END), text, kinds: AtomicU32::new(0) }
     }
 }
 
 /// What a `str`'s hash ends with.
 const END: u64 = 0xff;
-static NONE: Text = Text { hash: END, text: "" };
+static NONE: Text = Text { hash: END, text: "", kinds: AtomicU32::new(0) };
 
 /// A struct's, an enum's or a trait's name.
 #[derive(Clone, Copy)]
@@ -38,6 +44,18 @@ pub struct Name(&'static Text);
 impl Name {
     pub fn as_str(&self) -> &'static str {
         self.0.text
+    }
+
+    /// What `of` says of the name's text (31 bits), asked once: a program's words are looked through again and again (see
+    /// `preprocess::Found`).
+    pub fn kinds(&self, of: fn(&str) -> u32) -> u32 {
+        let known = self.0.kinds.load(Ordering::Relaxed);
+        if known != 0 {
+            return known & !KNOWN;
+        }
+        let kinds = of(self.0.text);
+        self.0.kinds.store(kinds | KNOWN, Ordering::Relaxed);
+        kinds
     }
 }
 

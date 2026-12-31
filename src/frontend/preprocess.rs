@@ -1523,18 +1523,18 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
         // (a bool's is an int, as an atomic is changed 4 bytes at a time: see `Parser::mark_atomic`)
         {
             let span = tokens[i].1;
-            let atomic = (Token::Identifier(("_Atomic").into()), span);
-            let int = (Token::Identifier(("int").into()), span);
+            let atomic = || (Token::Identifier(("_Atomic").into()), span);
+            let int = || (Token::Identifier(("int").into()), span);
             let named = |w: &str| matches!(w, "atomic_int" | "atomic_uint" | "atomic_bool");
             if at(0, "std") && path(1) && tokens.get(i + 2).is_some_and(|(t, _)| matches!(t, Token::Identifier(w) if named(w))) {
                 used = true;
-                out.extend([atomic, int]);
+                out.extend([atomic(), int()]);
                 i += 3;
                 continue;
             }
             if tokens.get(i).is_some_and(|(t, _)| matches!(t, Token::Identifier(w) if named(w))) && !matches!(out.last(), Some((Token::Dot | Token::ColonColon, _))) {
                 used = true;
-                out.extend([atomic, int]);
+                out.extend([atomic(), int()]);
                 i += 1;
                 continue;
             }
@@ -1550,9 +1550,9 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
                 }
                 if k < tokens.len() {
                     used = true;
-                    out.push(atomic);
+                    out.push(atomic());
                     if matches!(&inner[..], [(Token::Identifier(w), _)] if w == "bool") {
-                        out.push(int);
+                        out.push(int());
                     } else {
                         out.extend(inner);
                     }
@@ -3613,7 +3613,7 @@ fn kinds_of_run(tokens: &[Tok], run: std::ops::Range<usize>) -> u32 {
     let mut before = run.start.checked_sub(1).map_or(&Token::EOF, |last| &tokens[last].0);
     for (token, _) in &tokens[run] {
         match token {
-            Token::Identifier(w) => kinds |= kinds_of(w),
+            Token::Identifier(w) => kinds |= w.kinds(kinds_of),
             Token::NumberLiteral(text) => {
                 if text.ends_with(['j', 'J']) {
                     kinds |= COMPLEXES;
