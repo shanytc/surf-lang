@@ -445,7 +445,9 @@ pub fn code_parts(backend: Backend, target: Target, own: &str) -> Vec<String> {
         while !code.is_char_boundary(at) {
             at += 1;
         }
-        let found = code[at..].match_indices("\n\n").map(|(k, _)| at + k + 2).find(|k| code[*k..].lines().next().is_some_and(|line| function(line).is_some()));
+        // (not between two one of which goes on into the other: see `fold`)
+        let ended = |k: usize| code[..k].lines().rev().find(|line| line.starts_with("    ")).is_none_or(crate::backend::fold::is_end);
+        let found = code[at..].match_indices("\n\n").map(|(k, _)| at + k + 2).find(|k| code[*k..].lines().next().is_some_and(|line| function(line).is_some()) && ended(*k));
         if let Some(found) = found.filter(|f| f > cuts.last().unwrap()) {
             cuts.push(found);
         }
@@ -1215,6 +1217,25 @@ fn tool_output(out: &Output) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A big program is cut only after functions that end: one that goes on into the next stays before it.
+    #[test]
+    fn parts_end_where_functions_do() {
+        let mut own = String::from("option casemap:none\n\n");
+        own.push_str(crate::backend::dialect::MASM_CODE[0]);
+        for i in 0..39_999 {
+            // (two of three go on into the next, not the last)
+            let end = if i % 3 == 2 { "    ret\n" } else { "" };
+            own.push_str(&format!("sf_f{i} proc\n    mov eax, {i}\n    add eax, ecx\n{end}sf_f{i} endp\n\n"));
+        }
+        own.push_str("surf_text ends\nend\n");
+        let parts = code_parts(Backend::MASM32, Target::WINDOWS_X64, &own);
+        assert!(parts.len() > 4, "{}", parts.len());
+        for part in &parts {
+            assert_eq!(part.lines().rev().find(|line| line.starts_with("    ")), Some("    ret"));
+        }
+        assert_eq!(parts.iter().map(|p| p.matches(" proc\n").count()).sum::<usize>(), 39_999);
+    }
 
     #[test]
     fn visual_studio_from_its_installers_state() {

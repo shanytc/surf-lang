@@ -989,9 +989,18 @@ impl Reader<'_> {
         };
         let own = known.is_none_or(|word| self.is_own(word));
         self.depth += 1;
-        let read = self.arguments(&params, variadic, open, own, known.is_none(), at);
+        let (words, mut few) = (self.words, None);
+        if let Some(word) = known.filter(|word| !own && super::bytes::is_one(words.text(*word))) {
+            few = Some((word, Vec::with_capacity(3)));
+        }
+        let read = self.arguments(&params, variadic, open, own, known.is_none(), few.as_mut().map(|(_, args)| args), at);
         self.depth -= 1;
         let (mut args, mut rest) = read?;
+        if let Some((word, given)) = few
+            && let Some(e) = self.few_bytes(words.text(word), &given, returns, at)?
+        {
+            return Ok(e);
+        }
         if let Some(word) = known.filter(|_| !own) {
             let words = self.words;
             if let Some(e) = self.print_call(words.text(word), &mut args, &mut rest, at)? {
@@ -1004,6 +1013,16 @@ impl Reader<'_> {
             args.push(slots);
         } else {
             args.extend(rest.iter().map(|e| self.passed(e)));
+        }
+        // (to a function of Windows' or C's, a number of 64 bits known now goes as an address does: whole, in a register)
+        if known.is_some_and(|word| !own && !self.words.text(word).starts_with("__sf_")) {
+            for arg in &mut args {
+                if let Expr::Cast { expr, ty: Type::I64 | Type::U64 } = &*arg
+                    && let Expr::Literal(Literal::Int(n @ 0..=0x7fff_ffff)) = **expr
+                {
+                    *arg = cast(int(n), bytes());
+                }
+            }
         }
         // (a struct comes back as a number, or to where the first argument says)
         let number = self.types.as_number(returns);
@@ -1079,8 +1098,8 @@ impl Reader<'_> {
         Ok(self.e(V::Mem(there), returns, at))
     }
 
-    /// The arguments up to the `)`: those the function names, and the rest.
-    fn arguments(&mut self, params: &[Ty], variadic: bool, open: bool, own: bool, by_address: bool, at: u32) -> R<(Vec<Expr>, Vec<E>)> {
+    /// The arguments up to the `)`: those the function names (also as they were read, in `each`, if that's asked for), and the rest.
+    fn arguments(&mut self, params: &[Ty], variadic: bool, open: bool, own: bool, by_address: bool, mut each: Option<&mut Vec<E>>, at: u32) -> R<(Vec<Expr>, Vec<E>)> {
         let (mut args, mut rest) = (Vec::with_capacity(params.len() + 2), Vec::new());
         if !self.eat(P::RParen) {
             loop {
@@ -1088,6 +1107,9 @@ impl Reader<'_> {
                 match params.get(args.len()) {
                     Some(ty) => {
                         let e = self.given(e, *ty, "given")?;
+                        if let Some(each) = &mut each {
+                            each.push(e.clone());
+                        }
                         let arg = if self.types.in_memory(*ty) {
                             self.handed(&e)
                         } else if by_address && self.types.size(*ty) == Some(16) {

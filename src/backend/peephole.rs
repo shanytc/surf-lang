@@ -717,7 +717,12 @@ fn jumps_over<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
             && lines[k + 1..].iter().map_while(label).any(|l| l == o[0])
             && let Some(cc) = m.strip_prefix('j').and_then(opposite)
         {
-            let referenced = referenced.get_or_insert_with(|| lines.iter().filter_map(instr).filter_map(|i| i.split_once(' ').map(|(_, o)| o.trim())).collect());
+            // (the labels a table has, too)
+            let table = |line: &'_ Line<'_>| line.to == 0 && line.text.starts_with("    dd ");
+            let referenced = referenced.get_or_insert_with(|| {
+                let of_tables = lines.iter().filter(|line| table(line)).flat_map(|line| line.text[7..].split([',', '-', ' ']));
+                lines.iter().filter_map(instr).filter_map(|i| i.split_once(' ').map(|(_, o)| o.trim())).chain(of_tables).collect()
+            });
             if !lines[i + 1..k].iter().filter_map(label).any(|l| referenced.contains(l)) {
                 found.push((i, k, format!("    j{cc} {b}")));
                 i = k + 1;

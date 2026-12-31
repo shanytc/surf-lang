@@ -151,6 +151,8 @@ enum Op {
     Plain(&'static [u8]),
     /// a register from a register or memory: tzcnt, bsf
     Count(u8, u8),
+    /// `bswap`
+    Swap,
     Prefetch(u8),
     /// xmm from xmm or memory: prefix, map, opcode, whether a number follows
     Sse(u8, u8, u8, bool),
@@ -243,6 +245,7 @@ fn instructions() -> &'static HashMap<String, Op> {
             ("tzcnt", Op::Count(F3, 0xbc)),
             ("lzcnt", Op::Count(F3, 0xbd)),
             ("popcnt", Op::Count(F3, 0xb8)),
+            ("bswap", Op::Swap),
             ("bsf", Op::Count(0, 0xbc)),
             ("bsr", Op::Count(0, 0xbd)),
             ("prefetchnta", Op::Prefetch(0)),
@@ -512,6 +515,8 @@ struct Fixup {
     after: u8,
     /// a call: made here if the function is in this code
     call: bool,
+    /// not an address: how far it is from this one, both of them labels in this code
+    from: Option<u32>,
 }
 
 #[derive(Default)]
@@ -737,8 +742,15 @@ impl<'t> Assembler<'t> {
                             return unknown();
                         }
                         let symbol = self.symbol(name);
-                        self.data_fixups.push(Fixup { at: self.data.len() as u32, symbol, after: 0, call: false });
+                        self.data_fixups.push(Fixup { at: self.data.len() as u32, symbol, after: 0, call: false, from: None });
                         plus.ok_or(UNKNOWN)?
+                    }
+                    // (how far one label is from another, in a table a function jumps through)
+                    None if size == 4 && section == Section::Code => {
+                        let (name, from) = value.split_once('-').filter(|(a, b)| is_name(a) && is_name(b)).ok_or(UNKNOWN)?;
+                        let (symbol, from) = (self.symbol(name), self.symbol(from));
+                        self.code_fixups.push(Fixup { at: self.code.len() as u32, symbol, after: 0, call: false, from: Some(from) });
+                        0
                     }
                     None => return unknown(),
                 };
@@ -847,7 +859,7 @@ impl<'t> Assembler<'t> {
         let disp = m.disp as i32;
         if let Some(symbol) = m.symbol {
             self.code.push(reg | 5);
-            self.code_fixups.push(Fixup { at: self.code.len() as u32, symbol, after, call: false });
+            self.code_fixups.push(Fixup { at: self.code.len() as u32, symbol, after, call: false, from: None });
             self.code.extend(disp.to_le_bytes());
             return;
         }
@@ -967,7 +979,7 @@ impl<'t> Assembler<'t> {
             }
             (Op::Call, [Symbol(to)]) => {
                 self.code.push(0xe8);
-                self.code_fixups.push(Fixup { at: self.code.len() as u32, symbol: *to, after: 0, call: true });
+                self.code_fixups.push(Fixup { at: self.code.len() as u32, symbol: *to, after: 0, call: true, from: None });
                 self.code.extend([0; 4]);
             }
             (Op::Call | Op::Jump(None), [rm @ (R(Reg { size: 8, .. }) | M(Mem { size: 8, .. }))]) => {
@@ -1094,6 +1106,13 @@ impl<'t> Assembler<'t> {
             }
             (Op::Set(cond), [rm]) if size_of(rm)? == 1 => self.encode(0, false, 1, 0x90 + cond, 0, rm, matches!(rm, R(r) if r.rex), 0),
             (Op::CMov(cond), [R(d), rm]) if matches!(d.size, 4 | 8) && fits(rm, d.size) => self.encode(0, d.size == 8, 1, 0x40 + cond, d.n, rm, false, 0),
+            (Op::Swap, [R(r)]) if matches!(r.size, 4 | 8) => {
+                let rex = u8::from(r.size == 8) << 3 | r.n >> 3;
+                if rex != 0 {
+                    self.code.push(0x40 | rex);
+                }
+                self.code.extend([0x0f, 0xc8 | r.n & 7]);
+            }
             (Op::Count(pre, op), [R(d), rm]) if matches!(d.size, 4 | 8) && fits(rm, d.size) => self.encode(pre, d.size == 8, 1, op, d.n, rm, false, 0),
             (Op::Bit(k), [rm @ (R(_) | M(_)), by]) if matches!(size_of(rm)?, 4 | 8) => {
                 let wide = size_of(rm)? == 8;
@@ -1350,8 +1369,16 @@ impl<'t> Assembler<'t> {
             from = to;
             while let Some(fixup) = fixups.next_if(|f| (f.at as usize) < to) {
                 let at = fixup.at + more;
-                match place(&self.symbols[fixup.symbol as usize]).filter(|_| fixup.call) {
-                    Some(target) => code[at as usize..at as usize + 4].copy_from_slice(&(target.wrapping_sub(at + 4)).to_le_bytes()),
+                let symbol = &self.symbols[fixup.symbol as usize];
+                if let Some(from) = fixup.from {
+                    let (Some(to), Some(from)) = (place(symbol), place(&self.symbols[from as usize])) else { return unknown() };
+                    code[at as usize..at as usize + 4].copy_from_slice(&to.wrapping_sub(from).to_le_bytes());
+                    continue;
+                }
+                // (a label of a function's own is here too: nothing else knows it)
+                let own = symbol.name.starts_with("label") && !symbol.function && !symbol.public;
+                match place(symbol).filter(|_| fixup.call || own) {
+                    Some(target) => code[at as usize..at as usize + 4].copy_from_slice(&(target.wrapping_sub(at + 4 + u32::from(fixup.after))).to_le_bytes()),
                     None => {
                         used[fixup.symbol as usize] = true;
                         // (IMAGE_REL_AMD64_REL32, or REL32_1 to _5: how many bytes come after it)

@@ -1,6 +1,6 @@
 pub mod ir_translator;
 pub(crate) mod common;
-mod fold;
+pub mod fold;
 mod peephole;
 pub(crate) mod dialect;
 pub mod target;

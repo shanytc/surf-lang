@@ -4,6 +4,7 @@
 //! The file and what it includes are made tokens (`lex`, `pp`); its declarations are read first (`decl`), then the
 //! bodies of its functions, each by itself (`stmt`, `expr`), on several threads if there are many.
 
+mod bytes;
 mod decl;
 mod expr;
 mod headers;

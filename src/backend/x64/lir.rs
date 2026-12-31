@@ -40,6 +40,8 @@ mod choices;
 mod downward;
 pub(super) mod globals;
 mod sums;
+mod swaps;
+mod tables;
 mod held;
 mod kept;
 mod lanes;
@@ -54,6 +56,7 @@ mod smalls;
 mod scout;
 mod tested;
 mod walks;
+mod ways;
 mod threes;
 mod totals;
 mod turns;
@@ -796,6 +799,8 @@ enum Ins {
     ShiftZeros { wide: bool, dst: V, a: V, count: Op },
     /// `dst` = `a` with the lowest `by` of its 32 (or `wide`: 64) bits moved round to the top: `ror`
     Turn { wide: bool, dst: V, a: V, by: u8 },
+    /// `dst` = the lowest `size` bytes of `a` the other way round (of 2, all above them 0): `bswap`
+    Swap { size: u8, dst: V, a: V },
     /// `dst` = `a / b` or (`rem`) `a % b`, 64 bits, `signed` (toward zero) or not
     DivWide { rem: bool, signed: bool, dst: V, a: V, b: V },
     /// `dst` = the high 64 bits of the product of `a` and `b`, `signed` or not
@@ -1102,6 +1107,9 @@ enum Term {
     Ret(Option<V>),
     /// nothing comes after: the block ends in a call that doesn't return (`exit`)
     Never,
+    /// to the address in `by`, one of the blocks in `to`: how far each is from the table is in the table, called `label`, that
+    /// follows (see `tables`)
+    Table { by: V, to: Vec<B>, label: String },
 }
 
 impl Ins {
@@ -1140,6 +1148,7 @@ impl Ins {
             | Ins::MulHigh { dst, .. }
             | Ins::ShiftZeros { dst, .. }
             | Ins::Turn { dst, .. }
+            | Ins::Swap { dst, .. }
             | Ins::DivBy { dst, .. }
             | Ins::Adc { dst, .. }
             | Ins::Cmov { dst, .. }
@@ -1211,6 +1220,7 @@ impl Ins {
             | Ins::MulHigh { dst, .. }
             | Ins::ShiftZeros { dst, .. }
             | Ins::Turn { dst, .. }
+            | Ins::Swap { dst, .. }
             | Ins::DivBy { dst, .. }
             | Ins::Adc { dst, .. }
             | Ins::Cmov { dst, .. }
@@ -1343,7 +1353,7 @@ impl Ins {
                 out.push(*a);
                 op(count, out);
             }
-            Ins::Un { a, .. } | Ins::Count { a, .. } | Ins::Turn { a, .. } => out.push(*a),
+            Ins::Un { a, .. } | Ins::Count { a, .. } | Ins::Turn { a, .. } | Ins::Swap { a, .. } => out.push(*a),
             Ins::Div { a, b, .. } | Ins::DivWide { a, b, .. } | Ins::MulHigh { a, b, .. } | Ins::DivRem { a, b, .. } => {
                 out.push(*a);
                 out.push(*b);
@@ -1472,7 +1482,7 @@ impl Ins {
                 out.push(a);
                 op(count, &mut out);
             }
-            Ins::Un { a, .. } | Ins::Count { a, .. } | Ins::Turn { a, .. } => out.push(a),
+            Ins::Un { a, .. } | Ins::Count { a, .. } | Ins::Turn { a, .. } | Ins::Swap { a, .. } => out.push(a),
             Ins::Div { a, b, .. } | Ins::DivWide { a, b, .. } | Ins::MulHigh { a, b, .. } | Ins::DivRem { a, b, .. } => {
                 out.push(a);
                 out.push(b);
@@ -1615,6 +1625,7 @@ impl Ins {
                 | Ins::Shift { .. }
                 | Ins::ShiftZeros { .. }
                 | Ins::Turn { .. }
+                | Ins::Swap { .. }
                 | Ins::MulHigh { .. }
                 | Ins::Set { cmp: Cmp::Regs(..), .. }
                 | Ins::Cmov { cmp: Cmp::Regs(..), .. }
@@ -1717,7 +1728,7 @@ impl Term {
     fn tell_uses(&self, out: &mut impl Told) {
         match self {
             Term::Br { cmp, .. } => cmp.uses(out),
-            Term::Ret(Some(v)) => out.push(*v),
+            Term::Ret(Some(v)) | Term::Table { by: v, .. } => out.push(*v),
             Term::Ret(None) | Term::Open | Term::Never | Term::Jmp(_) => {}
         }
     }
@@ -1726,7 +1737,7 @@ impl Term {
         let mut out = Vec::new();
         match self {
             Term::Br { cmp, .. } => cmp.uses_mut(&mut out),
-            Term::Ret(Some(v)) => out.push(v),
+            Term::Ret(Some(v)) | Term::Table { by: v, .. } => out.push(v),
             Term::Ret(None) | Term::Open | Term::Never | Term::Jmp(_) => {}
         }
         out
@@ -1736,6 +1747,15 @@ impl Term {
         match self {
             Term::Jmp(to) => Few::one(*to),
             Term::Br { yes, no, .. } => Few::two(*yes, *no),
+            Term::Table { to, .. } => {
+                let mut out = Few::new();
+                // (each once)
+                let mut each = to.clone();
+                each.sort_unstable();
+                each.dedup();
+                each.into_iter().for_each(|b| out.push(b));
+                out
+            }
             Term::Open | Term::Never | Term::Ret(_) => Few::new(),
         }
     }
@@ -2790,6 +2810,7 @@ impl Func {
                     let (yes, no) = (through(&self.blocks, yes), through(&self.blocks, no));
                     if yes == no { Term::Jmp(yes) } else { Term::Br { cc, wide, cmp, yes, no } }
                 }
+                Term::Table { by, to, label } => Term::Table { by, to: to.into_iter().map(|b| through(&self.blocks, b)).collect(), label },
                 other => other,
             };
             self.blocks[b].term = term;
@@ -3954,6 +3975,19 @@ pub const CALLS: [usize; 4] = [6, 12, 24, 48];
 /// table is put where it's used: Keys 13% faster than with 100).
 const HOT: usize = 180;
 
+/// `HOT` and `SMALL` (see there) in a program of so many functions of its own, at -O1 to -O3. A big one has thousands of calls
+/// in loops, most of them seldom run, and copies of what they call only make it longer to build and to read from memory. In
+/// place of these go more of the small functions, wherever they're called. In steps, so that a function more or less
+/// seldom changes what's made of the others (measured: SQLite's 2,500 functions, 3,257 KB with 180 and 20, are 1,005 KB and
+/// 5% faster with 60 and 40, built in a third of the time).
+fn sizes_in_place(functions: usize) -> (usize, usize) {
+    match functions {
+        0..=400 => (HOT, SMALL),
+        401..=1000 => (90, 30),
+        _ => (60, 40),
+    }
+}
+
 /// As `HOT`, for a first stage of Surf's math (see `runtime::first_stage`): measured, tan's and
 /// atan's are faster in the loop.
 const FIRST_STAGE: usize = 500;
@@ -4048,7 +4082,7 @@ const BUDGET: usize = 6000;
 const UNFORESEEN: i64 = 256;
 
 /// The size (see `size`) above which a function is made the first way.
-const LARGE: usize = 20000;
+const LARGE: usize = 100_000;
 
 /// At `-Os`, the most a list's, a queue's or a map's method may be, with what it calls that goes with it (see `size`),
 /// the most places it's called from, and the most one is times the other, for its code to go in the loops that call it.
@@ -4199,6 +4233,8 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<Name, (
             }
         }
     }
+    let own = |name: &str| !runtime::is_runtime(name) && !crate::frontend::preprocess::library_code(name);
+    let (hot, small) = sizes_in_place(nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if own(name))).count());
     // (the math functions made for both kinds of CPU: see `by_cpu`)
     let choices: HashSet<&str> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { name.strip_suffix(runtime::ANY) } else { None }).collect();
     let inline = cg.parts(nodes, |cg, part| {
@@ -4342,7 +4378,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<Name, (
             if crate::frontend::runtime::math(name) && size > SMALL && !once {
                 return (crate::frontend::runtime::first_stage(name) && size <= FIRST_STAGE).then(|| (name.clone(), (node, false)));
             }
-            (once || size <= HOT).then(|| (name.clone(), (node, once || size <= SMALL)))
+            (once || size <= hot).then(|| (name.clone(), (node, once || size <= small)))
         });
         inline.collect::<Vec<_>>()
     });
@@ -4557,6 +4593,20 @@ fn put_instead(e: &mut Expr, instead: &[(Name, &Expr)]) {
     } else if names_any(e, instead) {
         children_mut(e).for_each(|c| put_instead(c, instead));
     }
+}
+
+/// Whether the loop with nothing to test whose body this is ends in its first round: it's left at its end, and nothing in it goes
+/// on with the next.
+fn done_once(body: &[IRNode]) -> bool {
+    fn goes_on(nodes: &[IRNode], depth: usize) -> bool {
+        nodes.iter().any(|node| match node {
+            IRNode::Continue(n) => *n == depth,
+            IRNode::Loop { body, step, .. } => goes_on(body, depth + 1) || goes_on(step, depth + 1),
+            IRNode::If { then_branch, else_branch, .. } => goes_on(then_branch, depth) || goes_on(else_branch.as_deref().unwrap_or_default(), depth),
+            _ => false,
+        })
+    }
+    matches!(body.last(), Some(IRNode::Break(_) | IRNode::Return(_))) && !goes_on(body, 0)
 }
 
 /// Whether `nodes` give variable `name` a value somewhere (an assignment, or its declaration).
@@ -13654,6 +13704,19 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let Some(halving) = self.halving(cond, body) else { unreachable!() };
                 self.halving_loop(cond, halving);
             }
+            // (C's blocks that something inside goes out of: nothing goes round, so it's no loop)
+            IRNode::Loop { cond: None, body, step } if step.is_empty() && done_once(body) => {
+                (self.once, self.counting) = (false, None);
+                self.counted.clear();
+                let exit = self.block();
+                self.loops.push((exit, exit));
+                self.at_least.retain(|(x, y)| !assigns(body, x) && !assigns(body, y));
+                let outer_facts = self.at_least.clone();
+                self.stmts(body);
+                self.at_least = outer_facts;
+                self.loops.pop();
+                self.start(exit);
+            }
             IRNode::Loop { cond, body, step } => {
                 // the condition is tested after the step: a round takes one jump
                 let exit = self.block();
@@ -16134,17 +16197,7 @@ fn hoist(f: &mut Func) {
             _ => None,
         };
         for p in outside {
-            match &mut f.blocks[p].term {
-                Term::Jmp(to) if *to == head => *to = pre,
-                Term::Br { yes, no, .. } => {
-                    for to in [yes, no] {
-                        if *to == head {
-                            *to = pre;
-                        }
-                    }
-                }
-                _ => {}
-            }
+            retarget(&mut f.blocks[p].term, head, pre);
         }
         let at = match after {
             Some(p) => f.order.iter().position(|b| *b == p).unwrap() + 1,
@@ -17614,7 +17667,7 @@ fn worked_out_there(f: &mut Func) {
             while i > 0 {
                 i -= 1;
                 let ins = &f.blocks[b].ins[i];
-                if !matches!(ins, Ins::Mov { .. } | Ins::Bin { .. } | Ins::Shift { .. } | Ins::Lea { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::ShiftZeros { .. } | Ins::Turn { .. }) {
+                if !matches!(ins, Ins::Mov { .. } | Ins::Bin { .. } | Ins::Shift { .. } | Ins::Lea { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::ShiftZeros { .. } | Ins::Turn { .. } | Ins::Swap { .. }) {
                     continue;
                 }
                 let [d] = ins.defs()[..] else { continue };
@@ -17930,6 +17983,7 @@ fn dead_stores(f: &mut Func) {
                     | Ins::MulHigh { .. }
                     | Ins::ShiftZeros { .. }
                     | Ins::Turn { .. }
+                | Ins::Swap { .. }
                     | Ins::DivRem { .. }
                     | Ins::DivBy { .. }
                     | Ins::FConst { .. }
@@ -18299,7 +18353,7 @@ fn forward_stores(f: &mut Func) {
                 stored = next;
                 continue;
             }
-            let writes_memory = !matches!(&*ins, Ins::FourRoots { .. } | Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Count { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::Turn { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairPick { .. } | Ins::PairMask { .. } | Ins::PairZero { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. } | Ins::Alike { .. });
+            let writes_memory = !matches!(&*ins, Ins::FourRoots { .. } | Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Count { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::Turn { .. } | Ins::Swap { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairPick { .. } | Ins::PairMask { .. } | Ins::PairZero { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. } | Ins::Alike { .. });
             if let Some((addr, src, ..)) = &stored {
                 let mut named = Few::new();
                 addr.uses(&mut named);
@@ -19114,6 +19168,7 @@ fn retarget(term: &mut Term, from: B, to: B) {
                 }
             }
         }
+        Term::Table { to: all, .. } => all.iter_mut().filter(|b| **b == from).for_each(|b| *b = to),
         _ => {}
     }
 }
@@ -19480,6 +19535,7 @@ fn reuse(f: &mut Func) {
                     | Ins::MulHigh { .. }
                     | Ins::ShiftZeros { .. }
                     | Ins::Turn { .. }
+                | Ins::Swap { .. }
                     | Ins::DivRem { .. }
                     | Ins::DivBy { .. }
                     | Ins::FConst { .. }
@@ -20524,7 +20580,7 @@ impl Graph {
                             g.same(*dst, *b);
                         }
                     }
-                    Ins::Un { dst, a, .. } | Ins::Shift { dst, a, .. } | Ins::ShiftZeros { dst, a, .. } | Ins::Turn { dst, a, .. } | Ins::AddWide { dst, a, .. } => g.same(*dst, *a),
+                    Ins::Un { dst, a, .. } | Ins::Shift { dst, a, .. } | Ins::ShiftZeros { dst, a, .. } | Ins::Turn { dst, a, .. } | Ins::Swap { dst, a, .. } | Ins::AddWide { dst, a, .. } => g.same(*dst, *a),
                     _ => {}
                 }
                 if changed != 0 {
@@ -23792,6 +23848,16 @@ impl Emit<'_, '_, '_> {
                 }
                 self.emit(&format!("ror {}, {by}", self.r(*dst, size)));
             }
+            Ins::Swap { size, dst, a } => {
+                let whole = (*size).max(4);
+                if self.reg[*dst] != self.reg[*a] {
+                    self.emit(&format!("mov {}, {}", self.r(*dst, whole), self.r(*a, whole)));
+                }
+                match size {
+                    2 => self.emit(&format!("ror {}, 8", self.r(*dst, 2))),
+                    _ => self.emit(&format!("bswap {}", self.r(*dst, whole))),
+                }
+            }
             Ins::MulHigh { signed, dst, a, b } => {
                 if self.reg[*a] != RAX {
                     self.emit(&format!("mov rax, {}", self.r(*a, 8)));
@@ -24778,10 +24844,12 @@ impl Emit<'_, '_, '_> {
                 Term::Jmp(to) => vec![*to],
                 Term::Br { yes, no, .. } if Some(*yes) == next => vec![*no],
                 Term::Br { yes, no, .. } => vec![*yes, *no],
+                Term::Table { to, .. } => to.clone(),
                 _ => Vec::new(),
             };
+            let named = matches!(f.blocks[b].term, Term::Table { .. });
             for to in jumped {
-                if Some(to) != next && labels[to].is_none() {
+                if (Some(to) != next || named) && labels[to].is_none() {
                     labels[to] = Some(self.cg.new_label());
                 }
             }
@@ -24965,6 +25033,14 @@ impl Emit<'_, '_, '_> {
                     }
                 }
                 Term::Ret(v) => self.leave(*v),
+                Term::Table { by, to, label } => {
+                    self.emit(&format!("jmp {}", self.r(*by, 8)));
+                    self.cg.place_label(label);
+                    let far = |to: &B| format!("{}-{label}", labels[*to].as_ref().expect("a block jumped to has a label"));
+                    for some in to.chunks(8) {
+                        self.emit(&format!("dd {}", some.iter().map(far).collect::<Vec<String>>().join(", ")));
+                    }
+                }
             }
         }
     }
@@ -26033,6 +26109,7 @@ fn finish(f: &mut Func) {
     if f.small {
         tested::steps_from_tested(f);
     }
+    tables::tables(f);
 }
 
 /// What's read from a new list, queue or map before anything is written there is 0: `__sf_cell_new` gives bytes that
@@ -26131,6 +26208,10 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], re
     if fields_not_null(&mut f) {
         f.clean();
     }
+    if ways::known_ways(&mut f) {
+        f.clean();
+        ways::loops_again(&mut f);
+    }
     for _ in 0..8 {
         if !(constants(&mut f, &cg.tables) | thread(&mut f) | known_tests(&mut f) | set_branches(&mut f)) {
             break;
@@ -26147,6 +26228,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], re
             f.clean();
         }
     }
+    swaps::swaps(&mut f);
     addresses_not_null(&mut f);
     counts_unmasked(&mut f);
     hoist(&mut f);
@@ -26419,6 +26501,22 @@ fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: boo
     straight_on(&mut f, &reg);
     counters_unread(&mut f);
     let natural = not_negative(&f);
+    // (the tables jumped through get their labels)
+    for b in f.order.clone() {
+        if let Term::Table { label, .. } = &mut f.blocks[b].term {
+            *label = cg.new_label();
+            let (label, called) = (label.clone(), tables::named(b));
+            for at in f.order.clone() {
+                for ins in &mut f.blocks[at].ins {
+                    for addr in ins.addrs_mut() {
+                        if matches!(&addr.base, Base::Symbol(s) if *s == called) {
+                            addr.base = Base::Symbol(label.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
     let bytes = if f.small { byte_only(&f) } else { vec![false; f.wide.len()] };
     Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, compared: None, windows, tail, in_tail: false, xmm0_zero: false, bytes, leaving: None }.body();
     cg.range_errors();

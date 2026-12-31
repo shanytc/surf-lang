@@ -31,10 +31,11 @@ pub fn aligned(code: &str) -> (&str, &str) {
     code.split_at(if code.starts_with("    align ") { code.find('\n').map_or(0, |end| end + 1) } else { 0 })
 }
 
-/// Whether nothing after `line`, a function's last, is gone on into: it's a `ret`, a jump, or a call of what stops the program.
+/// Whether nothing after `line`, a function's last, is gone on into: it's a `ret`, a jump (or the table of one), or a call of what
+/// stops the program.
 pub fn is_end(line: &str) -> bool {
     const STOPS: [&str; 5] = ["sf___sf_out_of_range_at", "sf___sf_out_of_range", "sf___sf_division_by_zero", "sf___sf_null_used", "sf___sf_trapped"];
-    line == "    ret" || line.starts_with("    jmp ") || line.strip_prefix("    call ").is_some_and(|name| STOPS.contains(&name))
+    line == "    ret" || line.starts_with("    jmp ") || line.starts_with("    dd ") || line.strip_prefix("    call ").is_some_and(|name| STOPS.contains(&name))
 }
 
 fn is_name(c: char) -> bool {

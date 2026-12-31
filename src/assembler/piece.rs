@@ -109,8 +109,11 @@ impl Piece {
         }
         for fixup in &self.fixups {
             out.extend(fixup.at.to_le_bytes());
-            out.extend([fixup.after, u8::from(fixup.call)]);
+            out.extend([fixup.after, u8::from(fixup.call) + 2 * u8::from(fixup.from.is_some())]);
             named(fixup.symbol, out);
+            if let Some(from) = fixup.from {
+                named(from, out);
+            }
         }
     }
 }
@@ -175,7 +178,7 @@ impl<'t> Assembler<'t> {
                 what => what,
             },
         }));
-        self.code_fixups.extend(piece.fixups.iter().map(|f| Fixup { at: start + f.at, symbol: names[f.symbol as usize], ..*f }));
+        self.code_fixups.extend(piece.fixups.iter().map(|f| Fixup { at: start + f.at, symbol: names[f.symbol as usize], from: f.from.map(|n| names[n as usize]), ..*f }));
         self.code.extend(&piece.code);
         Ok(())
     }

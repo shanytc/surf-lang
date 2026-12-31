@@ -506,7 +506,7 @@ fn hot(f: &Func, b: B, code: &std::ops::Range<usize>, bases: &NumberSet) -> Opti
     let counts = |ins: &Ins| {
         matches!(
             ins,
-            Ins::Mov { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Count { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::Turn { .. } | Ins::MulHigh { .. } | Ins::Set { cmp: Cmp::Regs(..) | Cmp::Test(..), .. } | Ins::Cmov { cmp: Cmp::Regs(..) | Cmp::Test(..), .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::DivBy { .. } | Ins::Range { checked: false, .. }
+            Ins::Mov { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Count { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::Turn { .. } | Ins::Swap { .. } | Ins::MulHigh { .. } | Ins::Set { cmp: Cmp::Regs(..) | Cmp::Test(..), .. } | Ins::Cmov { cmp: Cmp::Regs(..) | Cmp::Test(..), .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::DivBy { .. } | Ins::Range { checked: false, .. }
         ) && !ins.defs().iter().any(|v| f.float[*v])
             && !ins.any_use(|v| f.float[v])
     };
