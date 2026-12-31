@@ -271,7 +271,7 @@ impl IRTranslator {
         let making = crate::ready::making();
         let mut varying: crate::fast::HashSet<String> = Default::default();
         let others = if making {
-            nodes.retain(|n| !matches!(n, IRNode::Function { body, .. } if crate::frontend::runtime::is_stub(body)));
+            nodes.retain(|n| !matches!(n, IRNode::Function { body, .. } if crate::frontend::optimize::called_without(body).is_some()));
             varying = crate::frontend::optimize::told_of_floats(&nodes);
             Default::default()
         } else {
@@ -353,7 +353,7 @@ impl IRTranslator {
         crate::frontend::by_value::apply(&mut chosen, &by_value);
         if crate::ready::is_used() {
             for name in chosen.iter().filter(|n| crate::ready::is_ready(n)).filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name) } else { None }) {
-                assert_eq!(crate::ready::get(name).map(|f| f.by_value), Some(by_value.contains_key(name)), "{name}: how it's handed 64-bit numbers");
+                assert_eq!(crate::ready::get(name).or_else(|| crate::ready::library(name)).map(|f| f.by_value), Some(by_value.contains_key(name)), "{name}: how it's handed 64-bit numbers");
             }
         }
         let nodes = &chosen[..];

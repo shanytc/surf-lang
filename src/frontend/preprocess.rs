@@ -3254,6 +3254,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     // the names the target and the command line define, as files of `#define`s
     let built_in: String = predefined(options.target).iter().map(|(n, v)| format!("#define {n} {v}\n")).collect();
     p.file("<built-in>", &built_in, &dir, None);
+    p.of_target = p.macros.clone();
     if !options.defines.is_empty() {
         let defines: String = options.defines.iter().map(|(n, v)| format!("#define {n} {v}\n")).collect();
         p.file("<command line>", &defines, &dir, None);
@@ -3328,7 +3329,16 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     if found.has(&p.out, QUEUES) && super::algorithms::queues(&mut p.out, &p.imports) {
         // (no `maxlen` in the program: nothing asks whether a queue is full)
         let most = p.out.iter().any(|(t, _)| matches!(t, Token::Identifier(w) if w == "bounded" || w == "from_bounded"));
-        let text = if most { std::borrow::Cow::from(DEQUE) } else { std::borrow::Cow::from(DEQUE.replace("self.maxlen >= 0", "false           ")) };
+        if most {
+            crate::ready::without_queues();
+        }
+        let blank = |text: &str, asks: &str| text.replace(asks, &" ".repeat(asks.len()));
+        let text = if most {
+            std::borrow::Cow::from(DEQUE)
+        } else {
+            let text = blank(&blank(DEQUE, "if self.maxlen >= 0 && self.full_slow(true) { return; }"), "if self.maxlen >= 0 && self.full_slow(false) { return; }");
+            std::borrow::Cow::from(text.replace("self.maxlen >= 0", "false           "))
+        };
         p.file("deque.sf", &text, &dir, None);
     }
     found.stale = true;
@@ -4691,6 +4701,8 @@ struct Pre {
     errors: Vec<Diagnostic>,
     hit_unterminated_string: bool,
     macros: HashMap<String, Macro>,
+    /// Those of the target, all that Surf's libraries know: a program's `#define count 7` isn't meant for them.
+    of_target: HashMap<String, Macro>,
     rules: HashMap<String, Vec<Rule>>,
     /// files with `#pragma once`
     once: HashSet<PathBuf>,
@@ -4866,7 +4878,15 @@ impl Pre {
         if let Some(p) = &path {
             self.reading.push(p.clone());
         }
+        let rules = if library { std::mem::take(&mut self.rules) } else { HashMap::default() };
+        if library {
+            std::mem::swap(&mut self.macros, &mut self.of_target);
+        }
         let skipped = self.run(&mut tokens, dir, path.as_deref());
+        if library {
+            std::mem::swap(&mut self.macros, &mut self.of_target);
+            self.rules = rules;
+        }
         if path.is_some() {
             self.reading.pop();
         }

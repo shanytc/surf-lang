@@ -31,6 +31,9 @@ pub fn build_in(nodes: &mut [IRNode], functions: &Functions) -> Option<Functions
         if told.is_empty() {
             break;
         }
+        if crate::ready::making() {
+            crate::ready::told(told.keys().cloned());
+        }
         let functions = now.get_or_insert_with(|| functions.clone());
         for (name, constants) in &told {
             for name in [name.clone(), written(name)] {

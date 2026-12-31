@@ -416,6 +416,14 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::L
     let starts = [PAGE, data_at, zeros_at, fixed_at];
     let place = |(part, at): (Part, usize)| starts[part as usize] + at;
     let slot = |number: u32| PAGE + table_at + table.slots[number as usize];
+    // (`SURF_SIZES=1`: how many bytes each function takes, with what's between it and the next)
+    if std::env::var_os("SURF_SIZES").is_some() {
+        let mut all: Vec<(usize, &str)> = known.iter().filter(|(_, (part, _))| *part == Part::Code).map(|(name, at)| (place(*at), *name)).collect();
+        all.sort();
+        all.push((PAGE + sizes[0], ""));
+        all.windows(2).for_each(|w| eprintln!("SIZE {} {}", w[1].0 - w[0].0, w[0].1));
+        eprintln!("PARTS code {} imports {} data {} zeros {} fixed {} all {code_all} {data_all}", sizes[0], imported_end - sizes[0], sizes[1], sizes[2], sizes[3]);
+    }
 
     // (an imported function's: the jump to it, or where its address is, which the system fills in)
     let outside = |name: &str| match name.strip_prefix("__imp_") {

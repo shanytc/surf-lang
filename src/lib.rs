@@ -37,6 +37,12 @@ pub fn try_compile_with(src: &str, backend: Backend, target: Target, format: For
     compile_reading(&|options| Parser::from_source("input.sf", src, None, options), options, backend, target, format, opt, cpu)
 }
 
+/// `try_compile_with` for a program all of whose libraries are made, also what it doesn't call (see `ready::make`).
+pub(crate) fn compile_whole(src: &str, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<(String, Vec<String>), CompileError> {
+    let options = frontend::preprocess::Options { target, whole: true, fast: Some(opt != Opt::Os), ..frontend::preprocess::Options::default() };
+    compile_parser(Parser::from_source("input.sf", src, None, &options), backend, target, format, opt, cpu).map(|made| made.expect("a program read whole"))
+}
+
 /// Like `try_compile_for`, for the program in file `path` (and the files it uses), with the
 /// names `defines` defined (`-D`).
 pub fn try_compile_file(path: &std::path::Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt) -> Result<(String, Vec<String>), CompileError> {
@@ -101,7 +107,7 @@ fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Forma
     // (only the fields used of a struct read from a list)
     frontend::fields::read(&mut ir, &p.defs);
     let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os, !free_all(), frontend::known::Copies::at(opt, whole));
-    if p.asked_for_more() {
+    if p.asked_for_more() || ready::missed() {
         return Ok(None);
     }
     // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)

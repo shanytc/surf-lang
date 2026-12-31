@@ -36,6 +36,21 @@ pub struct Dialect {
     pub shared: Option<&'static str>,
 }
 
+/// The name of function `name` in assembly, after what all begin with (see `Dialect::function_symbol`).
+pub fn plain_name(name: &str) -> String {
+    name
+        .chars()
+        .map(|c| match c {
+            '<' => "_of_".to_string(),
+            '>' => "_".to_string(),
+            '*' => "ptr_".to_string(),
+            crate::frontend::clib::OWN => String::new(),
+            '[' | ']' | ';' | ' ' | ',' | '(' | ')' | '-' => "_".to_string(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
 impl Dialect {
     pub fn new(syntax: Syntax, target: Target, format: Format) -> Dialect {
         Dialect { syntax, target, format, unicode: true, library: false, shared: None }
@@ -159,17 +174,7 @@ impl Dialect {
         }
         // (a function made for a type such as `Option<*int>` has the type's name in its own:
         // the characters assemblers don't take in a name are written as letters)
-        let plain: String = name
-            .chars()
-            .map(|c| match c {
-                '<' => "_of_".to_string(),
-                '>' => "_".to_string(),
-                '*' => "ptr_".to_string(),
-                crate::frontend::clib::OWN => String::new(),
-                '[' | ']' | ';' | ' ' | ',' | '(' | ')' | '-' => "_".to_string(),
-                c => c.to_string(),
-            })
-            .collect();
+        let plain = plain_name(name);
         self.extern_symbol(&format!("sf_{plain}"))
     }
 

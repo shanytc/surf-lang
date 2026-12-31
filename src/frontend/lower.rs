@@ -196,10 +196,52 @@ fn runtime_back(mut nodes: Vec<IRNode>, mut aside: HashMap<String, Vec<IRNode>>)
 /// many, and most of them go in place of their calls.)
 const BIG: usize = 8000;
 
+/// A function's name, what it takes and what it gives.
+type Signature = (String, (Vec<(String, Type)>, Type));
+
+/// The functions of the libraries' made ahead that lowered program `out` comes to call, put where they were left out, or
+/// added: with their own bodies, or with what stands for them (see `ready::Function::node`). The others, which nothing calls,
+/// stay as they are. What's said of the numbers those added take is added to `wide` (see `by_value::written`).
+fn put_ahead(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>) {
+    let mut places: HashMap<String, usize> = HashMap::default();
+    let mut todo: Vec<String> = Vec::new();
+    for (i, node) in out.iter().enumerate() {
+        let IRNode::Function { name, body, .. } = node else { continue };
+        if super::optimize::called_without(body).is_none() {
+            super::optimize::names(body, &mut |name| {
+                if name.starts_with("__sf_") || super::libraries::function(name) {
+                    todo.push(name.to_string());
+                }
+            });
+        }
+        if super::optimize::called_without(body).is_some() && !super::runtime::is_stub(body) {
+            places.insert(name.clone(), i);
+        }
+    }
+    let known: HashSet<String> = out.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.clone()) } else { None }).collect();
+    let mut done: HashSet<String> = HashSet::default();
+    while let Some(name) = todo.pop() {
+        if !done.insert(name.clone()) || known.contains(&name) && !places.contains_key(&name) {
+            continue;
+        }
+        let Some(ready) = crate::ready::library(&name) else { continue };
+        match places.get(&name) {
+            Some(place) => out[*place] = ready.node(),
+            None => {
+                out.push(ready.node());
+                wide.extend(ready.wide());
+            }
+        }
+        if ready.is_own() {
+            todo.extend(ready.needs().map(str::to_string));
+        }
+    }
+}
+
 /// The runtime's functions that lowered program `out` comes to call, where they're without their bodies (see
 /// `runtime::heads`), read and lowered on their own: their types are all written, so what the program does changes
 /// nothing in them. Gives what's said of what they print (see `small_c::Printed`).
-fn write_runtime(out: &mut [IRNode], defs: &Defs, pointer: i64, small: bool, copies: Copies) -> Vec<String> {
+fn write_runtime(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>, defs: &Defs, pointer: i64, small: bool, copies: Copies) -> Vec<String> {
     use super::runtime;
     // (another thread may have what's the first one's to free: every function of it is made for the program. And a big
     // program is built again from what's left of it, which has all its functions)
@@ -210,9 +252,27 @@ fn write_runtime(out: &mut [IRNode], defs: &Defs, pointer: i64, small: bool, cop
         }
         statements > BIG
     };
-    if crate::ready::is_used() && (super::threads::starts_threads(out) || is_big(out)) {
-        crate::fast::done("made without the functions made ahead");
+    // (those of the libraries' left out for the ones made ahead; a program with a function of its own by such a name keeps to that)
+    let ahead = |n: &IRNode| match n {
+        IRNode::Function { body, .. } => super::optimize::called_without(body) == Some(super::generics::AHEAD),
+        _ => false,
+    };
+    let any = crate::ready::is_used() && out.iter().any(ahead);
+    let own = |n: &IRNode| match n {
+        IRNode::Function { name, body, .. } if super::optimize::called_without(body).is_none() && crate::ready::library(name).is_some() => Some(name.clone()),
+        _ => None,
+    };
+    let own = if any { out.iter().find_map(own) } else { None };
+    if crate::ready::is_used() && (own.is_some() || super::threads::starts_threads(out) || is_big(out)) {
+        crate::fast::done(&format!("made without the functions made ahead {}", own.unwrap_or_default()));
         crate::ready::stop();
+        if any {
+            crate::ready::miss();
+            return Vec::new();
+        }
+    }
+    if any {
+        put_ahead(out, wide);
     }
     let mut wanted = super::optimize::wanted_of_runtime(out, pointer);
     if crate::ready::is_used() {
@@ -431,6 +491,11 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
         l.still = super::lending::still(&nodes, &types, defs);
     }
     l.still = crate::incremental::settle_functions("still", std::mem::take(&mut l.still));
+    if program && crate::ready::making() {
+        let all = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.clone()) } else { None }).collect();
+        let quiet = super::loop_loans::quiet(all, &nodes, &types, defs);
+        crate::ready::found(crate::ready::Facts { readers: l.self_readers.clone(), still: super::lending::still(&nodes, &types, defs), quiet, lent: l.lends.clone() });
+    }
     // globals that start with constants are data (see `constant_globals`): what sets them is left
     // out of `GLOBALS_FUNCTION`
     let constants = constant_globals(&mut l, &nodes, &types);
@@ -592,7 +657,10 @@ fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: 
     }
     // (a program that starts threads counts atomically and prints each `print` whole)
     super::threads::prepare(&mut out);
-    let mut said = if program { write_runtime(&mut out, defs, pointer, small, copies) } else { Vec::new() };
+    let mut said = if program { write_runtime(&mut out, &mut wide, defs, pointer, small, copies) } else { Vec::new() };
+    if program && crate::ready::making() {
+        crate::ready::lowered(&out, &wide);
+    }
     said.extend(printed.names());
     said.extend(if program { kept } else { Vec::new() });
     if program && crate::incremental::settle_flag("raw bytes", defs.raw_bytes) {
@@ -1075,6 +1143,13 @@ fn function_wrapper(name: &str) -> String {
 
 /// The start of the names of the functions that let an array's values go (see `drop_function`).
 pub const DROP_PREFIX: &str = "__sf_drop_";
+
+/// The name of the function that does what `key` says: the same in every program, as one made ahead calls it by that
+/// (see `ready`).
+fn named_for(prefix: &str, key: &str) -> String {
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    format!("{prefix}{hash:016x}")
+}
 
 /// How many times statements `nodes` (and those in them) give variable `var` a value.
 fn assigned_times(nodes: &[IRNode], var: &str) -> usize {
@@ -6125,6 +6200,7 @@ impl Lowering<'_> {
         let ty = self.lower_type(&Type::Pointer(Box::new(Type::Struct(strukt.to_string()))));
         // (a class others are made from, or made from one, is given back through a pointer that
         // may not say how big it is)
+        crate::ready::varies(&self.func);
         let small = self.small_blocks && !self.defs.is_polymorphic(strukt);
         let room = cast(call(if small { "__sf_new_small" } else { NEW }, vec![int(size)]), area);
         let made = self.literal_in(room, strukt, fields, call_form);
@@ -6267,6 +6343,12 @@ impl Lowering<'_> {
         if !self.made.insert(name.to_string()) {
             return;
         }
+        // (there's the code of this one)
+        if crate::ready::library(name).is_some() {
+            let body = vec![IRNode::Call { name: format!("{}{}", super::generics::UNWRITTEN, super::generics::AHEAD), args: Vec::new() }];
+            self.generated.push(IRNode::Function { name: name.to_string(), params, return_type, body });
+            return;
+        }
         let body = body(self);
         self.generated.push(IRNode::Function { name: name.to_string(), params, return_type, body });
     }
@@ -6280,7 +6362,9 @@ impl Lowering<'_> {
         if let Some(name) = self.literals.get(&key) {
             return name.clone();
         }
-        let name = format!("__sf_l{}{strukt}_{}", strukt.len(), self.literals.iter().filter(|((s, _, _), _)| s == strukt).count());
+        // (named by what it sets: the same in every program)
+        let set: Vec<String> = indices.iter().map(|i| if taken.contains(i) { format!("{i}t") } else { i.to_string() }).collect();
+        let name = format!("__sf_l{}{strukt}_{}", strukt.len(), set.join("_"));
         self.literals.insert(key, name.clone());
         let def = self.defs.strukt(strukt).unwrap().clone();
         let t = Ty::Struct(strukt.to_string());
@@ -6531,7 +6615,7 @@ impl Lowering<'_> {
                     return name.clone();
                 }
                 // (`__sf_drop_`: what lets an array's values go, see `x64::lir::static_texts`)
-                let name = format!("{DROP_PREFIX}{}", self.array_functions.len());
+                let name = named_for(DROP_PREFIX, &key);
                 self.array_functions.insert(key, name.clone());
                 name
             }
@@ -6608,7 +6692,7 @@ impl Lowering<'_> {
                 if let Some(name) = self.array_functions.get(&key) {
                     return name.clone();
                 }
-                let name = format!("__sf_a{}", self.array_functions.len());
+                let name = named_for("__sf_a", &key);
                 self.array_functions.insert(key, name.clone());
                 name
             }
@@ -6830,7 +6914,7 @@ impl Lowering<'_> {
         if let Some(name) = self.array_functions.get(&key) {
             return name.clone();
         }
-        let name = format!("__sf_a{}", self.array_functions.len());
+        let name = named_for("__sf_a", &key);
         self.array_functions.insert(key, name.clone());
         if !elem.in_memory() && !elem.counted() {
             self.by_value.insert(name.clone());
@@ -6867,7 +6951,7 @@ impl Lowering<'_> {
         if let Some(name) = self.array_functions.get(&key) {
             return name.clone();
         }
-        let name = format!("__sf_a{}", self.array_functions.len());
+        let name = named_for("__sf_a", &key);
         self.array_functions.insert(key, name.clone());
         if !elem.in_memory() && !elem.counted() {
             self.by_value.insert(name.clone());
@@ -7098,7 +7182,7 @@ impl Lowering<'_> {
         if let Some(name) = self.array_functions.get(&key) {
             return name.clone();
         }
-        let name = format!("__sf_a{}", self.array_functions.len());
+        let name = named_for("__sf_a", &key);
         self.array_functions.insert(key, name.clone());
         let function = self.defs.method(s, &method).expect("found above").function.clone();
         let params: Vec<(String, Type)> = if equal { vec![("a".to_string(), bytes()), ("b".to_string(), bytes())] } else { vec![("a".to_string(), bytes())] };
@@ -7170,7 +7254,7 @@ impl Lowering<'_> {
         if let Some(name) = self.array_functions.get(&key) {
             return Some(name.clone());
         }
-        let name = format!("__sf_a{}", self.array_functions.len());
+        let name = named_for("__sf_a", &key);
         self.array_functions.insert(key, name.clone());
         let (made, tuple, op) = (name.clone(), tuple.to_string(), op.clone());
         self.generate(&made, vec![("a".to_string(), bytes()), ("b".to_string(), bytes())], Type::Int, move |l| {
@@ -7223,7 +7307,7 @@ impl Lowering<'_> {
         if let Some(name) = self.array_functions.get(&key) {
             return name.clone();
         }
-        let name = format!("__sf_a{}", self.array_functions.len());
+        let name = named_for("__sf_a", &key);
         self.array_functions.insert(key, name.clone());
         let def = self.defs.strukt(tuple).expect("a tuple's struct").clone();
         let (made, tuple) = (name.clone(), tuple.to_string());
@@ -7273,7 +7357,7 @@ impl Lowering<'_> {
         if let Some(name) = self.array_functions.get(&key) {
             return name.clone();
         }
-        let name = format!("__sf_a{}", self.array_functions.len());
+        let name = named_for("__sf_a", &key);
         self.array_functions.insert(key, name.clone());
         let (made, t) = (name.clone(), t.clone());
         self.generate(&made, vec![("at".to_string(), bytes())], Type::U32, move |l| {
@@ -7342,7 +7426,7 @@ impl Lowering<'_> {
         if let Some(name) = self.array_functions.get(&key) {
             return name.clone();
         }
-        let name = format!("__sf_a{}", self.array_functions.len());
+        let name = named_for("__sf_a", &key);
         self.array_functions.insert(key, name.clone());
         let area = pointer_to(self.area(&Ty::Array(Box::new(elem.clone()), len)));
         let (made, elem) = (name.clone(), elem.clone());
@@ -7806,6 +7890,7 @@ impl Lowering<'_> {
                 let kept = self.temp(bytes());
                 nodes.push(IRNode::Assign { name: kept.clone(), value: set });
                 let made = deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(self.layout(&owner).offsets["made"])), pointer_to(Type::Int)));
+                crate::ready::varies(&self.func);
                 let [_, rust, java, js] = self.set_ways;
                 let mut shown = self.set_shown(&kept, &owner, &elem, if rust { 1 } else { 0 });
                 if frozen {
@@ -7825,6 +7910,7 @@ impl Lowering<'_> {
             // a map: `{`, each key and its value (`key: value`, `, ` between them), `}`
             if let Seg::Map { map, owner, key, value } = segs[i].clone() {
                 // (in a program with Python's `collections`, the `{` comes after what they print first)
+                crate::ready::varies(&self.func);
                 let collecting = self.collections;
                 let mut before = segs[..i].to_vec();
                 if !collecting {

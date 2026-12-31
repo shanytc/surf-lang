@@ -78,3 +78,29 @@ fn the_benchmarks_are_read_once() {
     let wrong: Vec<String> = results.into_iter().flatten().collect();
     assert!(wrong.is_empty(), "read again, whole:\n{}", wrong.join("\n"));
 }
+
+/// The libraries' functions for the types programs use most are there as well: a program with these isn't slowed down by reading
+/// and making them. And one whose queues hold only so many, or whose functions are called as the libraries' are, does what it says.
+#[test]
+fn the_libraries_functions_programs_use_most() {
+    let programs = [
+        ("list", 8, "fn main() { let xs: list[int] = []; for i in 0..9 { xs.push(i * 5 % 9); } xs.sort(); printf(\"%d %d\\n\", xs[0], xs[8]); }", "0 8\n"),
+        ("map", 12, "fn main() { let m: dict[string, int] = {}; for w in \"a b a\".split(\" \") { m[w] = m.get(w, 0) + 1; } printf(\"%d %d\\n\", m[\"a\"], len(m)); }", "2 2\n"),
+        ("queue", 8, "from collections import deque\nfn main() { let q: deque[int] = deque([1, 2, 3]); q.append(4); q.appendleft(0); printf(\"%d %d %d\\n\", q.popleft(), q.pop(), len(q)); }", "0 4 3\n"),
+        ("limited", 8, "from collections import deque\nfn main() { let q: deque[int] = deque([1, 2, 3], maxlen=3); q.append(4); q.appendleft(9); q.append(5); printf(\"%d %d %d\\n\", len(q), q.pop(), q.pop()); }", "3 5 3\n"),
+        ("own", 8, "struct Ring { count: int }\nimpl Ring { fn push(&mut self, x: int) { self.count += x; } fn sort(&mut self) { self.count = -self.count; } }\nfn main() { let r = Ring { count: 1 }; r.push(4); r.sort(); let xs: list[int] = []; xs.push(2); xs.push(1); xs.sort(); printf(\"%d %d\\n\", r.count, xs[0]); }", "-5 1\n"),
+    ];
+    let dir = common::scratch_dir("ready_most");
+    for (name, least, program, prints) in programs {
+        let source = dir.join(format!("{name}.sf"));
+        std::fs::write(&source, program).unwrap();
+        for level in ["-O1", "-O2", "-O3"] {
+            let exe = dir.join(format!("{name}{level}.exe"));
+            let said = build(&source, &exe, &[level]).unwrap_or_else(|e| panic!("{name} {level}: {e}"));
+            assert!(!["not foreseen: ", "not read: ", "made without"].iter().any(|what| said.contains(what)), "{name} {level}: {said}");
+            let ahead = said.lines().find_map(|l| l.split("code: ").nth(1)?.split(" functions made ahead").next()?.parse::<usize>().ok()).unwrap_or(0);
+            assert!(ahead >= least, "{name} {level}: only {ahead} made ahead\n{said}");
+            assert_eq!(run(&exe), (Some(0), prints.to_string(), String::new()), "{name} {level}");
+        }
+    }
+}

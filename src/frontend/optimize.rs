@@ -556,6 +556,10 @@ pub fn remove_checks(program: &mut [IRNode]) {
 /// needs them (but not the methods of Surf's libraries' structs, `BigInt`'s say: a call is
 /// written for each use of one).
 fn drop_unused_functions(program: &mut Vec<IRNode>) {
+    // (all of those made ahead are)
+    if crate::ready::making() {
+        return;
+    }
     let again = crate::incremental::roots();
     let from: Vec<&str> = std::iter::once("main").chain(again.iter().map(String::as_str)).collect();
     let Some(reached) = reached(program, &from, &|_, _| {}) else { return };
@@ -579,16 +583,9 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
 /// program at hand comes to use (see `x64::lir::inlined`). None if one that's left has no body (see
 /// `generics::UNWRITTEN`): the program is to be read again, with all of them.
 pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target) -> Option<HashMap<String, Vec<String>>> {
-    // (what stands for a body left out: see `generics::UNWRITTEN`)
-    fn stub(body: &[IRNode]) -> Option<&str> {
-        body.iter().find_map(|s| match s {
-            IRNode::Call { name, .. } | IRNode::Eval(Expr::Call { name, .. }) => name.strip_prefix(super::generics::UNWRITTEN),
-            _ => None,
-        })
-    }
     let unwritten = |n: &IRNode| match n {
         IRNode::Function { name, body, .. } => {
-            let without = stub(body).is_some();
+            let without = called_without(body).is_some();
             if without {
                 crate::fast::done(&format!("not foreseen: {name}"));
             }
@@ -641,8 +638,15 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
             continue;
         }
         if !found.contains(name)
-            && let Some(calls) = stub(body)
+            && let Some(calls) = called_without(body)
         {
+            // (one made ahead: those it calls are known)
+            if let Some(ready) = crate::ready::left_out(name, body) {
+                for called in ready.needs().filter(|called| found.contains(*called)) {
+                    others.entry(called.to_string()).or_default().push(name.clone());
+                }
+                continue;
+            }
             for call in calls.split_whitespace() {
                 let own = call.strip_prefix('.');
                 for called in methods.get(own.unwrap_or(call)).into_iter().flatten() {
@@ -673,6 +677,15 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     found.insert(super::lower::COLLECTIONS_MADE.to_string());
     program.retain(|n| !matches!(n, IRNode::Function { name, .. } if !found.contains(name)));
     (!program.iter().any(unwritten)).then_some(others)
+}
+
+/// What stands for the function's body if `body` is what's written where one is left out: the methods it calls (see
+/// `generics::UNWRITTEN`).
+pub fn called_without(body: &[IRNode]) -> Option<&str> {
+    body.iter().find_map(|s| match s {
+        IRNode::Call { name, .. } | IRNode::Eval(Expr::Call { name, .. }) => name.strip_prefix(super::generics::UNWRITTEN),
+        _ => None,
+    })
 }
 
 /// Those of `asked`, what the code generators call themselves, that a program has to have as functions of its own; and
@@ -883,24 +896,7 @@ fn reached(program: &[IRNode], from: &[&str], also: &(dyn Fn(&str, &mut dyn FnMu
                 add(name);
                 also(name, &mut |other| add(other));
             };
-            visit(
-                body,
-                &mut |node| {
-                    if let IRNode::Call { name, .. } = node {
-                        mention(name);
-                    }
-                },
-                &mut |e| match e {
-                    // (a function whose address is taken)
-                    Expr::Call { name, args } if name == super::lower::FN_ADDRESS => {
-                        if let Some(Expr::Literal(Literal::String(function))) = args.first() {
-                            mention(function);
-                        }
-                    }
-                    Expr::Call { name, .. } | Expr::Variable(name) => mention(name),
-                    _ => {}
-                },
-            );
+            names(body, &mut |name| mention(name));
             named.push((name, found.into_inner().into_iter().collect()));
         }
         named
@@ -912,6 +908,28 @@ fn reached(program: &[IRNode], from: &[&str], also: &(dyn Fn(&str, &mut dyn FnMu
         todo.extend(named.get(name).into_iter().flatten().filter(|name| reached.insert(name)));
     }
     Some(reached.into_iter().map(str::to_string).collect())
+}
+
+/// `mention` each name in `body`: the variables, and the functions called or whose addresses are taken.
+pub fn names(body: &[IRNode], mention: &mut dyn FnMut(&str)) {
+    let mention = std::cell::RefCell::new(mention);
+    visit(
+        body,
+        &mut |node| {
+            if let IRNode::Call { name, .. } = node {
+                mention.borrow_mut()(name);
+            }
+        },
+        &mut |e| match e {
+            Expr::Call { name, args } if name == super::lower::FN_ADDRESS => {
+                if let Some(Expr::Literal(Literal::String(function))) = args.first() {
+                    mention.borrow_mut()(function);
+                }
+            }
+            Expr::Call { name, .. } | Expr::Variable(name) => mention.borrow_mut()(name),
+            _ => {}
+        },
+    );
 }
 
 /// Whether function `name` is a method of a struct of Surf's libraries (`BigInt`, `List_of_int`).

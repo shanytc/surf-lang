@@ -1020,6 +1020,14 @@ pub struct Generics {
 /// program that turns out to come to one is compiled again, with all of them (see `optimize::drop_unreached`).
 pub const UNWRITTEN: &str = "__sf_unwritten";
 
+/// What's after that where the body of a library's generic function is left out for the code of it made ahead (see
+/// `ready::library`): one that may be called.
+pub const AHEAD: &str = "_ahead";
+
+/// The most tokens a program has whose libraries' functions may be had made ahead: a big one is made without (see
+/// `lower::write_runtime`).
+const FEW_ENOUGH: usize = 40_000;
+
 /// The libraries whose functions call generic ones with their types only (`list_sort<T>(xs)`, never
 /// `list_sort(xs)`): which copies those need is plain from their tokens. The bodies needn't be read to find out,
 /// as the program's own have to be (see `Parser::function_def`).
@@ -1091,11 +1099,12 @@ fn names_needed<'t>(lists: &[&'t [Tok]], library: &dyn Fn(usize) -> bool) -> Has
     found
 }
 
-/// A function in an `impl`: its name, where its body's `{` and `}` are, and what stands for the body if it's left out.
+/// A function in an `impl`: its name, where its body's `{` and `}` are, and what stands for the body if it's left out as
+/// nothing may call it (nothing, of a library read in part: those there are wanted).
 type Body = (String, usize, usize, String);
 
-/// The functions in `item` (an `impl`) that have bodies.
-fn bodies(item: &[Tok]) -> Vec<Body> {
+/// The functions in `item` (an `impl`) that have bodies; with what stands for each if `all` of the library is there.
+fn bodies(item: &[Tok], all: bool) -> Vec<Body> {
     // (the methods called between two places, as `UNWRITTEN` has them)
     let stub = |open: usize, close: usize| {
         let mut stub = UNWRITTEN.to_string();
@@ -1131,7 +1140,7 @@ fn bodies(item: &[Tok]) -> Vec<Body> {
                 if depth == 1
                     && let Some((name, open)) = current.take()
                 {
-                    found.push((name, open, k, stub(open, k)));
+                    found.push((name, open, k, if all { stub(open, k) } else { String::new() }));
                 }
             }
             _ => {}
@@ -1514,12 +1523,27 @@ impl Generics {
     }
 }
 
+/// Whether the program `tokens` may have the libraries' functions that are made ahead: one that starts threads is made without
+/// (see `lower::write_runtime`), a big one too, and one that defines a struct by the name of a library's, whose methods are
+/// functions by the names of that one's.
+fn may_have_ahead(tokens: &[Tok], library: &dyn Fn(usize) -> bool) -> bool {
+    crate::ready::is_used()
+        && tokens.len() <= FEW_ENOUGH
+        && !tokens.windows(2).any(|w| match (word(Some(&w[0])), word(Some(&w[1]))) {
+            (Some("fn"), Some("thread_spawn" | "channel_new")) => true,
+            (Some("struct" | "class" | "enum" | "trait" | "interface" | "type" | "union"), Some(name)) => super::libraries::strukt(name) && !library(w[0].1.start),
+            _ => false,
+        })
+}
+
 /// The program's tokens with its generics written out, a copy for each use (see the module's
 /// description), and what's kept of the generics if it has any. `input` is the program's text.
 /// The methods of Surf's libraries' structs whose names, and so whose bodies (see `Generics::kept`), aren't seen to be
 /// needed are written without one unless `whole`; what `fast` decides is left out of the libraries' (see `decided`); `library` says which places in the text are the libraries', and `all` which
 /// of those are of one that's all there (see `libraries`).
 pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bool>, library: &dyn Fn(usize) -> bool, all: &dyn Fn(usize) -> bool) -> (Vec<Tok>, Option<Generics>) {
+    let ahead = !whole && may_have_ahead(&tokens, library);
+    crate::ready::with_libraries(ahead);
     // (most programs have none: nothing to do)
     let maybe = crate::fast::any_at(tokens.len().saturating_sub(2), |i| {
         let w = &tokens[i..i + 3];
@@ -1551,6 +1575,51 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bo
         }
         let first = word(tokens.get(i));
         let next = tokens.get(i + 1).map(|(t, _)| t);
+        // (the methods of a struct of theirs that's no generic)
+        if first == Some("impl")
+            && library(tokens[i].1.start)
+            && let Some(owner) = word(tokens.get(i + 1))
+            && let Some(open) = tokens[i..].iter().position(|(t, _)| *t == Token::LBrace).map(|at| i + at)
+        {
+            let owner = if next_is_for(&tokens, i + 2) { word(tokens.get(i + 3)).unwrap_or(owner) } else { owner }.to_string();
+            rest.extend(tokens[i..=open].iter_mut().map(taken));
+            i = open + 1;
+            let mut depth = 1;
+            while depth > 0 {
+                if depth == 1
+                    && word(tokens.get(i)) == Some("fn")
+                    && word(tokens.get(i + 1)).is_some_and(|method| method_ahead(&owner, method))
+                    && let Some((open, close)) = body(&tokens, i)
+                {
+                    rest.extend(tokens[i..=open].iter_mut().map(taken));
+                    rest.push((Token::Identifier(format!("{UNWRITTEN}{AHEAD}")), rest[rest.len() - 1].1));
+                    i = close;
+                    rest.push(taken(&mut tokens[i]));
+                    i += 1;
+                    continue;
+                }
+                match tokens[i].0 {
+                    Token::LBrace => depth += 1,
+                    Token::RBrace => depth -= 1,
+                    _ => {}
+                }
+                rest.push(taken(&mut tokens[i]));
+                i += 1;
+            }
+            continue;
+        }
+        // (a function of the libraries' there's the code of: what its body asks for needn't be made)
+        if first == Some("fn")
+            && library(tokens[i].1.start)
+            && word(tokens.get(i + 1)).is_some_and(|name| crate::ready::library(name).is_some())
+            && let Some((open, close)) = body(&tokens, i)
+        {
+            rest.extend(tokens[i..=open].iter_mut().map(taken));
+            rest.push((Token::Identifier(format!("{UNWRITTEN}{AHEAD}")), rest[rest.len() - 1].1));
+            rest.push(taken(&mut tokens[close]));
+            i = close + 1;
+            continue;
+        }
         // `template <typename T> ...` (C++)
         if first == Some("template") && next == Some(&Token::Less) {
             if let Some(close) = close_of(&tokens, i + 1) {
@@ -1687,7 +1756,8 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, fast: Option<bo
     for (name, own, item) in pending_impls {
         match templates.get_mut(&name) {
             Some(template) => {
-                let bodies = if item.first().is_some_and(|(_, span)| all(span.start)) { bodies(&item) } else { Vec::new() };
+                let at = item.first().map_or(0, |(_, span)| span.start);
+                let bodies = if all(at) || ahead && library(at) { bodies(&item, all(at)) } else { Vec::new() };
                 template.impls.push((own, item, bodies))
             }
             None => {
@@ -1935,6 +2005,17 @@ fn instance(name: &str, templates: &HashMap<String, Template>, kept: Option<&Has
     }
     let Some(template) = templates.get(base) else { return Vec::new() };
     let copy = numpy_types(written(template, base, name, &types, kept));
+    // (there's the code of this one: what its body asks for needn't be made)
+    if template.library
+        && template.function
+        && crate::ready::library(name).is_some()
+        && let Some((open, close)) = body(&copy, 0)
+    {
+        let mut head = copy[..=open].to_vec();
+        head.push((Token::Identifier(format!("{UNWRITTEN}{AHEAD}")), copy[open].1));
+        head.push(copy[close].clone());
+        return head;
+    }
     match fast {
         Some(fast) if template.library => decided(copy, fast),
         _ => copy,
@@ -2079,6 +2160,17 @@ fn numpy_types_once(tokens: Vec<Tok>) -> Vec<Tok> {
     out
 }
 
+/// Whether `for` is at `at` (`impl Drop for Texts`).
+fn next_is_for(tokens: &[Tok], at: usize) -> bool {
+    matches!(tokens.get(at), Some((Token::Identifier(w), _)) if w == "for")
+}
+
+/// Whether method `method` of struct `name`, one of the libraries', is made ahead.
+fn method_ahead(name: &str, method: &str) -> bool {
+    let method = if method == "drop" { super::structs::DESTRUCTOR } else { method };
+    crate::ready::library(&super::structs::method_function(name, method)).is_some()
+}
+
 /// `template` (the generic named `base`) written out as `name`, with `types` for its parameters; a library's methods
 /// whose names aren't in `kept` without their bodies.
 fn written(template: &Template, base: &str, name: &str, types: &[String], kept: Option<&HashSet<String>>) -> Vec<Tok> {
@@ -2118,11 +2210,16 @@ fn written(template: &Template, base: &str, name: &str, types: &[String], kept: 
     for (names, item, bodies) in &template.impls {
         let mut from = 0;
         for (method, open, close, stub) in bodies {
-            if kept.is_some_and(|kept| !kept.contains(method)) {
-                out.extend(write(&item[from..=*open], names, None));
-                out.push((Token::Identifier(stub.clone()), item[*open].1));
-                from = *close;
-            }
+            let stub = if !stub.is_empty() && kept.is_some_and(|kept| !kept.contains(method)) {
+                stub.clone()
+            } else if template.library && method_ahead(name, method) {
+                format!("{UNWRITTEN}{AHEAD}")
+            } else {
+                continue;
+            };
+            out.extend(write(&item[from..=*open], names, None));
+            out.push((Token::Identifier(stub), item[*open].1));
+            from = *close;
         }
         out.extend(write(&item[from..], names, None));
     }

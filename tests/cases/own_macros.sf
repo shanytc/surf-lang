@@ -1,0 +1,28 @@
+// A program's own macros are for its own code: Surf's libraries have fields, functions and types by such names too.
+#define count 7
+#define grow 5
+#define maxlen 9
+#define items 11
+#define ring 13
+#define T 4
+#define N 20
+from collections import deque
+
+macro_rules! mask { ($x:expr) => { $x + 1 } }
+
+fn main() {
+    let xs: list[int] = [];
+    for i in 0..N { xs.push((i * T + 3) % 17); }
+    xs.sort();
+    let words: list[string] = "to be or not to be".split(" ");
+    let m: dict[string, int] = {};
+    for w in words { m[w] = m.get(w, 0) + 1; }
+    let q: deque[int] = deque([1, 2]);
+    q.append(mask!(count));
+    q.appendleft(ring);
+    let s: set[int] = {grow, items, grow};
+    printf("%d %d %d\n", len(xs), xs[0], xs[N - 1]);
+    printf("%d %d %d\n", len(m), m["to"], m["or"]);
+    printf("%d %d %d\n", len(q), q.pop(), q.popleft());
+    printf("%d %d %d %d %d %d\n", len(s), count, grow, maxlen, items, ring);
+}

@@ -3702,6 +3702,20 @@ pub(super) fn calls_of(nodes: &[IRNode], f: &mut dyn FnMut(&str)) {
     each_call(nodes, f);
 }
 
+/// The functions whose addresses `nodes` take, added to `found`: a function value's, what lets go of a list's values.
+pub(super) fn addresses_in(nodes: &[IRNode], found: &mut std::collections::BTreeSet<String>) {
+    fn expr(e: &Expr, found: &mut std::collections::BTreeSet<String>) {
+        if let Expr::Call { name, args } = e
+            && name == crate::frontend::lower::FN_ADDRESS
+            && let [Expr::Literal(Literal::String(function))] = &args[..]
+        {
+            found.insert(function.clone());
+        }
+        children(e).into_iter().for_each(|c| expr(c, found));
+    }
+    top_exprs(nodes, &mut |e| expr(e, found));
+}
+
 /// How `nodes` use variable `name`: as `ready::READ`, `ready::CHANGED` and `ready::ADDRESSED` say.
 pub(super) fn uses(nodes: &[IRNode], name: &str) -> u8 {
     use crate::ready::{ADDRESSED, CHANGED, READ};
@@ -4163,8 +4177,10 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             }
             // (for the faster code, a function of Surf's runtime or libraries called only at the
             // end of another's path, `return f(...)`, stays a function, jumped to: the other's
-            // quicker paths save no registers for it, as `__sf_str_appended`'s for its slow path)
+            // quicker paths save no registers for it, as `__sf_str_appended`'s for its slow path; not one of a few
+            // instructions: a queue's `take_first`, which `popleft` ends with)
             if cg.opt != Opt::Os
+                && (size > 2 * SMALL || crate::frontend::runtime::is_runtime(name))
                 && let [caller] = &callers[..]
                 && (crate::frontend::runtime::is_runtime(name) || crate::frontend::preprocess::library_code(name))
                 && nodes.iter().any(|n| matches!(n, IRNode::Function { name: c, body, .. } if c == caller && returns_call(cg, body, name)))
@@ -15984,6 +16000,7 @@ pub(super) fn touched_globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashMap<String
     let found = crate::fast::parts(nodes, |part| {
         let mut own: Vec<(&str, HashSet<String>, HashSet<String>, bool)> = Vec::new();
         let mut taken: HashSet<String> = HashSet::default();
+        let mut away: HashSet<String> = HashSet::default();
         for node in part {
             let IRNode::Function { name, body, .. } = node else { continue };
             let mut named = HashSet::default();
@@ -15998,25 +16015,31 @@ pub(super) fn touched_globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashMap<String
             });
             // (a function named but not called: its address is kept)
             taken.extend(named.iter().filter(|n| functions.contains(n.as_str())).cloned());
+            // (one made ahead that only others made ahead name: it's not in the program, what it touches is)
+            if crate::ready::stands_in(body) {
+                let absent = named.iter().filter(|n| !functions.contains(n.as_str())).filter_map(|n| crate::ready::library(n));
+                away.extend(absent.flat_map(|ready| ready.touches().filter_map(|v| symbols.get(v).map(|s| s.to_string())).collect::<Vec<_>>()));
+            }
             let other = calls.iter().any(|c| !functions.contains(c.as_str()));
             let mut globals: HashSet<String> = named.iter().filter_map(|n| symbols.get(n.as_str()).map(|s| s.to_string())).collect();
             globals.extend(crate::incremental::of_stub("touched", name).iter().flat_map(|all| all.split_whitespace()).map(str::to_string));
             own.push((name.as_str(), globals, calls, other));
         }
-        (own, taken)
+        (own, taken, away)
     });
     let mut own: Vec<(&str, HashSet<String>, HashSet<String>, bool)> = Vec::new();
     let mut taken: HashSet<String> = HashSet::default();
-    for (o, t) in found {
+    let mut elsewhere: HashSet<String> = HashSet::default();
+    for (o, t, a) in found {
         own.extend(o);
         taken.extend(t);
+        elsewhere.extend(a);
     }
     if own.iter().any(|(_, _, calls, _)| calls.contains("__sf_blocks_shared")) {
         let all: HashSet<String> = symbols.values().map(|s| s.to_string()).collect();
         return (own.iter().map(|(name, ..)| (cg.d.function_symbol(name), all.clone())).collect(), all);
     }
     let mut touched: HashMap<&str, HashSet<String>> = own.iter().map(|(name, globals, ..)| (*name, globals.clone())).collect();
-    let mut elsewhere: HashSet<String> = HashSet::default();
     loop {
         let mut changed = false;
         for (name, _, calls, other) in &own {

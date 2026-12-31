@@ -67,6 +67,8 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
         functions.iter().filter(|(_, (params, _))| params.first().is_some_and(|(p, _)| p == "self")).map(|(name, _)| name.to_string()).collect();
     // (one without its body here: as it's known to be)
     readers.retain(|f| crate::incremental::stub_is("self readers", f) != Some(false));
+    let ready = |f: &str| functions.get(f).and_then(|(_, body)| crate::ready::left_out(f, body));
+    readers.retain(|f| ready(f).is_none_or(|ready| ready.reads_self()));
     loop {
         let check = Check { types, defs, readers: &readers };
         let changing: Vec<String> = readers.iter().filter(|f| !check.stmts(functions[f.as_str()].1, &param_var(f, "self"))).cloned().collect();
@@ -81,6 +83,13 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
     let check = Check { types, defs, readers: &readers };
     let mut lends = HashMap::default();
     for (name, (params, body)) in &functions {
+        if let Some(ready) = ready(name) {
+            if let Some(mut lent) = ready.lent() {
+                lent.resize(params.len(), false);
+                lends.insert(name.to_string(), lent);
+            }
+            continue;
+        }
         // (most functions take no struct, as is seen from what's written)
         let struct_written = |ty: &Type| ty.has_holes() || matches!(Ty::from_declared(ty), Ty::Struct(_));
         if !params.iter().any(|(p, ty)| p != "self" && struct_written(ty)) || dispatched(name) {
@@ -129,7 +138,7 @@ pub fn still(nodes: &[IRNode], types: &Types, defs: &Defs) -> HashSet<String> {
     let known: HashSet<String> = nodes
         .iter()
         .filter_map(|n| match n {
-            IRNode::Function { name, body, .. } if super::runtime::stub(name, body).is_some_and(|fact| fact.still) => Some(name.clone()),
+            IRNode::Function { name, body, .. } if super::runtime::stub(name, body).map(|fact| fact.still).or_else(|| crate::ready::left_out(name, body).map(|ready| ready.still())) == Some(true) => Some(name.clone()),
             _ => None,
         })
         .collect();

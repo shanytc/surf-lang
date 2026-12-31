@@ -84,8 +84,8 @@ pub fn quiet(mut to_see: Vec<String>, nodes: &[IRNode], types: &Types, defs: &De
             quiet.insert(name.clone(), !stirs(&name));
             continue;
         };
-        if let Some(fact) = super::runtime::stub(&name, body) {
-            quiet.insert(name, fact.quiet);
+        if let Some(known) = super::runtime::stub(&name, body).map(|fact| fact.quiet).or_else(|| crate::ready::left_out(&name, body).map(|ready| ready.quiet())) {
+            quiet.insert(name, known);
             continue;
         }
         let mut seen = Seen::default();

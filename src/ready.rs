@@ -8,8 +8,14 @@
 //! (`Function::stand_in`) says just that, and those places need know nothing of this. A small one that goes in place of its calls is
 //! read as before (`Function::placed`); its code made ahead is for the calls that stay.
 //!
+//! The same goes for the functions of Surf's libraries, for the types programs use most (`COMMON`): lists, sorts, maps, queues. Those
+//! that go in place of their calls are there as they're lowered (`Function::node`, see `saved`), and join a program after it is
+//! itself (see `lower::put_ahead`), so that nothing of them is read, copied for a type, or checked again.
+//!
 //! Not here are the functions that differ from program to program: those that make floats' texts (`optimize::floats`), Surf's
 //! math, and all that has to do with threads: a program that starts any is made without this.
+
+mod saved;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -30,6 +36,13 @@ static STOPPED: AtomicBool = AtomicBool::new(false);
 static MAKING: AtomicBool = AtomicBool::new(false);
 static MADE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 static LINKED: Mutex<Option<Linked>> = Mutex::new(None);
+static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static MISSED: AtomicBool = AtomicBool::new(false);
+static LIBRARIES: AtomicBool = AtomicBool::new(false);
+static QUEUES: AtomicBool = AtomicBool::new(true);
+static VARYING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static FACTS: Mutex<Option<Facts>> = Mutex::new(None);
+static LOWERED: Mutex<Vec<Lowered>> = Mutex::new(Vec::new());
 
 /// How a function uses a variable of the runtime's.
 pub const READ: u8 = 1;
@@ -56,9 +69,80 @@ pub enum Kind {
     Table,
     /// a place in the function's own code
     Inside,
+    /// a function of the libraries' that's made ahead too, by its own name
+    Library,
 }
 
-const KINDS: [Kind; 6] = [Kind::Function, Kind::Variable, Kind::Outside, Kind::Literal, Kind::Table, Kind::Inside];
+const KINDS: [Kind; 7] = [Kind::Function, Kind::Variable, Kind::Outside, Kind::Literal, Kind::Table, Kind::Inside, Kind::Library];
+
+/// The copies of the libraries' functions that programs use most, made ahead with the runtime's: what this one has. (What it tells
+/// a function is a variable's: a constant would be built into it, see `told`.)
+const COMMON: &str = "from collections import deque
+
+fn main() {
+    let u64s: list[u64] = [];
+    let ints: list[int] = [];
+    let i64s: list[i64] = [];
+    let u32s: list[u32] = [];
+    let bytes: list[u8] = [];
+    let bools: list[bool] = [];
+    let floats: list[float] = [];
+    let texts: list[string] = [];
+    u64s.sort();
+    ints.sort();
+    i64s.sort();
+    u32s.sort();
+    floats.sort();
+    texts.sort();
+    let counts: dict[string, int] = {};
+    let numbers: dict[int, int] = {};
+    let wide: dict[u64, u64] = {};
+    let queue: deque[int] = deque([1, 2]);
+    print(counts.len(), numbers.len(), wide.len(), queue.len(), bytes.len(), bools.len());
+}
+";
+
+/// What the name ends with of a function of the libraries' that's only for others made ahead to call: one they all tell the same,
+/// which is built into it (see `told`), or a small one, which a program has itself, to put in place of its calls.
+const FOR_THESE: &str = "_ahead";
+
+/// What's found of functions as they're lowered, by reading them: those that only read what they're a method of, that only
+/// work out a value, that take nothing out of a list (see `lending`, `loop_loans`), and those lent parameters, and which.
+#[derive(Default)]
+pub struct Facts {
+    pub readers: HashSet<String>,
+    pub still: HashSet<String>,
+    pub quiet: HashSet<String>,
+    pub lent: HashMap<String, Vec<bool>>,
+}
+
+/// These are so of the functions being made ahead.
+pub fn found(facts: Facts) {
+    *FACTS.lock().unwrap() = Some(facts);
+}
+
+/// Function `name`, being made ahead, comes out another in another program.
+pub fn varies(name: &str) {
+    if making() {
+        VARYING.lock().unwrap().push(name.to_string());
+    }
+}
+
+/// Those that do (see `varies`), said once.
+pub fn varying() -> Vec<String> {
+    std::mem::take(&mut VARYING.lock().unwrap())
+}
+
+const STILL: u8 = 1;
+const QUIET: u8 = 2;
+const READER: u8 = 4;
+/// (of a parameter: it's lent; beside how it's kept)
+const LENT: u8 = 16;
+
+/// Functions `names` were told the same by all their callers.
+pub fn told(names: impl Iterator<Item = String>) {
+    TOLD.lock().unwrap().extend(names);
+}
 
 /// One function made ahead.
 #[derive(Clone, Copy)]
@@ -68,6 +152,10 @@ pub struct Function {
     pub placed: bool,
     /// whether it's handed 64-bit numbers by value (see `by_value`)
     pub by_value: bool,
+    /// whether it's one of the libraries', not the runtime's
+    pub library: bool,
+    /// what `Facts` say of it
+    said: u8,
     params: &'static [u8],
     /// the runtime's variables it uses, and those it calls that are made ahead too
     variables: In,
@@ -80,6 +168,13 @@ pub struct Function {
     code: &'static [u8],
     /// the addresses in it, as an object has them
     addresses: &'static [u8],
+    /// whether a program that calls it has its body, and there's no code of it by its name
+    own: bool,
+    /// one of the libraries' as it's lowered (see `saved`), without its body unless it's `own`; what `by_value::written` is of
+    /// it, if anything; and those of the libraries' it calls itself
+    lowered: &'static [u8],
+    wide: &'static [u8],
+    needs: In,
 }
 
 /// What's to be read of some bytes.
@@ -122,14 +217,70 @@ impl Function {
         let name = from.text();
         let flags = from.number();
         let mut part = || from.bytes();
-        let (params, variables, calls, symbols, code, addresses) = (part(), part(), part(), part(), part(), part());
-        Function { name, placed: flags & 1 != 0, by_value: flags & 2 != 0, align: 1 << (flags >> 2 & 7), past: flags >> 5, params, variables: In(variables), calls: In(calls), symbols: In(symbols), code, addresses }
+        let (params, variables, calls, symbols, code, addresses, lowered, wide, needs) = (part(), part(), part(), part(), part(), part(), part(), part(), part());
+        Function { name, placed: flags & 1 != 0, by_value: flags & 2 != 0, library: flags >> 31 != 0, own: flags >> 27 & 1 != 0, lowered, wide, needs: In(needs), align: 1 << (flags >> 2 & 7), past: flags >> 5 & 0xffff, said: (flags >> 24 & 7) as u8, params, variables: In(variables), calls: In(calls), symbols: In(symbols), code, addresses }
+    }
+
+    pub fn still(&self) -> bool {
+        self.said & STILL != 0
+    }
+    pub fn quiet(&self) -> bool {
+        self.said & QUIET != 0
+    }
+    pub fn reads_self(&self) -> bool {
+        self.said & READER != 0
+    }
+    /// Which of its parameters it's lent, if any.
+    pub fn lent(&self) -> Option<Vec<bool>> {
+        let lent: Vec<bool> = self.params.iter().map(|how| how & LENT != 0).collect();
+        lent.contains(&true).then_some(lent)
+    }
+
+    /// It as it's lowered, for a program that calls it: with its body if that's its `own`, else with what stands for it.
+    pub fn node(&self) -> IRNode {
+        let mut node = saved::read(self.lowered);
+        if !self.own
+            && let IRNode::Function { params, body, .. } = &mut node
+        {
+            *body = self.stand_in(params);
+        }
+        node
+    }
+
+    /// What's said of its 64-bit numbers, if it has any (see `by_value::written`).
+    pub fn wide(&self) -> Option<(String, (Vec<(String, Type)>, Type))> {
+        match (!self.wide.is_empty()).then(|| saved::read(self.wide))? {
+            IRNode::Function { name, params, return_type, .. } => Some((name, (params, return_type))),
+            _ => None,
+        }
+    }
+
+    /// Whether a program that calls it has its body itself.
+    pub fn is_own(&self) -> bool {
+        self.own
+    }
+
+    /// The functions of the libraries' it calls itself.
+    pub fn needs(&self) -> impl Iterator<Item = &'static str> {
+        let mut from = self.needs;
+        std::iter::from_fn(move || (!from.0.is_empty()).then(|| from.text()))
     }
 
     /// The functions it comes to call that aren't made ahead.
     pub fn calls(&self) -> impl Iterator<Item = &'static str> {
+        self.names().filter(|name| !name.starts_with(TAKEN))
+    }
+
+    /// Those, and those whose addresses are taken, after `TAKEN`.
+    fn names(&self) -> impl Iterator<Item = &'static str> {
         let mut from = self.calls;
         std::iter::from_fn(move || (!from.0.is_empty()).then(|| from.text()))
+    }
+
+    /// The runtime's variables it comes to use.
+    pub fn touches(&self) -> impl Iterator<Item = &'static str> {
+        let mut from = self.variables;
+        std::iter::from_fn(move || (!from.0.is_empty()).then(|| (from.text(), from.number()).0))
     }
 
     /// The names in its code: what each stands for, what it's called, and where it is if that's in the code.
@@ -148,7 +299,7 @@ impl Function {
     pub fn stand_in(&self, params: &[(String, Type)]) -> Vec<IRNode> {
         let mut variables = self.variables;
         let variables = std::iter::from_fn(|| (!variables.0.is_empty()).then(|| (variables.text(), variables.number() as u8)));
-        stand_in(self.name, params, self.params, variables, self.calls())
+        stand_in(self.name, params, self.params, variables, self.names())
     }
 }
 
@@ -159,7 +310,7 @@ fn stand_in<'n>(name: &str, params: &[(String, Type)], how: &[u8], variables: im
     let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: read(v.to_string()).into() };
     for ((p, _), how) in params.iter().zip(how) {
         let p = read(format!("{name}_{p}{VAR_NAME_EXTENSION}"));
-        body.push(match how {
+        body.push(match how & !LENT {
             0 => IRNode::Eval(Expr::Unary { op: Token::Star, expr: p.into() }),
             1 => IRNode::Return(Some(p)),
             2 => IRNode::Eval(p),
@@ -180,9 +331,19 @@ fn stand_in<'n>(name: &str, params: &[(String, Type)], how: &[u8], variables: im
             body.push(IRNode::Eval(crate::frontend::by_value::number(address(v))));
         }
     }
-    body.extend(calls.map(|f| IRNode::Call { name: f.to_string(), args: Vec::new() }));
+    body.extend(calls.map(|f| match f.strip_prefix(TAKEN) {
+        // (in something else, as it is where it's used: alone it would be a statement's call)
+        Some(f) => {
+            let address = Expr::Call { name: crate::frontend::lower::FN_ADDRESS.to_string(), args: vec![Expr::Literal(Literal::String(f.to_string()))] };
+            IRNode::Eval(Expr::Cast { expr: address.into(), ty: Type::Pointer(Box::new(Type::U8)) })
+        }
+        None => IRNode::Call { name: f.to_string(), args: Vec::new() },
+    }));
     body
 }
+
+/// What the name of a function whose address is taken comes after, among those one calls.
+const TAKEN: char = '&';
 
 /// What a body that stands for another starts with: no loop is that deep.
 const MARK: usize = usize::MAX;
@@ -230,9 +391,54 @@ pub fn is_used() -> bool {
     used().is_some()
 }
 
-/// Function `name`, if it's to be had made ahead.
+/// Function `name` of the runtime, if it's to be had made ahead.
 pub fn get(name: &str) -> Option<Function> {
-    find(used()?, name)
+    find(used()?, name).filter(|f| !f.library)
+}
+
+/// Whether the program at hand is to have those of the libraries' too.
+pub fn with_libraries(so: bool) {
+    LIBRARIES.store(so, Ordering::Release);
+}
+
+/// Function `name` of the libraries, if it's to be had made ahead. (A program read whole, or one with a function of its own by
+/// that name, has it itself: see `generics::expand`, `lower::write_runtime`.)
+pub fn library(name: &str) -> Option<Function> {
+    if !LIBRARIES.load(Ordering::Acquire) {
+        return None;
+    }
+    find(used()?, name).filter(|f| f.library && (QUEUES.load(Ordering::Acquire) || !of_queues(name)))
+}
+
+/// The program at hand says how many a queue may hold: its queues' functions aren't those made ahead, which never ask (see
+/// `preprocess`).
+pub fn without_queues() {
+    QUEUES.store(false, Ordering::Release);
+}
+
+/// Whether function `name` has to do with queues (`keep` sees to it that all that call one of these are).
+fn of_queues(name: &str) -> bool {
+    name.contains("deque")
+}
+
+/// `library`, if there's the code of it.
+pub fn coded(name: &str) -> Option<Function> {
+    library(name).filter(|f| !f.own)
+}
+
+/// What stands in the program for function `name`, if `body` says it's left out for the one made ahead (see `generics::AHEAD`).
+pub fn left_out(name: &str, body: &[IRNode]) -> Option<Function> {
+    if crate::frontend::optimize::called_without(body) == Some(crate::frontend::generics::AHEAD) { library(name) } else { None }
+}
+
+/// The program at hand was read without functions of the libraries' it can't have made ahead after all: it's to be read again.
+pub fn miss() {
+    MISSED.store(true, Ordering::Release);
+}
+
+/// Whether it was (see `miss`), said once.
+pub fn missed() -> bool {
+    MISSED.swap(false, Ordering::AcqRel)
 }
 
 fn find(table: &Table, name: &str) -> Option<Function> {
@@ -292,6 +498,7 @@ impl Linked {
                         self.symbols.push((String::new(), 1, start + at, false));
                         return self.symbols.len() as u32 - 1;
                     }
+                    Kind::Library => symbol_of(text),
                     _ => text.to_string(),
                 };
                 *numbers.entry(name).or_insert_with_key(|name| {
@@ -308,7 +515,7 @@ impl Linked {
         }
         self.code.extend(f.code);
         // (the function itself)
-        let symbol = format!("{SYMBOL}{}", f.name);
+        let symbol = symbol_of(f.name);
         match numbers.get(&symbol) {
             Some(n) => (self.symbols[*n as usize].1, self.symbols[*n as usize].2) = (1, start),
             None => {
@@ -321,6 +528,10 @@ impl Linked {
 
 /// What the assembly's name of a function starts with (see `Dialect::function_symbol`).
 const SYMBOL: &str = "sf_";
+
+fn symbol_of(name: &str) -> String {
+    format!("{SYMBOL}{}", crate::backend::dialect::plain_name(name))
+}
 
 /// The program made last calls these.
 pub fn link(linked: Linked) {
@@ -364,10 +575,14 @@ pub fn make(settings: &[(Opt, Cpu)]) -> Vec<u8> {
     out.number(settings.len());
     for (opt, cpu) in settings {
         MAKING.store(true, Ordering::Relaxed);
-        let made = std::panic::catch_unwind(|| crate::try_compile_with("fn main() {}", Backend::MASM32, Target::WINDOWS_X64, Format::Object, *opt, *cpu));
+        let made = std::panic::catch_unwind(|| crate::compile_whole(COMMON, Backend::MASM32, Target::WINDOWS_X64, Format::Object, *opt, *cpu));
         MAKING.store(false, Ordering::Relaxed);
-        if let Err(e) = made {
-            std::panic::resume_unwind(e);
+        TOLD.lock().unwrap().clear();
+        varying();
+        match made {
+            Ok(Ok(_)) => {}
+            Ok(Err(wrong)) => panic!("{wrong}"),
+            Err(e) => std::panic::resume_unwind(e),
         }
         let made = std::mem::take(&mut *MADE.lock().unwrap());
         out.number(number(*opt, *cpu));
@@ -380,53 +595,146 @@ pub fn make(settings: &[(Opt, Cpu)]) -> Vec<u8> {
     out.0
 }
 
+/// A function of the libraries as it's lowered (see `Function::lowered`).
+struct Lowered {
+    name: String,
+    params: usize,
+    whole: Result<Vec<u8>, String>,
+    head: Vec<u8>,
+    wide: Vec<u8>,
+    needs: Vec<String>,
+}
+
+/// `program`, the one being made ahead, is lowered: what's kept of its functions of the libraries'. (What `wide` says of their
+/// 64-bit numbers: see `by_value::written`.)
+pub fn lowered(program: &[IRNode], wide: &[(String, (Vec<(String, Type)>, Type))]) {
+    use crate::frontend::{by_value, runtime};
+    let functions = program.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.as_str()) } else { None });
+    let functions: HashSet<&str> = functions.filter(|name| !runtime::written(name)).collect();
+    // (the program's own data: a text of it has another name in another program)
+    let own = runtime::variables(true);
+    let is_own = |v: &str| own.contains(v.strip_prefix("__sf_g_").unwrap_or(v));
+    let variables = program.iter().filter_map(|n| if let IRNode::VarDecl(all) = n { Some(all.iter().map(|v| v.name.as_str())) } else { None }).flatten();
+    let variables: HashSet<&str> = variables.filter(|v| !is_own(v)).collect();
+    let mut all = Vec::new();
+    for node in program {
+        let IRNode::Function { name, params, return_type, body } = node else { continue };
+        if name == "main" || !functions.contains(name.as_str()) {
+            continue;
+        }
+        let (mut needs, mut strange) = (std::collections::BTreeSet::new(), None);
+        crate::frontend::optimize::names(body, &mut |named| {
+            if functions.contains(named) && named != name {
+                needs.insert(named.to_string());
+            }
+            // (a lambda's number is another's in another program too)
+            if variables.contains(named) || named.starts_with("__sf_lambda") {
+                strange = Some(named.to_string());
+            }
+        });
+        let head = IRNode::Function { name: name.clone(), params: params.clone(), return_type: return_type.clone(), body: Vec::new() };
+        let Ok(head) = saved::write(&head) else { continue };
+        let whole = strange.map_or_else(|| saved::write(node), Err);
+        let said = by_value::written(name);
+        let wide = wide.iter().find(|(name, _)| *name == said).map(|(name, (params, gives))| IRNode::Function { name: name.clone(), params: params.clone(), return_type: gives.clone(), body: Vec::new() });
+        let wide = wide.map(|wide| saved::write(&wide).expect("numbers and nothing else")).unwrap_or_default();
+        all.push(Lowered { name: name.clone(), params: params.len(), whole, head, wide, needs: needs.into_iter().collect() });
+    }
+    *LOWERED.lock().unwrap() = all;
+}
+
 /// What `x64` found of a function, and its code.
 pub struct New<'n> {
     pub name: &'n str,
     pub params: &'n [(String, Type)],
     pub placed: bool,
     pub by_value: bool,
+    pub library: bool,
     /// see `lir::unkept_params`, and `UNUSED`
     pub how: Vec<u8>,
     /// the runtime's variables it uses itself, and how
     pub variables: Vec<(String, u8)>,
     /// the functions it calls, C's too
     pub calls: HashSet<String>,
+    /// those it only takes the addresses of
+    pub taken: std::collections::BTreeSet<String>,
     /// its assembly
     pub code: String,
     pub symbols: Vec<(String, Kind, String)>,
 }
 
-/// Keep `functions`; gives the bodies that stand for them, to be compared with their own (see `x64::make_ready`).
-pub fn keep(functions: &[New], header: &str, footer: &str) -> HashMap<String, Vec<IRNode>> {
+/// Keep `functions`, and those of the libraries' as they're lowered but for `varying`; gives the bodies that stand for them, to be compared with their own (see `x64::make_ready`).
+pub fn keep(functions: &[New], varying: &[String], header: &str, footer: &str) -> HashMap<String, Vec<IRNode>> {
     let ready: HashMap<&str, &New> = functions.iter().map(|f| (f.name, f)).collect();
     let mut names: Vec<&str> = ready.keys().copied().collect();
     names.sort_unstable();
     let mut bodies = HashMap::default();
-    let mut all: Vec<Vec<u8>> = Vec::new();
+    let told: HashSet<String> = TOLD.lock().unwrap().iter().cloned().collect();
+    let facts = FACTS.lock().unwrap().take().unwrap_or_default();
+    let kept_as = |name: &str| if told.contains(name) || ready[name].library && ready[name].placed { format!("{name}{FOR_THESE}") } else { name.to_string() };
+    names.sort_by_key(|name| kept_as(name));
+    let mut all: Vec<(String, Vec<u8>)> = Vec::new();
+    let lowered = std::mem::take(&mut *LOWERED.lock().unwrap());
+    // (those there's code of by their names, and those a program has the bodies of; not what calls any other: that may be
+    // another in another program)
+    let varying: HashSet<&String> = varying.iter().collect();
+    let coded = |name: &str| ready.contains_key(name) && kept_as(name) == name;
+    let mut there: HashSet<&str> = lowered.iter().filter(|f| coded(&f.name) || f.whole.is_ok() && !varying.contains(&f.name)).map(|f| f.name.as_str()).collect();
+    loop {
+        let more: Vec<&str> = lowered.iter().filter(|f| there.contains(f.name.as_str()) && !coded(&f.name) && !f.needs.iter().all(|n| there.contains(n.as_str()))).map(|f| f.name.as_str()).collect();
+        if more.is_empty() {
+            break;
+        }
+        there.retain(|name| !more.contains(name));
+    }
+    let says = |name: &str| [(&facts.still, STILL), (&facts.quiet, QUIET), (&facts.readers, READER)].iter().map(|(all, fact)| if all.contains(name) { usize::from(*fact) } else { 0 }).sum::<usize>();
+    let more = |out: &mut Out, f: Option<&Lowered>, own: bool| {
+        let mut part = Out::default();
+        f.iter().flat_map(|f| &f.needs).for_each(|n| part.bytes(n.as_bytes()));
+        out.bytes(f.map_or(&[], |f| if own { f.whole.as_ref().expect("a function that can be saved") } else { &f.head }));
+        out.bytes(f.map_or(&[], |f| &f.wide));
+        out.bytes(&part.0);
+    };
+    for f in &lowered {
+        assert!(of_queues(&f.name) || !f.needs.iter().any(|n| of_queues(n)), "{} has to do with queues, and isn't seen to", f.name);
+    }
+    let of_library: HashMap<&str, &Lowered> = lowered.iter().map(|f| (f.name.as_str(), f)).collect();
+    for f in lowered.iter().filter(|f| there.contains(f.name.as_str()) && !coded(&f.name)) {
+        let mut out = Out::default();
+        out.bytes(f.name.as_bytes());
+        out.number(says(&f.name) << 24 | 1 << 27 | 1 << 31);
+        let lent = facts.lent.get(&f.name);
+        out.bytes(&(0..f.params).map(|i| if lent.is_some_and(|lent| lent.get(i) == Some(&true)) { LENT } else { 0 }).collect::<Vec<u8>>());
+        (0..5).for_each(|_| out.bytes(&[]));
+        more(&mut out, Some(f), true);
+        all.push((f.name.clone(), out.0));
+    }
     for name in &names {
         let f = ready[name];
         // (its own, and those of the ones it calls that are made ahead)
-        let (mut variables, mut calls) = (std::collections::BTreeMap::<&str, u8>::new(), std::collections::BTreeSet::<&str>::new());
+        let (mut variables, mut calls) = (std::collections::BTreeMap::<&str, u8>::new(), std::collections::BTreeSet::<String>::new());
         let (mut seen, mut todo) = (HashSet::from_iter([*name]), vec![*name]);
         while let Some(name) = todo.pop() {
             for (v, how) in &ready[name].variables {
                 *variables.entry(v).or_default() |= how;
             }
+            calls.extend(ready[name].taken.iter().map(|f| format!("{TAKEN}{f}")));
             for called in &ready[name].calls {
                 if !ready.contains_key(called.as_str()) {
-                    calls.insert(called);
+                    calls.insert(called.clone());
                 } else if seen.insert(called) {
                     todo.push(called);
                 }
             }
         }
-        bodies.insert(name.to_string(), stand_in(name, f.params, &f.how, variables.iter().map(|(v, how)| (*v, *how)), calls.iter().copied()));
-        let (align, past, object) = assembled(f, header, footer);
+        bodies.insert(name.to_string(), stand_in(name, f.params, &f.how, variables.iter().map(|(v, how)| (*v, *how)), calls.iter().map(String::as_str)));
+        let (align, past, object) = assembled(f, header, footer, &kept_as);
+        let said = says(name);
         let mut out = Out::default();
-        out.bytes(name.as_bytes());
-        out.number(usize::from(f.placed) | usize::from(f.by_value) << 1 | (align.trailing_zeros() as usize) << 2 | past << 5);
-        out.bytes(&f.how);
+        out.bytes(kept_as(name).as_bytes());
+        out.number(usize::from(f.placed) | usize::from(f.by_value) << 1 | (align.trailing_zeros() as usize) << 2 | past << 5 | said << 24 | usize::from(f.library) << 31);
+        let lent = facts.lent.get(*name);
+        out.bytes(&f.how.iter().enumerate().map(|(i, how)| if lent.is_some_and(|lent| lent.get(i) == Some(&true)) { how | LENT } else { *how }).collect::<Vec<u8>>());
         let mut part = Out::default();
         for (v, how) in &variables {
             part.bytes(v.as_bytes());
@@ -439,8 +747,11 @@ pub fn keep(functions: &[New], header: &str, footer: &str) -> HashMap<String, Ve
         out.bytes(&object.symbols.0);
         out.bytes(&object.code);
         out.bytes(&object.addresses.0);
-        all.push(out.0);
+        more(&mut out, of_library.get(*name).copied().filter(|_| coded(name)), false);
+        all.push((kept_as(name), out.0));
     }
+    all.sort();
+    let all: Vec<Vec<u8>> = all.into_iter().map(|(_, f)| f).collect();
     let mut out = Out::default();
     out.number(all.len());
     let mut at = 4 * all.len();
@@ -461,12 +772,12 @@ struct Assembled {
 
 /// The machine code of `f`, and where it's to be: how many bytes past a multiple of how much, so that the loops in it start
 /// where they want to with the least between.
-fn assembled(f: &New, header: &str, footer: &str) -> (usize, usize, Assembled) {
+fn assembled(f: &New, header: &str, footer: &str, kept_as: &dyn Fn(&str) -> String) -> (usize, usize, Assembled) {
     let align = f.code.lines().filter_map(|l| l.trim().strip_prefix("align ")?.parse::<usize>().ok()).max().unwrap_or(1);
     let object = |past: usize| {
         let mut text = header.to_string();
         for (name, kind, _) in &f.symbols {
-            text.push_str(&format!("extrn {name}:{}\n", if matches!(kind, Kind::Function | Kind::Outside) && !name.starts_with("__imp_") { "proc" } else { "byte" }));
+            text.push_str(&format!("extrn {name}:{}\n", if matches!(kind, Kind::Function | Kind::Library | Kind::Outside) && !name.starts_with("__imp_") { "proc" } else { "byte" }));
         }
         text.push_str(crate::backend::dialect::MASM_CODE[0]);
         if past > 0 {
@@ -493,7 +804,7 @@ fn assembled(f: &New, header: &str, footer: &str) -> (usize, usize, Assembled) {
             };
             made.symbols.number(KINDS.iter().position(|k| *k == kind).expect("a kind"));
             made.symbols.number(if kind == Kind::Inside { *value as usize - past } else { 0 });
-            made.symbols.bytes(text.as_bytes());
+            made.symbols.bytes(if kind == Kind::Library { kept_as(text) } else { text.to_string() }.as_bytes());
         }
         made.addresses.number(field(0) as usize - past);
         made.addresses.number(number);
