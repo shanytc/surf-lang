@@ -695,7 +695,8 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     // (a function nothing calls that says something by being there: see `lower::makes_collections`)
     found.insert(super::lower::COLLECTIONS_MADE.into());
     program.retain(|n| !matches!(n, IRNode::Function { name, .. } if !found.contains(name)));
-    (!program.iter().any(unwritten)).then_some(others)
+    // (all of them, for who wants to know: see `fast::done`)
+    (program.iter().filter(|n| unwritten(n)).count() == 0).then_some(others)
 }
 
 /// What stands for the function's body if `body` is what's written where one is left out: the methods it calls (see

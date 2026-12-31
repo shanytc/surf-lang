@@ -822,7 +822,9 @@ fn code_in_twos(f: &mut Func, without: &NumberSet, paired: &NumberSet, roots: bo
                 let others = others(f, b);
                 // (a loop of this one block: what a round leaves for the next)
                 // (not where a place is worked out in the round: what's read there can't be read before the loop)
-                let made = |v: V| f.blocks[b].ins.iter().any(|i| i.writes(v));
+                let mut made = vec![false; f.float.len()];
+                f.blocks[b].ins.iter().flat_map(Ins::defs).for_each(|v| made[v] = true);
+                let made = |v: V| made[v];
                 let moves = code.iter().any(|i| matches!(i, Ins::FLoad { addr, .. } | Ins::FStore { addr, .. } if matches!(addr.base, Base::Reg(v) if made(v))));
                 let round = !moves && matches!(f.blocks[b].term, Term::Br { yes, no, .. } if yes == b || no == b);
                 if let Some((new, before)) = rewritten(f, &code, &live, &from, &others, round, cpu) {
@@ -846,6 +848,9 @@ fn code_in_twos(f: &mut Func, without: &NumberSet, paired: &NumberSet, roots: bo
 /// loop where `j` starts from more than `i` and only goes up, to a limit, and `i` stays (`for j in i + 1..n`),
 /// `j` is never `i`.
 pub(super) fn others(f: &Func, b: B) -> Vec<(V, V, i64)> {
+    if !f.heads.iter().any(|head| f.order.contains(head)) {
+        return Vec::new();
+    }
     let (_, writes) = counts(f);
     // element `index` of the array at `array`, elements of `bytes` bytes: (index, array, bytes)
     let element = |ins: &[Ins], pointer: V| -> Option<(V, V, i64)> {
@@ -941,11 +946,10 @@ pub(super) fn numbers(f: &Func) -> ByNumber<u64> {
 /// The pointers written once that are a number of bytes from another place: from which, and how many.
 pub(super) fn starts(f: &Func) -> ByNumber<(Base, i64)> {
     let (_, writes) = counts(f);
-    let given = |v: V| f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter(|i| i.writes(v)).count() == 1;
     let mut from = ByNumber::default();
     for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
         match ins {
-            Ins::Bin { op: BinOp::Add, wide: true, dst, a, b: Op::I(c) } if writes[*dst] == 1 && a != dst && given(*a) => {
+            Ins::Bin { op: BinOp::Add, wide: true, dst, a, b: Op::I(c) } if writes[*dst] == 1 && a != dst && writes[*a] == 1 => {
                 from.insert(*dst, (Base::Reg(*a), *c));
             }
             Ins::Lea { dst, addr: Addr { base: base @ Base::Slot(_), index: None, disp } } if writes[*dst] == 1 => {

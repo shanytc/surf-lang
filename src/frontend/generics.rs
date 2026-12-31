@@ -1035,7 +1035,7 @@ const FEW_ENOUGH: usize = 40_000;
 pub const WRITTEN_OUT: [&str; 16] = ["texts.sf", "bits.sf", "random.sf", "orders.sf", "result.sf", "search.sf", "heap.sf", "deque.sf", "ranges.sf", "vectors.sf", "args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf"];
 
 /// The methods of the libraries' structs that the compiler itself has calls of, where the program names none.
-const FORESEEN: &[&str] = &[
+pub const FORESEEN: &[&str] = &[
     "new", "drop", "from", "len", "push", "append", "filled", "value_at", "from_list", "deref", "try_send", "__index__", "__setitem__", "__getitem__", "__made__", "__hole__", "__key_eq__",
     "__added_at__", "__at__", "__add__", "__coerce__", "__ends__", "__key_hash__", "__str__", "add", "discard", "remove_out", "count_of",
     "key_at", "get_some", "get_ok", "__entry__", "__slot__", "__kept__", "__add_new__", "__delitem__", "__next__sf", "__room__", "to_list",

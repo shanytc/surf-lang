@@ -733,6 +733,9 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // (nothing's done with the libraries' methods nothing calls)
+        parser.leave_unreached(&mut ir);
+        surf_lang::fast::done("what's called found");
         // (lists of structs in two parts, where that's quicker: see `layout`; not at -O0 in a program built again in parts, as a change to one that has some builds it all)
         let whole = opt != Opt::O0 || incremental::is_alone(&ir);
         if whole {

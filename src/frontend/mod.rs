@@ -32,6 +32,7 @@ mod bits;
 mod random;
 mod orders;
 pub mod optimize;
+mod unreached;
 pub mod recursion;
 pub mod told;
 pub mod list_loops;

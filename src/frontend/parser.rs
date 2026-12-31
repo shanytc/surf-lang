@@ -624,6 +624,8 @@ pub struct Parser {
     /// without types are made with (see `generics`): what was found, each call by the function
     /// it's in and where it's written
     probing: bool,
+    /// whether it adds lists: see `typecheck::check`
+    adds_lists: std::sync::Arc<std::sync::atomic::AtomicBool>,
     probed: Vec<(Name, usize, Name, Vec<Name>)>,
     /// (and the copies of generics it turns out to need: a `List<int>` for an array that grows)
     probed_copies: Vec<Name>,
@@ -862,6 +864,7 @@ impl Parser {
             holes: None,
             def_block: false,
             probing: false,
+            adds_lists: Default::default(),
             probed: Vec::new(),
             probed_copies: Vec::new(),
             method_sites: Vec::new(),
@@ -1121,7 +1124,14 @@ impl Parser {
 
     /// The errors in what the program's values are used for.
     fn type_errors(&mut self, nodes: &[IRNode]) -> Vec<Diagnostic> {
-        typecheck::check(nodes, &self.checks, &self.vars, &self.functions, &self.function_info, &mut self.defs, &self.flows, &self.lexer.input)
+        typecheck::check(nodes, &self.checks, &self.vars, &self.functions, &self.function_info, &mut self.defs, &self.flows, &self.lexer.input, &self.adds_lists)
+    }
+
+    /// Leave out what nothing in the program, `nodes`, comes to call, if it can be read again with it.
+    pub fn leave_unreached(&self, nodes: &mut [IRNode]) {
+        if self.abridged() {
+            super::unreached::leave_unreached(nodes, self.adds_lists.load(std::sync::atomic::Ordering::Relaxed));
+        }
     }
 
     /// The runtime's functions for a program, the math's too if `math`; if `abridged`, what stands for them all.

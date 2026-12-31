@@ -8,6 +8,7 @@
 
 use crate::frontend::names::Name;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use crate::fast::{HashMap, HashSet, Pieces};
 
 use super::format::Hole;
@@ -194,6 +195,7 @@ pub(crate) fn check(
     defs: &mut Defs,
     flows: &Pieces<Flow>,
     source: &[char],
+    adds_lists: &AtomicBool,
 ) -> Vec<Diagnostic> {
     let autos = vars
         .iter()
@@ -235,6 +237,7 @@ pub(crate) fn check(
         literal_from: &literal_from,
         resolved: RefCell::new(HashSet::default()),
         more: RefCell::new(Vec::new()),
+        adds_lists,
     };
     // (a big program's on several threads: each function's moves are its own, each check is but for the
     // struct literals whose struct others say)
@@ -325,6 +328,8 @@ struct Checker<'a> {
     resolved: RefCell<HashSet<usize>>,
     /// errors found besides the one each check returns
     more: RefCell<Vec<Diagnostic>>,
+    /// whether the program adds lists (`xs + ys`): see `unreached::leave_unreached`
+    adds_lists: &'a AtomicBool,
 }
 
 /// What something must hold, where that's decided, and a label saying so.
@@ -344,20 +349,21 @@ struct Program<'a> {
     source: &'a [char],
     anonymous: &'a HashMap<usize, (Vec<LitField>, Span)>,
     literal_from: &'a HashMap<usize, Name>,
+    adds_lists: &'a AtomicBool,
 }
 
 impl Program<'_> {
     /// A checker of the program with `types` of its own.
     fn on<'t>(&'t self, types: &'t Types) -> Checker<'t> {
-        let Program { vars, functions, function_info, defs, source, anonymous, literal_from } = *self;
-        Checker { types, vars, functions, function_info, defs, source, anonymous, literal_from, resolved: RefCell::new(HashSet::default()), more: RefCell::new(Vec::new()) }
+        let Program { vars, functions, function_info, defs, source, anonymous, literal_from, adds_lists } = *self;
+        Checker { types, vars, functions, function_info, defs, source, anonymous, literal_from, adds_lists, resolved: RefCell::new(HashSet::default()), more: RefCell::new(Vec::new()) }
     }
 }
 
 impl<'a> Checker<'a> {
     fn program(&self) -> Program<'a> {
-        let Checker { vars, functions, function_info, defs, source, anonymous, literal_from, .. } = *self;
-        Program { vars, functions, function_info, defs, source, anonymous, literal_from }
+        let Checker { vars, functions, function_info, defs, source, anonymous, literal_from, adds_lists, .. } = *self;
+        Program { vars, functions, function_info, defs, source, anonymous, literal_from, adds_lists }
     }
 }
 
@@ -1157,6 +1163,9 @@ impl Checker<'_> {
     fn operator(&self, op: &Token, (left, left_span): &(Part<Expr>, Span), (right, right_span): &(Part<Expr>, Span)) -> Option<Diagnostic> {
         // (Rust's `&a + &b`: the numbers themselves, see `Types::by_value`)
         let (lt, rt) = (self.types.by_value(left), self.types.by_value(right));
+        if *op == Token::Plus && [&lt, &rt].iter().any(|ty| super::lower::shared_name(ty).is_some_and(|s| s.starts_with("List<")) || ty.array().is_some()) {
+            self.adds_lists.store(true, Ordering::Relaxed);
+        }
         let named = |span: Span, ty: &Ty| (span, format!("`{}`", ty.name()));
         // a function: called, kept and passed on, and nothing else
         if let Some((span, ty)) = [(left_span, &lt), (right_span, &rt)].into_iter().find(|(_, ty)| matches!(ty, Ty::Fn(..))) {

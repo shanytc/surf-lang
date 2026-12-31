@@ -99,6 +99,8 @@ pub fn free_all() -> bool {
 
 fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<Option<(String, Vec<String>)>, CompileError> {
     let mut ir = p.parse_program().map_err(|errors| CompileError::in_sources(p.sources().clone(), errors))?;
+    // (nothing's done with the libraries' methods nothing calls)
+    p.leave_unreached(&mut ir);
     // (lists of structs in two parts, where that's quicker: see `layout`; not at -O0 in a program built again in parts, as a change to one that has some builds it all)
     let whole = opt != Opt::O0 || incremental::is_alone(&ir);
     if whole {

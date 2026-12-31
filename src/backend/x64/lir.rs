@@ -20006,19 +20006,19 @@ impl PartialEq for Known {
 
 type Bits = Vec<u64>;
 
-fn has(bits: &Bits, i: usize) -> bool {
+fn has(bits: &[u64], i: usize) -> bool {
     bits[i / 64] & (1 << (i % 64)) != 0
 }
 
-fn put(bits: &mut Bits, i: usize) {
+fn put(bits: &mut [u64], i: usize) {
     bits[i / 64] |= 1 << (i % 64);
 }
 
-fn take(bits: &mut Bits, i: usize) {
+fn take(bits: &mut [u64], i: usize) {
     bits[i / 64] &= !(1 << (i % 64));
 }
 
-fn ones(bits: &Bits) -> impl Iterator<Item = usize> + '_ {
+fn ones(bits: &[u64]) -> impl Iterator<Item = usize> + '_ {
     bits.iter().enumerate().filter(|(_, word)| **word != 0).flat_map(|(w, word)| {
         let mut left = *word;
         std::iter::from_fn(move || {
@@ -20144,26 +20144,32 @@ fn reads_of_memory(f: &Func) -> usize {
 /// Leave out the operations whose value is never read. Returns whether any was.
 fn remove_dead(f: &mut Func, live_out: &[Bits]) -> bool {
     let mut removed = false;
+    let mut dead = Vec::new();
     for &b in &f.order {
         let block = &mut f.blocks[b];
         let mut live = live_out[b].clone();
         block.term.each_use(|v| put(&mut live, v));
-        let mut kept = Vec::with_capacity(block.ins.len());
-        for ins in std::mem::take(&mut block.ins).into_iter().rev() {
+        dead.clear();
+        for (i, ins) in block.ins.iter().enumerate().rev() {
             let defs = ins.defs();
             // (a value read from memory and not used isn't read: a null pointer is found by its own check)
             if (ins.pure() || ins.reads_only()) && defs.iter().all(|d| !has(&live, *d)) {
-                removed = true;
+                dead.push(i);
                 continue;
             }
             for d in defs {
                 take(&mut live, d);
             }
             ins.each_use(|u| put(&mut live, u));
-            kept.push(ins);
         }
-        kept.reverse();
-        block.ins = kept;
+        if !dead.is_empty() {
+            removed = true;
+            let mut at = 0;
+            block.ins.retain(|_| {
+                at += 1;
+                dead.pop_if(|last| *last + 1 == at).is_none()
+            });
+        }
     }
     removed
 }
@@ -20181,8 +20187,9 @@ enum Hint {
 /// Which virtual registers are needed at the same time, and what each one's instructions ask of
 /// its register.
 struct Graph {
-    /// for each, those whose values are needed while it holds its own
-    with: Vec<Bits>,
+    /// for each, those whose values are needed while it holds its own: `words` of bits for each, one after the other
+    with: Vec<u64>,
+    words: usize,
     /// the registers it can't be in: those changed by an instruction it lives across
     forbidden: Vec<u32>,
     hints: Vec<Vec<Hint>>,
@@ -20196,7 +20203,10 @@ impl Graph {
     fn build(f: &Func, live_out: &[Bits], os: Os) -> Graph {
         let n = f.wide.len();
         let words = n.div_ceil(64).max(1);
-        let mut g = Graph { with: vec![vec![0; words]; n], forbidden: vec![0; n], hints: vec![Vec::new(); n], cost: vec![0; n], count: vec![0; n] };
+        let mut g = Graph { with: vec![0; words * n], words, forbidden: vec![0; n], hints: vec![Vec::new(); n], cost: vec![0; n], count: vec![0; n] };
+        // (an int and a float are never in the same registers)
+        let mut floats = vec![0; words];
+        (0..n).filter(|v| f.float[*v]).for_each(|v| put(&mut floats, v));
         for &b in &f.order {
             let block = &f.blocks[b];
             // (in a loop, what's hardly ever done is no reason to keep a value in a register all through it)
@@ -20218,12 +20228,20 @@ impl Graph {
                 };
                 for &d in &defs {
                     g.note(d, weight);
-                    for other in ones(&live).chain(defs.iter().copied()) {
-                        // (an int and a float are never in the same registers)
-                        if other != d && Some(other) != same && f.float[other] == f.float[d] {
-                            put(&mut g.with[d], other);
-                            put(&mut g.with[other], d);
+                    let others = if f.float[d] { 0 } else { !0 };
+                    for w in 0..words {
+                        let mut left = live[w] & (floats[w] ^ others);
+                        for not in std::iter::once(d).chain(same).filter(|v| v / 64 == w) {
+                            left &= !(1 << (not % 64));
                         }
+                        g.with[d * words + w] |= left;
+                        while left != 0 {
+                            put(&mut g.with[(w * 64 + left.trailing_zeros() as usize) * words..], d);
+                            left &= left - 1;
+                        }
+                    }
+                    for &other in defs.iter().filter(|o| **o != d && Some(**o) != same && f.float[**o] == f.float[d]) {
+                        g.apart(d, other);
                     }
                 }
                 // what the instruction itself needs of the registers
@@ -20249,8 +20267,7 @@ impl Graph {
                         // (and the halves' registers are written while the rest are still read)
                         for d in k.halves.iter().flatten().chain(&k.back).chain(&k.stopped) {
                             for u in uses.iter().filter(|u| !f.float[**u]) {
-                                put(&mut g.with[*d], *u);
-                                put(&mut g.with[*u], *d);
+                                g.apart(*d, *u);
                             }
                         }
                     }
@@ -20272,8 +20289,7 @@ impl Graph {
                         } else if dst != b && a != b {
                             // (`a - b` where `b` is would take a third register: `subsd` writes
                             // its first operand)
-                            put(&mut g.with[*dst], *b);
-                            put(&mut g.with[*b], *dst);
+                            g.apart(*dst, *b);
                         }
                     }
                     // eax is divided (edx:eax, in fact), the result is in eax, the remainder in edx
@@ -20344,8 +20360,7 @@ impl Graph {
                     Ins::Pair { op, dst, a, b: Two::Reg(b) } if ordered(op) => {
                         g.same(*dst, *a);
                         if dst != b && a != b {
-                            put(&mut g.with[*dst], *b);
-                            put(&mut g.with[*b], *dst);
+                            g.apart(*dst, *b);
                         }
                     }
                     Ins::Wide(w) => {
@@ -20360,8 +20375,7 @@ impl Graph {
                         for n in over.iter().flatten() {
                             if let Two::Reg(n) = n {
                                 for d in [first, second] {
-                                    put(&mut g.with[*d], *n);
-                                    put(&mut g.with[*n], *d);
+                                    g.apart(*d, *n);
                                 }
                             }
                         }
@@ -20369,8 +20383,7 @@ impl Graph {
                     Ins::PairPick { dst, a, b, .. } => {
                         g.same(*dst, *a);
                         if dst != b && a != b {
-                            put(&mut g.with[*dst], *b);
-                            put(&mut g.with[*b], *dst);
+                            g.apart(*dst, *b);
                         }
                     }
                     Ins::Pair { dst, a, .. } | Ins::PairOf { dst, first: a, .. } | Ins::PairMulSub { dst, c: Two::Reg(a), .. } | Ins::PairMulSub { dst, a, .. } => g.same(*dst, *a),
@@ -20413,6 +20426,17 @@ impl Graph {
         g
     }
 
+    /// Those whose values are needed while `v` holds its own.
+    fn around(&self, v: V) -> &[u64] {
+        &self.with[v * self.words..][..self.words]
+    }
+
+    /// `a` and `b` aren't in the same register.
+    fn apart(&mut self, a: V, b: V) {
+        put(&mut self.with[a * self.words..], b);
+        put(&mut self.with[b * self.words..], a);
+    }
+
     fn note(&mut self, v: V, weight: u64) {
         self.cost[v] += weight;
         self.count[v] += 1;
@@ -20432,7 +20456,9 @@ impl Graph {
         // set aside first, the least used first, so the most used choose first; when none is
         // sure, the one least worth a register is set aside to try its luck last
         let mut gone: Vec<bool> = (0..n).map(|v| self.count[v] == 0).collect();
-        let mut around: Vec<u32> = (0..n).map(|v| ones(&self.with[v]).filter(|u| !gone[*u]).count() as u32).collect();
+        let mut there = vec![0; self.words];
+        (0..n).filter(|v| !gone[*v]).for_each(|v| put(&mut there, v));
+        let mut around: Vec<u32> = (0..n).map(|v| self.around(v).iter().zip(&there).map(|(a, b)| (a & b).count_ones()).sum()).collect();
         let mut stack = Vec::new();
         // (one that's sure stays so: those around it only go)
         let is_sure = |v: V, around: &[u32]| around[v] < allowed(v).count_ones();
@@ -20460,7 +20486,7 @@ impl Graph {
             };
             gone[pick] = true;
             stack.push(pick);
-            for u in ones(&self.with[pick]) {
+            for u in ones(self.around(pick)) {
                 if !gone[u] {
                     let was = is_sure(u, &around);
                     around[u] -= 1;
@@ -20495,7 +20521,7 @@ impl Graph {
                 // (a register a value around it, not placed yet, would take to save a move: taking it
                 // would make that value move)
                 let mut wanted_around = [0i64; 32];
-                for u in ones(&self.with[v]) {
+                for u in ones(self.around(v)) {
                     if reg[u] != NONE {
                         free &= !bit(reg[u]);
                     } else {
@@ -20507,32 +20533,40 @@ impl Graph {
                         }
                     }
                 }
+                // (what each register saves of the moves, or costs)
+                let mut moves = wanted_around;
+                for hint in &self.hints[v] {
+                    match hint {
+                        Hint::Reg(wanted) => moves[*wanted as usize] -= if *wanted >= 8 { 3 } else { 2 },
+                        Hint::Rarely(wanted) => moves[*wanted as usize] -= 1,
+                        Hint::Same(other) if reg[*other] != NONE => moves[reg[*other] as usize] -= if reg[*other] >= 8 { 3 } else { 2 },
+                        // (the other isn't placed yet, and can't be here: the move would stay)
+                        Hint::Same(other) if self.count[*other] > 0 => {
+                            let mut not = free & !allowed(*other);
+                            while not != 0 {
+                                moves[not.trailing_zeros() as usize] += 1;
+                                not &= not - 1;
+                            }
+                        }
+                        Hint::Same(_) => {}
+                    }
+                }
+                let given = fills & wants[v];
                 // the cheapest register in bytes of code: one with a longer name (r8 to r15) costs a
                 // byte in most instructions, one that must be saved its push and pop, and one that
                 // makes a move unnecessary saves the move
                 let score = |r: u8| {
-                    let mut bytes = 0;
+                    let mut bytes = moves[r as usize];
                     if r >= 8 && (r < XMM || r >= XMM + 8) {
                         bytes += if f.wide[v] { self.count[v] / 2 } else { self.count[v] };
                     }
-                    let given = fills & bit(r) != 0 && self.hints[v].iter().any(|h| matches!(h, Hint::Reg(wanted) if *wanted == r));
                     // (and for the faster code, more than its bytes: the push and the pop are made at
                     // each call, a register's longer name costs nothing)
-                    if callee_saved(os) & bit(r) != 0 && saved & bit(r) == 0 && !given {
+                    if callee_saved(os) & bit(r) & !(saved | given) != 0 {
                         bytes += if f.small { if r >= 8 { 4 } else { 2 } } else { 16 };
                         bytes += if lean && saved == 0 { 8 } else { 0 };
                     }
-                    for hint in &self.hints[v] {
-                        match hint {
-                            Hint::Reg(wanted) if *wanted == r => bytes -= if r >= 8 { 3 } else { 2 },
-                            Hint::Rarely(wanted) if *wanted == r => bytes -= 1,
-                            Hint::Same(other) if reg[*other] == r => bytes -= if r >= 8 { 3 } else { 2 },
-                            // (the other isn't placed yet, and can't be here: the move would stay)
-                            Hint::Same(other) if reg[*other] == NONE && self.count[*other] > 0 && allowed(*other) & bit(r) == 0 => bytes += 1,
-                            _ => {}
-                        }
-                    }
-                    bytes + wanted_around[bit(r).trailing_zeros() as usize]
+                    bytes
                 };
                 let order = if f.float[v] { float_preference(os) } else { preference(os) };
                 match order.iter().copied().filter(|r| free & bit(*r) != 0).min_by_key(|r| score(*r)) {
@@ -20544,7 +20578,7 @@ impl Graph {
                     // (a value read from the frame for one instruction must have a register: the
                     // least used of those around it that has one it could take is kept in the frame)
                     None => {
-                        let evicted = ones(&self.with[v]).filter(|u| reg[*u] != NONE && !f.unspillable[*u] && allowed(v) & bit(reg[*u]) != 0 && !spilled.contains(u)).min_by_key(|u| (self.cost[*u], *u));
+                        let evicted = ones(self.around(v)).filter(|u| reg[*u] != NONE && !f.unspillable[*u] && allowed(v) & bit(reg[*u]) != 0 && !spilled.contains(u)).min_by_key(|u| (self.cost[*u], *u));
                         match evicted {
                             Some(u) => spilled.push(u),
                             None if spilled.is_empty() => panic!("internal error: no register for a value read from the frame"),
@@ -20613,7 +20647,7 @@ impl Graph {
                 wanted.sort_unstable();
                 wanted.dedup();
                 for to in wanted {
-                    let mut there = ones(&self.with[v]).filter(|u| reg[*u] == to);
+                    let mut there = ones(self.around(v)).filter(|u| reg[*u] == to);
                     let (first, more) = (there.next(), there.next().is_some());
                     if more {
                         continue;
@@ -20621,7 +20655,7 @@ impl Graph {
                     let before = gain(reg, v, from) + first.map_or(0, |u| gain(reg, u, to));
                     if let Some(u) = first {
                         // (changing places: the other must fit where this one was)
-                        if f.float[u] != f.float[v] || allowed(u) & bit(from) == 0 || ones(&self.with[u]).any(|w| w != v && reg[w] == from) {
+                        if f.float[u] != f.float[v] || allowed(u) & bit(from) == 0 || ones(self.around(u)).any(|w| w != v && reg[w] == from) {
                             continue;
                         }
                         reg[u] = from;
@@ -20673,7 +20707,7 @@ impl Graph {
         if group.len() < 2 || f.small && (8..16).contains(&to) && from < 8 {
             return false;
         }
-        if group.iter().any(|m| allowed(*m) & bit(to) == 0 || ones(&self.with[*m]).any(|u| reg[u] == to)) {
+        if group.iter().any(|m| allowed(*m) & bit(to) == 0 || ones(self.around(*m)).any(|u| reg[u] == to)) {
             return false;
         }
         let saves = |reg: &[u8], r: u8| group.iter().map(|m| gain(reg, *m, r)).sum::<u64>();
@@ -20853,10 +20887,14 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
 /// With `only`, those of these values that live across no calls but ones hardly ever made (see
 /// `rare`), in loops too: there are too few registers that calls keep, and others are free. Returns
 /// the places in the frame it made for them, which nothing else names.
-fn around_slow_calls(f: &mut Func, only: Option<&[V]>) -> Vec<usize> {
-    let live_out = liveness(f);
+fn around_slow_calls(f: &mut Func, only: Option<(&[V], &[Bits])>) -> Vec<usize> {
+    let (only, live) = only.unzip();
     let n = f.wide.len();
     let seldom = |ins: &Ins, weight: u64| matches!(ins, Ins::Call { symbol, .. } if symbol.ends_with("_slow") && (weight <= 1 || only.is_some() && hardly_ever(symbol)));
+    if !f.order.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| seldom(ins, f.blocks[*b].weight))) {
+        return Vec::new();
+    }
+    let live_out = &*live.map_or_else(|| std::borrow::Cow::from(liveness(f)), std::borrow::Cow::from);
     // (the values live across each call, after it: the call's result isn't)
     let across = |f: &Func, b: B, visit: &mut dyn FnMut(usize, &Ins, &Bits)| {
         let block = &f.blocks[b];
@@ -21079,7 +21117,7 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, NumberSet> {
                     continue;
                 }
                 if !f.small {
-                    let made = around_slow_calls(f, Some(&spilled));
+                    let made = around_slow_calls(f, Some((&spilled, &live)));
                     if !made.is_empty() {
                         around.extend(made);
                         continue;
