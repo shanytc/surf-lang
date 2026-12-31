@@ -15,6 +15,7 @@ mod shared;
 mod stmt;
 mod types;
 mod value;
+mod vectors;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -122,6 +123,8 @@ struct Reader<'a> {
     size_type: Ty,
     difference: Ty,
     pack: i64,
+    /// the bytes of a vector an attribute just read told of (see `as_vector`)
+    vector: Option<i64>,
 
     // ---- the file's ----
     bodies: Vec<Body>,
@@ -139,6 +142,8 @@ struct Reader<'a> {
     doubles: std::collections::BTreeSet<&'static str>,
     /// it prints what's left to functions of Surf's own (see `prints`)
     formatter: bool,
+    /// the entries of functions that take `...` whose addresses are taken (see `common::entry`)
+    entries: HashSet<Name>,
     /// where what `library.c` has starts
     library: u32,
     in_params: bool,
@@ -203,6 +208,7 @@ impl<'a> Reader<'a> {
             size_type,
             difference,
             pack: 0,
+            vector: None,
             bodies: Vec::new(),
             own: HashSet::default(),
             globals: Vec::new(),
@@ -212,6 +218,7 @@ impl<'a> Reader<'a> {
             outside: HashMap::default(),
             doubles: Default::default(),
             formatter: false,
+            entries: HashSet::default(),
             library: u32::MAX,
             in_params: false,
             param_names: Vec::new(),
@@ -377,8 +384,35 @@ impl<'a> Reader<'a> {
 
     /// The name of what's at function `word`'s address.
     fn function_address(&mut self, word: u32) -> Name {
+        let name = self.words.text(word);
+        let taken = match self.find(word) {
+            Some(Sym::Function { ty }) => match self.types.kind(ty) {
+                Kind::Function { returns, params, variadic: true, .. } if self.windows => {
+                    let first = self.types.in_memory(*returns) && self.types.as_number(*returns).is_none();
+                    Some(params.len() + usize::from(first))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        // (one that takes `...`: called by address it's given all as C's rules have it, see `common::entry`)
+        let entry = |function: Name| Name::from(format!("{ENTRY}{}_{function}", taken.unwrap_or(0)));
         if self.is_own(word) {
-            return self.own_name(word);
+            let own = self.own_name(word);
+            if taken.is_none() {
+                return own;
+            }
+            self.entries.insert(entry(own));
+            return entry(own);
+        }
+        if self.windows && let Some(kin) = prints::own_kin(name) {
+            self.formatter = true;
+            let kin = Name::from(format!("{kin}{}", clib::OWN));
+            if taken.is_none() {
+                return kin;
+            }
+            self.entries.insert(entry(kin));
+            return entry(kin);
         }
         // (one of the system's: a function of ours that calls it, as where it is is known only once the program runs)
         self.is_outside(word, true);
@@ -392,13 +426,26 @@ impl<'a> Reader<'a> {
             return;
         }
         let Some(Sym::Function { ty }) = self.find(word) else { return };
-        let Kind::Function { returns, params, .. } = self.types.kind(ty).clone() else { return };
-        let params = params.iter().map(|p| self.types.ir(*p)).collect();
-        self.outside.insert(word, Outside { address, gives: self.types.ir(returns), params });
+        let Kind::Function { returns, params, variadic, .. } = self.types.kind(ty).clone() else { return };
+        // (structs as they're handed over: see `Types::as_number`)
+        let handed = |ty: Ty| match self.types.as_number(ty) {
+            Some(number) => self.types.ir(number),
+            None if self.types.in_memory(ty) => value::bytes(),
+            None => self.types.ir(ty),
+        };
+        let mut params: Vec<Type> = params.iter().map(|p| handed(*p)).collect();
+        let gives = handed(returns);
+        if self.types.in_memory(returns) && self.types.as_number(returns).is_none() {
+            params.insert(0, value::bytes());
+        }
+        self.outside.insert(word, Outside { address, gives, params, variadic });
     }
 
     fn outside_name(&self, word: u32) -> Name {
-        format!("0at_{}{}", self.words.text(word), clib::OWN).into()
+        let name = self.words.text(word);
+        // (what it's given after those it names isn't known: gone on to as it is)
+        let start = if self.outside.get(&word).is_some_and(|o| o.variadic) { GOES_TO } else { "0at_" };
+        format!("{start}{name}{}", clib::OWN).into()
     }
 
     // ---- variables ----
@@ -559,6 +606,8 @@ struct Outside {
     address: bool,
     gives: Type,
     params: Vec<Type>,
+    /// it takes `...`
+    variadic: bool,
 }
 
 /// A program of C, as the rest of the compiler goes on with it.
@@ -616,7 +665,7 @@ fn told(pp: &Preprocessor, problems: Vec<Problem>) -> CompileError {
 
 /// The names every program finds defined.
 fn defined(o: &Options) -> String {
-    let mut text = String::from("#define __SURF__ 1\n#define __STDC__ 1\n#define __STDC_VERSION__ 201112L\n#define __STDC_HOSTED__ 1\n#define __ATOMIC_RELAXED 0\n#define __ATOMIC_CONSUME 1\n#define __ATOMIC_ACQUIRE 2\n#define __ATOMIC_RELEASE 3\n#define __ATOMIC_ACQ_REL 4\n#define __ATOMIC_SEQ_CST 5\n#define __STDC_NO_COMPLEX__ 1\n#define __STDC_NO_THREADS__ 1\n#define __STDC_NO_VLA__ 1\n");
+    let mut text = String::from("#define __SURF__ 1\n#define __STDC__ 1\n#define __STDC_VERSION__ 201112L\n#define __STDC_HOSTED__ 1\n#define __SIZEOF_INT128__ 16\ntypedef __int128 __int128_t;\ntypedef unsigned __int128 __uint128_t;\n#define __ATOMIC_RELAXED 0\n#define __ATOMIC_CONSUME 1\n#define __ATOMIC_ACQUIRE 2\n#define __ATOMIC_RELEASE 3\n#define __ATOMIC_ACQ_REL 4\n#define __ATOMIC_SEQ_CST 5\n#define __STDC_NO_COMPLEX__ 1\n#define __STDC_NO_THREADS__ 1\n#define __STDC_NO_VLA__ 1\n");
     let more: &[&str] = match o.target.os {
         Os::Windows => &["_WIN32", "_WIN64", "WIN32", "WIN64", "__WIN32__"],
         Os::Linux => &["__linux__", "__linux", "linux", "__unix__", "__unix", "unix", "__gnu_linux__", "__ELF__", "__LP64__", "_LP64"],
@@ -758,14 +807,15 @@ fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, boo
             let (at, elsewhere) = (g.at, g.elsewhere);
             found.push((r.finished(g), elsewhere, at));
         }
-        (made, wrong, found, std::mem::take(&mut r.texts), std::mem::take(&mut r.outside), std::mem::take(&mut r.doubles), r.formatter)
+        (made, wrong, found, std::mem::take(&mut r.texts), std::mem::take(&mut r.outside), std::mem::take(&mut r.doubles), r.formatter, std::mem::take(&mut r.entries))
     });
     crate::fast::done("C: functions read");
     let mut file = file;
     let mut made: Vec<Option<Made>> = bodies.iter().map(|_| None).collect();
     let mut globals: Vec<(Local, bool, u32)> = Vec::new();
-    for (functions, wrong, found, texts, outside, doubles, formatter) in read {
+    for (functions, wrong, found, texts, outside, doubles, formatter, entries) in read {
         file.formatter |= formatter;
+        file.entries.extend(entries);
         file.doubles.extend(doubles);
         functions.into_iter().for_each(|(i, f)| made[i] = Some(f));
         problems.extend(wrong);
@@ -823,7 +873,16 @@ fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, boo
     let mut outside: Vec<(u32, Outside)> = std::mem::take(&mut file.outside).into_iter().collect();
     outside.sort_unstable_by_key(|(word, _)| *word);
     let mut called: Vec<(Name, Type)> = file.doubles.iter().map(|name| (Name::from(*name), Type::Float)).collect();
-    for (word, Outside { address, gives, params }) in outside {
+    let mut entries: Vec<Name> = std::mem::take(&mut file.entries).into_iter().collect();
+    entries.sort_unstable();
+    for name in entries {
+        // (its code is written by hand; the function it goes on to is one whose address is taken)
+        let function = Name::from(entry(&name).expect("an entry's name").1);
+        let body = vec![IRNode::Return(Some(super::Expr::Call { name: super::lower::FN_ADDRESS.into(), args: vec![super::Expr::Literal(super::Literal::String(function))] }))];
+        functions.push((name, Vec::new(), value::bytes()));
+        nodes.push(IRNode::Function { name, params: Vec::new(), return_type: value::bytes(), body });
+    }
+    for (word, Outside { address, gives, params, variadic }) in outside {
         // (one of Surf's runtime)
         if super::runtime::is_runtime(file.words.text(word)) {
             continue;
@@ -832,7 +891,7 @@ fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, boo
         called.push((name, gives.clone()));
         if address {
             // (a function of the program's that does nothing but call it)
-            let own = file.outside_name(word);
+            let own: Name = if variadic { format!("{GOES_TO}{name}{}", clib::OWN).into() } else { file.outside_name(word) };
             let params: Vec<(Name, Type)> = params.iter().enumerate().map(|(i, p)| (Name::from(format!("p{i}")), p.clone())).collect();
             let args = params.iter().map(|(p, _)| value::var(format!("{own}_{p}_var").into())).collect();
             let body = if gives == Type::Void {
@@ -848,6 +907,23 @@ fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, boo
     }
     crate::fast::done("C: put together");
     Ok((Program { nodes, functions, outside: called, arguments }, file.formatter))
+}
+
+/// What the name of the entry of a function that takes `...` starts with, for calls by its address: then how many
+/// arguments it names, `_`, and its name.
+const ENTRY: &str = "0any";
+/// What the name of what goes on to a function of the system's starts with.
+const GOES_TO: &str = "0to_";
+
+/// How many arguments the function has that entry `name` is of, and its name.
+pub fn entry(name: &str) -> Option<(usize, &str)> {
+    let (count, function) = name.strip_prefix(ENTRY)?.split_once('_')?;
+    Some((count.parse().ok()?, function))
+}
+
+/// The system's function `name` goes on to.
+pub fn goes_to(name: &str) -> Option<&str> {
+    name.strip_prefix(GOES_TO)?.strip_suffix(clib::OWN)
 }
 
 pub use headers::library;

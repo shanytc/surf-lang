@@ -98,7 +98,7 @@ words! {
     BOOL "_Bool" ALIGNAS "_Alignas" ALIGNOF "_Alignof" STATIC_ASSERT "_Static_assert" NORETURN "_Noreturn" GENERIC "_Generic" THREAD_LOCAL "_Thread_local" ATOMIC "_Atomic"
     INLINE_ "__inline" INLINE__ "__inline__" RESTRICT_ "__restrict" RESTRICT__ "__restrict__" CONST_ "__const" CONST__ "__const__" VOLATILE_ "__volatile" VOLATILE__ "__volatile__"
     SIGNED_ "__signed__" EXTENSION "__extension__" ATTRIBUTE "__attribute__" DECLSPEC "__declspec" CDECL "__cdecl" STDCALL "__stdcall" FORCEINLINE "__forceinline"
-    INT64 "__int64" TYPEOF "__typeof__" TYPEOF_ "typeof" ASM "__asm__" ASM_ "asm" LAST_KEYWORD "\0"
+    INT64 "__int64" INT_128 "__int128" TYPEOF "__typeof__" TYPEOF_ "typeof" ASM "__asm__" ASM_ "asm" LAST_KEYWORD "\0"
     DEFINED "defined" VA_ARGS "__VA_ARGS__" INCLUDE "include" DEFINE "define" UNDEF "undef" IFDEF "ifdef" IFNDEF "ifndef" ELIF "elif" ENDIF "endif"
     ERROR "error" WARNING "warning" PRAGMA "pragma" LINE "line" ONCE "once" PACK "pack" PUSH "push" POP "pop" INCLUDE_NEXT "include_next"
     HAS_INCLUDE "__has_include" LINE_ "__LINE__" FILE_ "__FILE__" DATE_ "__DATE__" TIME_ "__TIME__" COUNTER_ "__COUNTER__"

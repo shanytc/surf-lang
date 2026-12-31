@@ -155,7 +155,11 @@ pub(crate) fn exprs_mut(stmts: &mut [IRNode], f: &mut dyn FnMut(&mut Expr)) {
                 f(dst);
                 f(value);
             }
-            IRNode::Call { args, .. } => args.iter_mut().for_each(&mut *f),
+            // (but not what a call by address says it gives, as `sizeof` that type: see `lower::CALL`)
+            IRNode::Call { name, args } => {
+                let typed = usize::from(name == super::lower::CALL || name == super::lower::CALL_CODE);
+                args.iter_mut().skip(typed).for_each(&mut *f);
+            }
             IRNode::Print { args, .. } => args.iter_mut().for_each(|a| {
                 if let PrintArg::Expr(e) = a {
                     f(e);

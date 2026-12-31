@@ -2029,6 +2029,9 @@ impl CodeGen<'_> {
     fn function(&mut self, name: &str, params: &[(Name, Type)], return_type: &Type, body: &[IRNode]) {
         // (one of the runtime's functions written by hand, see `common::hand_written`)
         if common::hand_written(name) {
+            if let Some((_, function)) = crate::frontend::c::entry(name) {
+                self.called.insert(function.into());
+            }
             let symbol = self.d.function_symbol(name);
             self.out.push_str(&self.d.function_start(&symbol));
             for line in common::hand_code(name, self.d) {

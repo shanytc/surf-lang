@@ -26,10 +26,23 @@ impl Reader<'_> {
         self.enter();
         let name = self.own_name(b.word);
         let (mut made, mut first) = (Vec::with_capacity(params.len() + 2), Vec::new());
+        let mut structs: Vec<(Name, E)> = Vec::new();
         for (i, ty) in params.iter().enumerate() {
             let word = b.params.get(i).copied().unwrap_or(0);
             if self.types.in_memory(*ty) && self.types.size(*ty).is_none() {
                 return Err(self.wrong(b.at, format!("how big a `{}` is isn't known here", self.type_name(*ty))));
+            }
+            // (a small struct comes as a number: put in a variable of its own)
+            if let Some(number) = self.types.as_number(*ty) {
+                let given = self.hidden("p");
+                if word != 0 {
+                    let (name, holds) = (self.local_name(word), self.types.ir(*ty));
+                    self.vars.push(Local { name, ty: holds, init: None, data: None });
+                    self.add(word, Sym::Var { name, ty: *ty, global: false });
+                    structs.push((given, self.place(Addr { base: Base::Var(name, *ty, false), off: 0 }, number, b.at)));
+                }
+                made.push((given, self.types.ir(number)));
+                continue;
             }
             let ir = if word == 0 { self.hidden("p") } else { self.local_name(word) };
             let record = self.types.in_memory(*ty);
@@ -56,16 +69,21 @@ impl Reader<'_> {
             self.rest = Some(ir);
             made.push((ir, bytes()));
         }
-        if self.types.in_memory(returns) {
+        let number = self.types.as_number(returns);
+        if self.types.in_memory(returns) && number.is_none() {
             let ir = self.hidden("result");
             let to = pointer(self.types.pointee(returns));
             self.result = Some(ir);
-            made.push((ir, to));
+            made.insert(0, (ir, to));
         }
         for (ir, _) in &mut made {
             *ir = self.param_name(ir);
         }
         self.out = first;
+        for (given, to) in structs {
+            let value = E { v: V::Val(var(given)), ..to };
+            self.write(&to, &value);
+        }
         self.i = b.start + 1;
         self.block()?;
         self.leave();
@@ -85,11 +103,13 @@ impl Reader<'_> {
             }
         }
         let (mut nodes, falls) = jumps::nodes(out);
-        let gives = if self.types.in_memory(returns) { Type::Void } else { self.types.ir(returns) };
+        let gives = match self.result {
+            Some(_) => bytes(),
+            None => self.types.ir(number.unwrap_or(returns)),
+        };
         if falls && gives != Type::Void {
-            let zero = self.e(V::Int(0), returns, b.at);
-            let zero = self.value(&zero);
-            nodes.push(IRNode::Return(Some(zero)));
+            let nothing = self.nothing(b.at);
+            nodes.push(IRNode::Return(nothing));
         }
         let vars = std::mem::take(&mut self.vars);
         if !vars.is_empty() {
@@ -500,15 +520,24 @@ impl Reader<'_> {
         self.out.extend(chain);
     }
 
+    /// What a function gives where nothing says what.
+    fn nothing(&mut self, at: u32) -> Option<Expr> {
+        let returns = self.returns;
+        if returns == VOID {
+            return None;
+        }
+        if let Some(result) = self.result {
+            return Some(cast(var(result), bytes()));
+        }
+        let ty = self.types.as_number(returns).unwrap_or(returns);
+        let zero = self.e(V::Int(0), ty, at);
+        Some(self.value(&zero))
+    }
+
     fn give_back(&mut self, at: u32) -> R<()> {
         let returns = self.returns;
         if self.eat(P::Semi) {
-            let value = if returns == VOID || self.types.in_memory(returns) {
-                None
-            } else {
-                let zero = self.e(V::Int(0), returns, at);
-                Some(self.value(&zero))
-            };
+            let value = self.nothing(at);
             self.out.push(St::Node(IRNode::Return(value)));
             return Ok(());
         }
@@ -531,7 +560,9 @@ impl Reader<'_> {
                 let there = self.e(V::Mem(Addr { base: Base::At(var(result), of), off: 0 }), returns, at);
                 self.write(&there, &e);
             }
-            self.out.push(St::Node(IRNode::Return(None)));
+            // (a small one as a number, and of a big one where it is)
+            let value = if self.result.is_some() { self.nothing(at) } else { Some(self.passed(&e)) };
+            self.out.push(St::Node(IRNode::Return(value)));
             return Ok(());
         }
         // (`return p++`: nobody sees the function's own p after it)

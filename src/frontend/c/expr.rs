@@ -484,6 +484,9 @@ impl Reader<'_> {
     /// `a op b`, for a sign between two values other than `&&` and `||`.
     pub fn arithmetic(&mut self, op: P, a: E, b: E, at: u32) -> R<E> {
         let (a, b) = (self.decayed(a), self.decayed(b));
+        if self.types.lanes(a.ty).is_some() || self.types.lanes(b.ty).is_some() {
+            return self.vector_arithmetic(op, a, b, at);
+        }
         let (pa, pb) = (self.types.is_pointer(a.ty), self.types.is_pointer(b.ty));
         let compares = matches!(op, P::Eq | P::Ne | P::Lt | P::Gt | P::Le | P::Ge);
         let token = match op {
@@ -722,7 +725,9 @@ impl Reader<'_> {
                     self.unused(e);
                     return Ok(self.e(V::Nothing, VOID, t.at));
                 }
-                if !self.types.is_scalar(ty) && !self.types.same(ty, e.ty) || !self.types.is_scalar(e.ty) && !self.types.is_record(e.ty) {
+                // (a vector as another of the same size: the same bits)
+                let vectors = self.types.lanes(ty).is_some() && self.types.lanes(e.ty).is_some() && self.types.size(ty) == self.types.size(e.ty);
+                if !vectors && !self.types.is_scalar(ty) && !self.types.same(ty, e.ty) || !self.types.is_scalar(e.ty) && !self.types.is_record(e.ty) {
                     return Err(self.wrong(t.at, format!("a `{}` can't be turned into a `{}`", self.type_name(e.ty), self.type_name(ty))));
                 }
                 // (a value now, not a place)
@@ -771,6 +776,10 @@ impl Reader<'_> {
             return self.pointed(e, t.at);
         }
         let e = self.decayed(e);
+        if self.types.lanes(e.ty).is_some() {
+            let op = if sign(P::Not) { P::Not } else if sign(P::Sub) { P::Sub } else if sign(P::Tilde) { P::Tilde } else { P::Add };
+            return self.vector_unary(op, e, t.at);
+        }
         if sign(P::Not) {
             if !self.types.is_scalar(e.ty) {
                 return Err(self.wrong(t.at, format!("`!` doesn't work on a `{}`", self.type_name(e.ty))));
@@ -915,7 +924,8 @@ impl Reader<'_> {
                 self.depth -= 1;
                 let n = n?;
                 self.want(P::RBracket)?;
-                let there = self.arithmetic(P::Add, e, n, t.at)?;
+                let row = self.row(e);
+                let there = self.arithmetic(P::Add, row, n, t.at)?;
                 e = self.pointed(there, t.at)?;
             } else if t.is(P::Dot) || t.is(P::Arrow) {
                 self.i += 1;
@@ -979,7 +989,7 @@ impl Reader<'_> {
         };
         let own = known.is_none_or(|word| self.is_own(word));
         self.depth += 1;
-        let read = self.arguments(&params, variadic, open, own, at);
+        let read = self.arguments(&params, variadic, open, own, known.is_none(), at);
         self.depth -= 1;
         let (mut args, mut rest) = read?;
         if let Some(word) = known.filter(|_| !own) {
@@ -988,23 +998,42 @@ impl Reader<'_> {
                 return Ok(e);
             }
         }
-        if variadic && own {
+        // (one whose address is known only: as C's rules have it for all, see `Reader::function_address`)
+        if variadic && own && !(self.windows && known.is_none()) {
             let slots = if rest.is_empty() { cast(int(0), bytes()) } else { self.slots(rest) };
             args.push(slots);
         } else {
             args.extend(rest.iter().map(|e| self.passed(e)));
         }
-        let record = self.types.in_memory(returns);
+        // (a struct comes back as a number, or to where the first argument says)
+        let number = self.types.as_number(returns);
+        let record = number.is_none() && self.types.in_memory(returns);
+        if !self.windows && !own && (number.is_some() || record || params.iter().any(|p| self.types.in_memory(*p))) {
+            return Err(self.wrong(at, "a struct given to one of the system's functions, or given back by it, isn't supported on Linux yet"));
+        }
         let mut result = None;
         if record {
             let temp = self.area(returns);
             let a = Addr { base: Base::Var(temp, returns, false), off: 0 };
             let of = self.types.pointee(returns);
             let there = self.address(&a, &of);
-            args.push(there);
+            args.insert(0, there);
             result = Some(V::Mem(a));
         }
-        let gives = if record { Type::Void } else { self.types.ir(returns) };
+        if known.is_none() && !record && self.types.size(returns) == Some(16) {
+            let of = self.types.ir(returns);
+            let name = self.temp(of);
+            args.push(cast(unary(Token::Ampersand, var(name)), bytes()));
+            result = Some(V::Var(name));
+        }
+        let back = number.unwrap_or(returns);
+        let gives = if record {
+            bytes()
+        } else if result.is_some() {
+            Type::Void
+        } else {
+            self.types.ir(back)
+        };
         let doubles = known.filter(|_| !own).and_then(|word| clib::of_doubles(self.words.text(word)));
         let (name, by_address) = match (known, doubles) {
             // (`sinf`: `sin`'s value as a float)
@@ -1034,17 +1063,24 @@ impl Reader<'_> {
         let made = Expr::Call { name, args };
         let made = if wide || !own && gives == Type::F32 {
             cast(made, gives)
-        } else if !own && matches!(gives, Type::U8 | Type::I8 | Type::U16 | Type::I16 | Type::U32) {
+        } else if (by_address || !own) && matches!(gives, Type::U8 | Type::I8 | Type::U16 | Type::I16 | Type::U32) {
             // (only its low bits are said to be right)
             cast(cast(made, Type::Int), gives)
         } else {
             made
         };
-        Ok(self.e(V::Val(made), returns, at))
+        let made = self.e(V::Val(made), back, at);
+        if number.is_none() {
+            return Ok(made);
+        }
+        let there = Addr { base: Base::Var(self.area(returns), returns, false), off: 0 };
+        let to = self.place(there.clone(), back, at);
+        self.write(&to, &made);
+        Ok(self.e(V::Mem(there), returns, at))
     }
 
     /// The arguments up to the `)`: those the function names, and the rest.
-    fn arguments(&mut self, params: &[Ty], variadic: bool, open: bool, own: bool, at: u32) -> R<(Vec<Expr>, Vec<E>)> {
+    fn arguments(&mut self, params: &[Ty], variadic: bool, open: bool, own: bool, by_address: bool, at: u32) -> R<(Vec<Expr>, Vec<E>)> {
         let (mut args, mut rest) = (Vec::with_capacity(params.len() + 2), Vec::new());
         if !self.eat(P::RParen) {
             loop {
@@ -1052,13 +1088,26 @@ impl Reader<'_> {
                 match params.get(args.len()) {
                     Some(ty) => {
                         let e = self.given(e, *ty, "given")?;
-                        let arg = if self.types.in_memory(*ty) { self.copied(&e) } else { self.passed_as(&e, own) };
+                        let arg = if self.types.in_memory(*ty) {
+                            self.handed(&e)
+                        } else if by_address && self.types.size(*ty) == Some(16) {
+                            // (a number of 16 bytes: where it is, as `lower` has functions take it)
+                            let (value, of) = (self.value(&e), self.types.ir(*ty));
+                            let name = self.temp(of);
+                            self.put(IRNode::Assign { name, value });
+                            cast(unary(Token::Ampersand, var(name)), bytes())
+                        } else {
+                            self.passed_as(&e, own)
+                        };
                         args.push(arg);
                     }
                     None if variadic || open => {
                         let e = self.decayed(e);
                         let ty = if e.ty == FLOAT { DOUBLE } else { self.types.promoted(e.ty) };
                         let e = self.converted(e, ty);
+                        if self.types.size(e.ty) == Some(16) && !self.types.in_memory(e.ty) {
+                            return Err(self.wrong(e.at, "a number of 128 bits can't be given to a function that takes `...` yet"));
+                        }
                         if e.ty == VOID {
                             return Err(self.wrong(e.at, "nothing is given here: this has no value"));
                         }
@@ -1095,9 +1144,25 @@ impl Reader<'_> {
             return Expr::Literal(Literal::String(text));
         }
         if self.types.in_memory(e.ty) {
-            return self.copied(e);
+            return self.handed(e);
         }
         self.value(e)
+    }
+
+    /// Struct `e` as a function is given it: the number its bytes are, or where a copy of it is (see `Types::as_number`).
+    fn handed(&mut self, e: &E) -> Expr {
+        let Some(number) = self.types.as_number(e.ty) else { return self.copied(e) };
+        let a = match &e.v {
+            V::Mem(a) => a.clone(),
+            _ => {
+                let a = Addr { base: Base::Var(self.area(e.ty), e.ty, false), off: 0 };
+                let to = self.e(V::Mem(a.clone()), e.ty, e.at);
+                self.write(&to, e);
+                a
+            }
+        };
+        let part = self.place(a, number, e.at);
+        self.value(&part)
     }
 
     /// The address of a copy of struct `e`, for a function to have as its own.
@@ -1122,7 +1187,10 @@ impl Reader<'_> {
         let name = self.area(ty);
         for (i, e) in rest.into_iter().enumerate() {
             let a = Addr { base: Base::Var(name, ty, false), off: 8 * i as i64 };
-            let (e, of) = if self.types.in_memory(e.ty) {
+            let (e, of) = if let Some(number) = self.types.as_number(e.ty) {
+                let value = self.handed(&e);
+                (E { v: V::Val(value), ty: number, at: e.at }, number)
+            } else if self.types.in_memory(e.ty) {
                 let there = self.copied(&e);
                 let of = self.types.pointer(VOID);
                 (E { v: V::Val(cast(there, bytes())), ty: of, at: e.at }, of)
@@ -1277,6 +1345,11 @@ impl Reader<'_> {
             }
             _ if !self.tok().is(P::LParen) => {}
             _ if Self::is_atomic_function(name) => return self.atomic_function(name, t.at),
+            _ if matches!(name, "__builtin_convertvector" | "__builtin_shuffle") => {
+                if let Some(e) = self.vector_function(name, t.at)? {
+                    return Ok(e);
+                }
+            }
             w::VA_START => {
                 self.i += 1;
                 let list = self.assignment()?;
@@ -1301,7 +1374,7 @@ impl Reader<'_> {
                 let next = self.moved(now.clone(), eight, false, t.at)?;
                 self.write(&list, &next);
                 let ty_there = self.types.pointer(ty);
-                if self.types.in_memory(ty) {
+                if self.types.in_memory(ty) && self.types.as_number(ty).is_none() {
                     // (a struct's place)
                     let twice = self.types.pointer(ty_there);
                     let there = self.converted(now, twice);

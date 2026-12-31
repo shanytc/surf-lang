@@ -334,8 +334,11 @@ impl IRTranslator {
             });
         }
         // (64-bit numbers handed over in registers: see `by_value`; a library's functions are others' to call)
-        let by_value = if opt >= Opt::O1 && target.is_64_bit() && shared.is_none() && functions.contains_key("main") {
-            crate::frontend::by_value::plan(&chosen, functions, &mut types, crate::frontend::runtime::by_value)
+        // (a program of C's functions always take them so: who calls one by its address knows only what C says)
+        let of_c = |name: &str| name.ends_with(crate::frontend::clib::OWN);
+        let always = opt < Opt::O1 && chosen.iter().any(|n| matches!(n, IRNode::Function { name, .. } if of_c(name)));
+        let by_value = if (opt >= Opt::O1 || always) && target.is_64_bit() && shared.is_none() && functions.contains_key("main") {
+            crate::frontend::by_value::plan(&chosen, functions, &mut types, |name| crate::frontend::runtime::by_value(name) || always && !of_c(name))
         } else {
             Default::default()
         };

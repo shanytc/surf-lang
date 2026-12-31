@@ -119,6 +119,18 @@ fn labels_in(st: &St, found: &mut HashSet<u32>) {
     }
 }
 
+/// The labels in `list`, and in the lists inside it.
+fn all_labels(list: &[St]) -> HashSet<u32> {
+    let mut found = HashSet::default();
+    for st in list {
+        if let St::Label(l) = st {
+            found.insert(*l);
+        }
+        labels_in(st, &mut found);
+    }
+    found
+}
+
 /// Puts what `with` gives for each `goto` in `list` in its place.
 fn replaced(list: &mut Vec<St>, loops_too: bool, with: &mut dyn FnMut(u32) -> Option<Vec<St>>) {
     let mut i = 0;
@@ -207,6 +219,21 @@ impl Jumps<'_> {
                 }
                 Some(vec![St::Node(IRNode::Assign { name: into, value: int(i64::from(l) + 1) }), St::Goto(before)])
             });
+            // (from one side of an `if` into its other: before all of it too)
+            if let St::If(_, a, b) | St::Loop(_, _, a, b) = &mut there {
+                let (of_a, of_b) = (all_labels(a), all_labels(b));
+                for (side, other) in [(a, of_b), (b, of_a)] {
+                    replaced(side, true, &mut |l| {
+                        if !other.contains(&l) {
+                            return None;
+                        }
+                        if !aimed.contains(&l) {
+                            aimed.push(l);
+                        }
+                        Some(vec![St::Node(IRNode::Assign { name: into, value: int(i64::from(l) + 1) }), St::Goto(before)])
+                    });
+                }
+            }
             j = list.iter().position(|st| matches!(st, St::Label(l) if *l == before)).unwrap_or(j);
             if aimed.is_empty() {
                 list[j] = there;
@@ -226,13 +253,7 @@ impl Jumps<'_> {
                 };
                 // (the first thing there: on to the label)
                 let enter = |list: &mut Vec<St>| {
-                    let mut has = HashSet::default();
-                    for st in list.iter() {
-                        if let St::Label(l) = st {
-                            has.insert(*l);
-                        }
-                        labels_in(st, &mut has);
-                    }
+                    let has = all_labels(list);
                     let its: Vec<u32> = aimed.iter().copied().filter(|l| has.contains(l)).collect();
                     let first = its.iter().map(|l| {
                         let gone = St::Node(IRNode::Assign { name: into, value: int(0) });
@@ -613,7 +634,9 @@ fn made(list: Vec<St>, around: &mut Vec<(u32, bool)>) -> Vec<IRNode> {
                     // (a block has no next round)
                     if around[around.len() - 1 - n].1 { IRNode::Continue(n) } else { IRNode::Break(n) }
                 }
-                St::Label(_) | St::Goto(_) => return None,
+                St::Label(_) => return None,
+                // (never left out in silence: the program would do something else)
+                St::Goto(_) => panic!("a `goto` this compiler can't follow"),
             })
         })
         .collect()

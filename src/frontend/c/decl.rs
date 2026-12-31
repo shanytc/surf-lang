@@ -7,7 +7,7 @@ use super::{Body, Global, Problem, Reader, Sym, R};
 use crate::frontend::lower::ZERO;
 use crate::frontend::names::Name;
 use crate::frontend::parser::GLOBAL_PREFIX;
-use crate::frontend::{IRNode, Local, Type};
+use crate::frontend::{Expr, IRNode, Literal, Local, Token, Type};
 
 /// How a declaration keeps what it declares.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,6 +80,13 @@ impl Reader<'_> {
                             align = self.words.text(self.toks[self.i + 2].v).parse().unwrap_or(16);
                         }
                     }
+                    K::Ident if matches!(self.words.text(t.v), "vector_size" | "__vector_size__") && self.toks[self.i + 1].is(P::LParen) => {
+                        // (`sizeof(int) * 4` too; -1: not a size)
+                        self.i += 2;
+                        depth += 1;
+                        self.vector = Some(self.constant().unwrap_or(-1));
+                        continue;
+                    }
                     K::End => return (packed, align),
                     _ => {}
                 }
@@ -149,6 +156,7 @@ impl Reader<'_> {
                 w::CHAR => base = Some(CHAR),
                 w::INT => base = Some(base.unwrap_or(INT)),
                 w::INT64 => longs = 2,
+                w::INT_128 => base = Some(INT128),
                 w::FLOAT => base = Some(FLOAT),
                 w::DOUBLE => base = Some(DOUBLE),
                 w::STRUCT | w::UNION => {
@@ -194,6 +202,7 @@ impl Reader<'_> {
                 match base {
                     Some(CHAR) => if unsigned { UCHAR } else if signed { SCHAR } else { CHAR },
                     Some(DOUBLE) if longs > 0 => LDOUBLE,
+                    Some(INT128) => pick(INT128),
                     Some(other) if other != INT => other,
                     _ if short => pick(SHORT),
                     _ if longs == 1 => pick(LONG),
@@ -210,7 +219,8 @@ impl Reader<'_> {
                 }
             }
         };
-        if atomic && self.types.in_memory(ty) {
+        let ty = self.as_vector(ty)?;
+        if atomic && (self.types.in_memory(ty) || self.types.size(ty) == Some(16)) {
             return Err(self.wrong(start, format!("an `_Atomic` `{}` isn't supported yet", self.type_name(ty))));
         }
         let ty = if volatile || atomic { self.types.as_shared(ty, atomic) } else { ty };
@@ -408,7 +418,7 @@ impl Reader<'_> {
         }
         if !self.eat(P::LParen) {
             self.attributes();
-            return Ok(ty);
+            return self.as_vector(ty);
         }
         // (its parameters' names are seen among them)
         let outer = std::mem::replace(&mut self.in_params, true);
@@ -1027,6 +1037,10 @@ impl Reader<'_> {
                     }
                     None => bytes[at..at + n].copy_from_slice(&x.to_le_bytes()[..n]),
                 },
+                V::Val(ref x) if n == 16 => match known_128(x) {
+                    Some(x) => bytes[at..at + 16].copy_from_slice(&x.to_le_bytes()),
+                    None => return Err(self.not_known(e.at)),
+                },
                 V::Float(x) if i.ty == FLOAT => bytes[at..at + 4].copy_from_slice(&(x as f32).to_le_bytes()),
                 V::Float(x) => bytes[at..at + 8].copy_from_slice(&x.to_le_bytes()),
                 V::Ptr(Addr { base: base @ (Base::Var(_, _, true) | Base::Function(_) | Base::Text(_)), off }) if n == 8 => places.push(Place { off: i.off, of: base, plus: off }),
@@ -1052,4 +1066,37 @@ impl Reader<'_> {
     fn not_known(&self, at: u32) -> Box<Problem> {
         self.wrong(at, "what a variable of the file starts with has to be known when the program is built")
     }
+}
+
+/// The 128-bit number `x` is, if it's known now (its bits: with a sign or without).
+fn known_128(x: &Expr) -> Option<i128> {
+    Some(match x {
+        Expr::Literal(Literal::Int(n)) => i128::from(*n),
+        Expr::Cast { expr, ty } => {
+            let n = known_128(expr)?;
+            match ty {
+                Type::I128 | Type::U128 => n,
+                Type::I64 => i128::from(n as i64),
+                Type::U64 => i128::from(n as u64),
+                Type::Int => i128::from(n as i32),
+                Type::U32 => i128::from(n as u32),
+                _ => return None,
+            }
+        }
+        // (of those all of whose bits are the same whatever the sign)
+        Expr::Binary { left, op, right } => {
+            let (a, b) = (known_128(left)?, known_128(right)?);
+            match op {
+                Token::Plus => a.wrapping_add(b),
+                Token::Minus => a.wrapping_sub(b),
+                Token::Star => a.wrapping_mul(b),
+                Token::Ampersand => a & b,
+                Token::Pipe => a | b,
+                Token::Caret => a ^ b,
+                Token::Shl => a.wrapping_shl(b as u32),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    })
 }

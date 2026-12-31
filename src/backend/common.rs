@@ -657,11 +657,42 @@ pub fn main_calls_exit(target: Target) -> bool {
 /// runs (`is_limb`). Each code generator writes these itself (`hand_code`), and never puts one in
 /// place of a call.
 pub fn hand_written(name: &str) -> bool {
-    is_atomic(name) || is_limb(name) || name == runtime::CPU_FUSED
+    is_atomic(name) || is_limb(name) || name == runtime::CPU_FUSED || crate::frontend::c::entry(name).is_some() || crate::frontend::c::goes_to(name).is_some()
+}
+
+/// The entry of a function of C's that takes `...`, for calls by its address (on Windows): it takes what it's given as
+/// C's rules have it, and goes on to `function`, which has the address of those after the first `named` as one more
+/// argument. Those in registers are put where every caller leaves room for them, right before those on the stack.
+fn entry_code(named: usize, function: &str, d: Dialect) -> Vec<String> {
+    const REGISTERS: [&str; 4] = ["rcx", "rdx", "r8", "r9"];
+    let mut lines: Vec<String> = (named..4).map(|i| format!("mov {}, {}", d.qword(&format!("[rsp+{}]", 8 + 8 * i)), REGISTERS[i])).collect();
+    let function = d.function_symbol(function);
+    if let Some(register) = REGISTERS.get(named) {
+        lines.push(format!("lea {register}, [rsp+{}]", 8 + 8 * named));
+        lines.push(format!("jmp {function}"));
+        return lines;
+    }
+    // (those it names on the stack, again, and where the rest is)
+    let room = (8 * (named + 1)).next_multiple_of(16) + 8;
+    lines.push(format!("sub rsp, {room}"));
+    for i in 4..named {
+        lines.push(format!("mov rax, {}", d.qword(&format!("[rsp+{}]", room + 8 + 8 * i))));
+        lines.push(format!("mov {}, rax", d.qword(&format!("[rsp+{}]", 8 * i))));
+    }
+    lines.push(format!("lea rax, [rsp+{}]", room + 8 + 8 * named));
+    lines.push(format!("mov {}, rax", d.qword(&format!("[rsp+{}]", 8 * named))));
+    lines.extend([format!("call {function}"), format!("add rsp, {room}"), "ret".to_string()]);
+    lines
 }
 
 /// The instructions of hand-written function `name` (see `hand_written`), after its label.
 pub fn hand_code(name: &str, d: Dialect) -> Vec<String> {
+    if let Some((named, function)) = crate::frontend::c::entry(name) {
+        return entry_code(named, function, d);
+    }
+    if let Some(function) = crate::frontend::c::goes_to(name) {
+        return vec![format!("jmp {}", d.called(c_function(function, d.target)))];
+    }
     if name == runtime::CPU_FUSED {
         // (a level of 1 or more is 1)
         let wide = d.target.is_64_bit();

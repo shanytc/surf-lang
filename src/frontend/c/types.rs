@@ -28,11 +28,14 @@ pub const LONG: Ty = Ty(9);
 pub const ULONG: Ty = Ty(10);
 pub const LLONG: Ty = Ty(11);
 pub const ULLONG: Ty = Ty(12);
-pub const FLOAT: Ty = Ty(13);
-pub const DOUBLE: Ty = Ty(14);
+/// gcc's `__int128`. (A value of this type is never a `V::Int`, which has 64 bits.)
+pub const INT128: Ty = Ty(13);
+pub const UINT128: Ty = Ty(14);
+pub const FLOAT: Ty = Ty(15);
+pub const DOUBLE: Ty = Ty(16);
 /// `long double`: 8 bytes, as MSVC has it
-pub const LDOUBLE: Ty = Ty(15);
-const BASIC: u32 = 16;
+pub const LDOUBLE: Ty = Ty(17);
+const BASIC: u32 = 18;
 
 #[derive(Clone, Debug)]
 pub enum Kind {
@@ -56,6 +59,8 @@ pub struct Record {
     pub align: i64,
     /// its fields are known
     pub done: bool,
+    /// it's a vector: of what, and how many (see `vectors.rs`)
+    pub vector: Option<(Ty, i64)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -77,19 +82,20 @@ pub struct Types<'a> {
     first_record: u32,
     pointers: HashMap<Ty, Ty>,
     shared: HashMap<(Ty, bool), Ty>,
+    vectors: HashMap<(Ty, i64), Ty>,
     /// `long` has 8 bytes (Linux, macOS)
     long8: bool,
 }
 
 impl<'a> Types<'a> {
     pub fn new(long8: bool) -> Self {
-        Types { outer: None, kinds: vec![Kind::Basic; BASIC as usize], first: 0, records: Vec::new(), first_record: 0, pointers: HashMap::default(), shared: HashMap::default(), long8 }
+        Types { outer: None, kinds: vec![Kind::Basic; BASIC as usize], first: 0, records: Vec::new(), first_record: 0, pointers: HashMap::default(), shared: HashMap::default(), vectors: HashMap::default(), long8 }
     }
 
     /// Those of a function in a file that has `outer`.
     pub fn inside(outer: &'a Types<'a>) -> Self {
         let (first, first_record) = (outer.first + outer.kinds.len() as u32, outer.first_record + outer.records.len() as u32);
-        Types { outer: Some(outer), kinds: Vec::new(), first, records: Vec::new(), first_record, pointers: HashMap::default(), shared: HashMap::default(), long8: outer.long8 }
+        Types { outer: Some(outer), kinds: Vec::new(), first, records: Vec::new(), first_record, pointers: HashMap::default(), shared: HashMap::default(), vectors: HashMap::default(), long8: outer.long8 }
     }
 
     pub fn kind(&self, ty: Ty) -> &Kind {
@@ -187,9 +193,39 @@ impl<'a> Types<'a> {
 
     /// A new struct or union, its fields not known yet.
     pub fn new_record(&mut self, tag: u32, union: bool) -> Ty {
-        self.records.push(Record { tag, union, fields: Vec::new(), size: 0, align: 1, done: false });
+        self.records.push(Record { tag, union, fields: Vec::new(), size: 0, align: 1, done: false, vector: None });
         let r = self.first_record + self.records.len() as u32 - 1;
         self.add(Kind::Record(r))
+    }
+
+    /// A vector of `n` `of`s.
+    pub fn vector(&mut self, of: Ty, n: i64, windows: bool) -> Ty {
+        let mut there = Some(&*self);
+        while let Some(types) = there {
+            if let Some(found) = types.vectors.get(&(of, n)) {
+                return *found;
+            }
+            there = types.outer;
+        }
+        let row = self.array(of, Some(n));
+        let made = self.new_record(0, false);
+        let size = self.size(row).unwrap_or(0);
+        // (gcc for Windows has none aligned to more than 16 bytes)
+        self.set_fields(made, &[(0, row, None, if windows { size.min(16) } else { size })], 0, windows);
+        if let Kind::Record(r) = *self.kind(made) {
+            let first = self.first_record;
+            self.records[(r - first) as usize].vector = Some((of, n));
+        }
+        self.vectors.insert((of, n), made);
+        made
+    }
+
+    /// What vector `ty` is of, and how many it has; None if it isn't one.
+    pub fn lanes(&self, ty: Ty) -> Option<(Ty, i64)> {
+        match self.kind(ty) {
+            Kind::Record(r) => self.record(*r).vector,
+            _ => None,
+        }
     }
 
     /// The fields of record `ty`, each with its number of bits if it's a bit field, laid out: C's layout, and that of
@@ -297,6 +333,7 @@ impl<'a> Types<'a> {
                 SHORT | USHORT => 2,
                 INT | UINT | FLOAT => 4,
                 LONG | ULONG if !self.long8 => 4,
+                INT128 | UINT128 => 16,
                 _ => 8,
             },
             Kind::Pointer(_) => 8,
@@ -349,9 +386,24 @@ impl<'a> Types<'a> {
         matches!(self.kind(ty), Kind::Array(..) | Kind::Record(_))
     }
 
+    /// The whole number a struct of 1, 2, 4 or 8 bytes is handed over as, by Windows' rules; None for a bigger one, which
+    /// is handed over by its address, and for what's no struct.
+    pub fn as_number(&self, ty: Ty) -> Option<Ty> {
+        if !self.in_memory(ty) {
+            return None;
+        }
+        match self.size(ty)? {
+            1 => Some(UCHAR),
+            2 => Some(USHORT),
+            4 => Some(UINT),
+            8 => Some(ULLONG),
+            _ => None,
+        }
+    }
+
     pub fn is_integer(&self, ty: Ty) -> bool {
         let ty = self.plain(ty);
-        (BOOL.0..=ULLONG.0).contains(&ty.0)
+        (BOOL.0..=UINT128.0).contains(&ty.0)
     }
 
     pub fn is_float(&self, ty: Ty) -> bool {
@@ -370,7 +422,7 @@ impl<'a> Types<'a> {
     }
 
     pub fn is_unsigned(&self, ty: Ty) -> bool {
-        matches!(self.plain(ty), BOOL | UCHAR | USHORT | UINT | ULONG | ULLONG)
+        matches!(self.plain(ty), BOOL | UCHAR | USHORT | UINT | ULONG | ULLONG | UINT128)
     }
 
     /// Whole number `n` as one of type `ty`: its low bits, with the type's sign.
@@ -457,6 +509,8 @@ impl<'a> Types<'a> {
                 ULONG if !self.long8 => Type::U32,
                 LONG | LLONG => Type::I64,
                 ULONG | ULLONG => Type::U64,
+                INT128 => Type::I128,
+                UINT128 => Type::U128,
                 FLOAT => Type::F32,
                 _ => Type::Float,
             },
@@ -487,7 +541,7 @@ impl<'a> Types<'a> {
     pub fn name(&self, ty: Ty, words: &Words) -> String {
         const NAMES: [&str; BASIC as usize] = [
             "void", "_Bool", "char", "signed char", "unsigned char", "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long",
-            "unsigned long long", "float", "double", "long double",
+            "unsigned long long", "__int128", "unsigned __int128", "float", "double", "long double",
         ];
         if let Some(atomic) = self.shares(ty) {
             return format!("{} {}", if atomic { "_Atomic" } else { "volatile" }, self.name(self.plain(ty), words));
@@ -506,6 +560,9 @@ impl<'a> Types<'a> {
             Kind::Function { returns, .. } => format!("{} ({})", self.name(*returns, words), self.params(ty, words)),
             Kind::Record(r) => {
                 let record = self.record(*r);
+                if let Some((of, n)) = record.vector {
+                    return format!("vector of {n} {}s", self.name(of, words));
+                }
                 let what = if record.union { "union" } else { "struct" };
                 if record.tag == 0 { format!("{what} {{...}}") } else { format!("{what} {}", words.text(record.tag)) }
             }

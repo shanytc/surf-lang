@@ -237,6 +237,12 @@ fn label<'t>(line: &'t Line) -> Option<&'t str> {
     (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '@' | '$'))).then_some(name)
 }
 
+/// Whether `target` is somewhere a conditional jump can go: a label or a function's name, not a register's or memory's
+/// address (`jmp r10`, as a call through a function pointer at a function's end is).
+fn named(target: &str) -> bool {
+    !target.is_empty() && !register(target) && target.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '@' | '$'))
+}
+
 /// Whether `operand` is a general-purpose register.
 fn register(operand: &str) -> bool {
     matches!(
@@ -707,7 +713,7 @@ fn jumps_over<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
             && o.len() == 1
             // unused labels, then `jmp B`, then labels with `A:` among them
             && let Some(k) = (i + 1..lines.len()).find(|k| label(&lines[*k]).is_none())
-            && let Some(b) = instr(&lines[k]).and_then(|l| l.strip_prefix("jmp "))
+            && let Some(b) = instr(&lines[k]).and_then(|l| l.strip_prefix("jmp ")).filter(|to| named(to))
             && lines[k + 1..].iter().map_while(label).any(|l| l == o[0])
             && let Some(cc) = m.strip_prefix('j').and_then(opposite)
         {
@@ -986,7 +992,7 @@ fn jumps<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
             }
         } else if let Some((m, o)) = parts(line)
             && o.len() == 1
-            && let Some(to) = follow(o[0])
+            && let Some(to) = follow(o[0]).filter(|to| named(to))
         {
             other.push((i, Some(format!("    {m} {to}"))));
         }
@@ -1021,6 +1027,11 @@ mod tests {
     #[test]
     fn code_nothing_jumps_to() {
         assert_eq!(clean(&["    je f", "    jmp g", "label_4:", "    jmp f"]), vec!["    je f", "    jmp g"]);
+        // (a conditional jump can't go to where a register says)
+        let kept = ["    je label_4", "    jmp r10", "label_4:", "    ret"];
+        assert_eq!(clean(&kept), kept.to_vec());
+        let kept = ["    je label_4", "    ret", "label_4:", "    jmp r10"];
+        assert_eq!(clean(&kept), kept.to_vec());
         // (a label a table names)
         let kept = ["    jmp rax", "label_4:", "    ret", "    dd label_4"];
         assert_eq!(clean(&kept), kept.to_vec());

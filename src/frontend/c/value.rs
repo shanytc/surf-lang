@@ -148,6 +148,7 @@ impl Reader<'_> {
             Type::I64 => cast(int(n), Type::I64),
             Type::U64 => cast(int(n), Type::U64),
             Type::U32 => cast(int(n), Type::U32),
+            ty @ (Type::I128 | Type::U128) => cast(cast(int(n), Type::I64), ty),
             _ => int(n),
         }
     }
@@ -196,6 +197,7 @@ impl Reader<'_> {
             Type::I16 | Type::U16 => 2,
             Type::Int | Type::U32 | Type::F32 | Type::Char => 4,
             Type::Array(of, n) => self.type_size(of) * *n as i64,
+            Type::I128 | Type::U128 => 16,
             _ => 8,
         }
     }
@@ -349,6 +351,11 @@ impl Reader<'_> {
         let (from_pointer, to_pointer) = (self.types.is_pointer(e.ty), self.types.is_pointer(to));
         // (what's known now)
         match &e.v {
+            V::Int(n) if matches!(to, INT128 | UINT128) => {
+                let wide = if self.types.is_unsigned(e.ty) { Type::U64 } else { Type::I64 };
+                return E { v: V::Val(cast(cast(int(*n), wide), self.types.ir(to))), ty: to, at };
+            }
+            V::Float(x) if matches!(to, INT128 | UINT128) => return E { v: V::Val(cast(Expr::Literal(Literal::Float(*x)), self.types.ir(to))), ty: to, at },
             V::Int(n) => {
                 let v = if to_float {
                     let x = if self.types.is_unsigned(e.ty) { *n as u64 as f64 } else { *n as f64 };
@@ -410,6 +417,9 @@ impl Reader<'_> {
 
     /// What's at address `a`, a `ty`.
     pub fn place(&mut self, a: Addr, ty: Ty, at: u32) -> E {
+        // (one of 16 bytes can't be read at once: as any other)
+        let wide = self.types.size(ty) == Some(16) && !self.types.in_memory(ty);
+        let ty = if wide { self.types.plain(ty) } else { ty };
         if let Some(atomic) = self.types.shares(ty)
             && !self.types.in_memory(ty)
         {

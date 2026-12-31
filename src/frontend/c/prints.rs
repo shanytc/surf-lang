@@ -14,7 +14,7 @@ use crate::frontend::{format, Expr, IRNode, Literal, PrintArg, Type};
 pub const FORMATTER: &str = include_str!("include/printf.c");
 
 /// The function there that does what `name` of C's does; None: the system's is the one.
-fn own_kin(name: &str) -> Option<&'static str> {
+pub fn own_kin(name: &str) -> Option<&'static str> {
     Some(match name {
         "printf" | "vprintf" => "__surf_printf",
         "fprintf" | "vfprintf" => "__surf_fprintf",
