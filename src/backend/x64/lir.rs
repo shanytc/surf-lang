@@ -13970,6 +13970,12 @@ impl<'c, 'a> Lower<'c, 'a> {
 
 // ---- better operations ----
 
+/// Whether `f` has an instruction that `is` says is one: asked before a pass works out what it needs to know, as most
+/// functions have nothing for most passes.
+fn some(f: &Func, is: impl Fn(&Ins) -> bool) -> bool {
+    f.order.iter().any(|b| f.blocks[*b].ins.iter().any(&is))
+}
+
 /// How often each virtual register is read and written.
 fn counts(f: &Func) -> (Vec<u32>, Vec<u32>) {
     let (mut reads, mut writes) = (vec![0; f.wide.len()], vec![0; f.wide.len()]);
@@ -14884,8 +14890,10 @@ fn never_past(f: &mut Func) {
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
             let defs = ins.defs();
+            // (those `at_most` says something of)
+            let told = matches!(ins, Ins::Bin { op: BinOp::And, .. } | Ins::ShiftZeros { .. } | Ins::Load { size: 1 | 2, .. } | Ins::Narrow { .. } | Ins::Set { .. } | Ins::Range { .. } | Ins::Mov { .. } | Ins::Ext { .. });
             for d in &defs {
-                ways.entry(*d).or_default().push((defs.len() == 1).then(|| ins.clone()));
+                ways.entry(*d).or_default().push((defs.len() == 1 && told).then(|| ins.clone()));
             }
         }
     }
@@ -15053,6 +15061,9 @@ fn never_null_again(f: &mut Func) {
 /// A value read from memory where every way to there has just read it: theirs. (`while *p != 59 { hash ^= *p; p += 1; }` reads
 /// each byte once, for the loop's test, and goes on with it.)
 fn read_before(f: &mut Func) {
+    if !some(f, |ins| matches!(ins, Ins::Load { size: 1 | 2, .. })) {
+        return;
+    }
     let (_, writes) = counts(f);
     let mut preds: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
@@ -15131,6 +15142,9 @@ fn read_before(f: &mut Func) {
 /// looks at no more of it than those bits (5 of a 32-bit shift's, 6 of a 64-bit one's), so it's
 /// shifted by the number as it was.
 fn counts_unmasked(f: &mut Func) {
+    if !some(f, |ins| matches!(ins, Ins::Shift { count: Op::R(_), .. } | Ins::ShiftZeros { count: Op::R(_), .. })) {
+        return;
+    }
     let (_, writes) = counts(f);
     let mut masked: ByNumber<(V, i64)> = Default::default();
     for &b in &f.order {
@@ -15167,6 +15181,11 @@ fn counts_unmasked(f: &mut Func) {
 /// block that calls `__sf_list_back_slow` for `d` and comes back. An index worked out for each
 /// (`a[i - 1] = a[i - 1] + 1`) is the same where it's the same number added to the same value.
 fn checked_again(f: &mut Func) {
+    if !some(f, |ins| matches!(ins, Ins::Call { symbol, .. } if symbol.ends_with("__sf_list_back_slow"))) {
+        // (what's before this one leaves blocks that are to be put together)
+        f.clean();
+        return;
+    }
     let (_, writes) = counts(f);
     // (what `x` is at the end of block `b`: a value and a number added to it there)
     let made_of = |b: B, x: V, f: &Func| {
@@ -15404,6 +15423,9 @@ fn fold_address(ins: &mut Ins, t: V, place: &Addr) -> bool {
 /// that only ever holds one (written once, by a `lea` or a copy of such a register) goes. A
 /// function's code put in place of a call given `&s` checks `s`'s address that way.
 fn addresses_not_null(f: &mut Func) {
+    if !some(f, |ins| matches!(ins, Ins::Null { .. })) {
+        return;
+    }
     let (_, writes) = counts(f);
     let mut place = vec![false; f.wide.len()];
     loop {
@@ -15455,10 +15477,21 @@ fn addresses_not_null(f: &mut Func) {
 ///   `swap(a, root, child)`'s `j = child`), then sets `x = y`, `y` unchanged from where `j` was
 ///   made, and writes no memory after the store; `x` is set nowhere else in the loop.
 fn carried_loads(f: &mut Func) {
-    let (_, writes) = counts(f);
     let reads_only = |ins: &Ins| ins.pure() || matches!(ins, Ins::Load { .. } | Ins::FLoad { .. } | Ins::BinMem { .. } | Ins::Set { .. } | Ins::Cmov { .. });
+    // (the last write of memory in the block that goes back: a store of a register to a list's element, then a copy)
+    let ends = |b: &B| {
+        let ins = &f.blocks[*b].ins;
+        ins.iter().rposition(|ins| !reads_only(ins)).is_some_and(|s| {
+            matches!(ins[s], Ins::Store { addr: Addr { base: Base::Reg(_), index: Some(_), .. }, src: Op::R(_), .. }) && ins[s..].iter().any(|ins| matches!(ins, Ins::Mov { src: Op::R(_), .. }))
+        })
+    };
+    let latches: NumberSet = f.order.iter().copied().filter(ends).collect();
+    if latches.is_empty() {
+        return;
+    }
+    let (_, writes) = counts(f);
     for head in f.heads.clone() {
-        if !f.order.contains(&head) {
+        if !f.order.contains(&head) || !latches.iter().any(|b| f.blocks[*b].term.targets().contains(&head)) {
             continue;
         }
         let mut preds: ByNumber<Vec<B>> = Default::default();
@@ -16824,6 +16857,9 @@ fn shifted_zeros(f: &mut Func) {
 ///
 /// And one that's no more than an int holds is made a float as an int is, straight from its register.
 fn zeros_by_itself(f: &mut Func) {
+    if !some(f, |ins| matches!(ins, Ins::ShiftZeros { wide: true, count: Op::I(32), .. } | Ins::FFromInt { wide: true, .. })) {
+        return;
+    }
     let (reads, writes) = counts(f);
     for b in f.order.clone() {
         let ins = &mut f.blocks[b].ins;
@@ -17050,6 +17086,9 @@ fn products_apart(f: &mut Func) {
 /// `x * 10 + c - 48` in two address steps, not a multiplication: `lea t, [x+x*4]` / `lea y, [c+t*2-48]`; the same for 3, 5
 /// or 9 times 2, 4 or 8, where only that sum reads the product.
 fn sums_of_products(f: &mut Func) {
+    if !some(f, |ins| matches!(ins, Ins::Bin { op: BinOp::Mul, b: Op::I(6 | 10 | 12 | 18 | 20 | 24 | 36 | 40 | 72), .. })) {
+        return;
+    }
     let (reads, writes) = counts(f);
     for b in f.order.clone() {
         let ins = &mut f.blocks[b].ins;
@@ -17667,6 +17706,9 @@ fn scaled_indexes(f: &mut Func) {
 /// A byte (or 16 bits) of a value made of one already, the same way: a copy, not a second
 /// `movzx`/`movsx` (`(u8)('0' + n)` put in a `u8`); and so where it was just read from memory as one.
 fn narrowed_twice(f: &mut Func) {
+    if !some(f, |ins| matches!(ins, Ins::Narrow { .. })) {
+        return;
+    }
     let (_, writes) = counts(f);
     let mut made: ByNumber<(bool, u8)> = Default::default();
     // (what's a small number however it's made, as a comparison's 0 or 1: the most it can be)
@@ -17997,6 +18039,9 @@ fn zero_covers(zeros: &Zeros, slot: usize, lo: i64, hi: i64) -> bool {
 /// from the ways into it seen before it (and into a loop that stores nothing but 0s and calls
 /// nothing).
 fn known_zero(f: &mut Func) {
+    if !some(f, |ins| matches!(ins, Ins::Move16 { from: None, .. } | Ins::Fill { from: None, byte: 0, .. })) {
+        return;
+    }
     let (reads, writes) = counts(f);
     // (the registers that are a place's address: written once, by `lea`)
     let mut alias: ByNumber<(usize, i64)> = Default::default();
@@ -18236,6 +18281,9 @@ fn forward_stores(f: &mut Func) {
 /// a[child] < a[child + 1]`.
 /// Two ints that can't be below 0 (two bytes, say) are compared as unsigned ones first.
 fn carries(f: &mut Func) {
+    if !some(f, |ins| matches!(ins, Ins::Set { .. })) {
+        return;
+    }
     let (reads, _) = counts(f);
     let natural = not_negative(f);
     for b in f.order.clone() {
@@ -18303,6 +18351,10 @@ fn carries(f: &mut Func) {
 /// first (as gcc does). Holding 0 or 1 is what every value written to the register is: a
 /// number 0 or 1, a `Set` (in full), or an `and` with something that holds 0 or 1.
 fn low_bytes(f: &mut Func) {
+    if !some(f, |ins| matches!(ins, Ins::Set { wide: false, .. })) {
+        f.low = Default::default();
+        return;
+    }
     let (reads, writes) = counts(f);
     let mut bits = vec![true; f.wide.len()];
     loop {
@@ -18416,6 +18468,10 @@ fn parity_decides(bits: &ByNumber<bool>, cc: Cc, cmp: &Cmp) -> Option<bool> {
 /// gcc does with Collatz's `3 * n + 1`, which is even: it's halved next, untested). Returns whether
 /// anything changed.
 fn parity(f: &mut Func) -> bool {
+    // (what a test says of a number's lowest bit is all there's to go on)
+    if !f.order.iter().any(|b| matches!(f.blocks[*b].term, Term::Br { cmp: Cmp::Test(_, 1) | Cmp::Bit(_, Op::I(0)), .. })) {
+        return false;
+    }
     let mut into: ByNumber<Vec<B>> = Default::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
@@ -18534,7 +18590,7 @@ fn divisions(f: &mut Func) {
 /// the dividend less it times the divisor; the least int by -1 gives what `idiv` would wrap to.
 /// Not where one quotient goes on to the next division: a double's division takes longer.
 fn float_divisions(f: &mut Func) {
-    if f.small {
+    if f.small || !some(f, |ins| matches!(ins, Ins::Div { a, b, .. } | Ins::DivRem { a, b, .. } if !f.wide[*a] && !f.wide[*b] && a != b)) {
         return;
     }
     // the loops: each one's first block (where a later one jumps back to) and its blocks
@@ -24989,7 +25045,7 @@ fn sooner_sums(f: &mut Func, paired: &NumberSet) {
 /// two, then its bits to a general register, three steps and back. The test of z's bits stays, and nothing
 /// waits for it. The double is the same: the test said that the sum rounds to it however it's worked out.
 fn soon_rounded(f: &mut Func, paired: &NumberSet, fused: bool) {
-    if f.small {
+    if f.small || !some(f, |ins| matches!(ins, Ins::FOfRaw { .. })) {
         return;
     }
     let (_, writes) = counts(f);

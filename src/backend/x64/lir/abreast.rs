@@ -271,7 +271,8 @@ impl Four {
 
 /// The inner loops of `f` that can be, done four rounds of the loop around them at once.
 pub(super) fn abreast(f: &mut Func, without: &NumberSet) {
-    if f.cold {
+    // (what the rounds of the inner loop do is all with floats)
+    if f.cold || !some(f, paired) {
         return;
     }
     for head in f.heads.clone() {

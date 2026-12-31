@@ -167,6 +167,9 @@ fn turned(f: &mut Func, test: B) -> Option<()> {
 /// less or more one): the shift and the other wait for nothing but the round before, so a round takes two steps
 /// after it, where a multiplication and an addition take four and the shift, subtraction and addition three.
 pub(super) fn two_steps(f: &mut Func) {
+    if !some(f, |ins| matches!(ins, Ins::Bin { op: BinOp::Mul, b: Op::I(by), .. } if *by > 2 && ((by + 1).count_ones() == 1 || (by - 1).count_ones() == 1))) {
+        return;
+    }
     let (reads, _) = counts(f);
     for b in f.order.clone() {
         if f.blocks[b].weight <= 1 {

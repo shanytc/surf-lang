@@ -6,7 +6,8 @@ use super::*;
 /// the sign taken off) or a 64-bit one, by a number known here, its two parts put together by `|`, `^` or `+`.
 pub(super) fn turns(f: &mut Func) {
     let has = |f: &Func| f.order.iter().any(|&b| f.blocks[b].ins.iter().any(|i| matches!(i, Ins::Shift { left: true, count: Op::I(_), .. })));
-    if !has(f) {
+    let other = |ins: &Ins| matches!(ins, Ins::ShiftZeros { wide: true, count: Op::I(_), .. } | Ins::Shift { left: false, wide: false, count: Op::I(_), .. });
+    if !has(f) || !some(f, other) {
         return;
     }
     let (reads, writes) = counts(f);

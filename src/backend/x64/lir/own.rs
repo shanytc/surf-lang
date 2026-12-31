@@ -182,6 +182,9 @@ pub(super) fn own_fields(f: &mut Func) {
         return;
     }
     let (cells, named) = made_here(f);
+    if cells.is_empty() {
+        return;
+    }
     if never_null(f, &named) {
         f.clean();
         tidy(f);

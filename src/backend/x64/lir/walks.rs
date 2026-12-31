@@ -41,12 +41,28 @@ pub(super) fn loop_at(f: &Func, head: B) -> (NumberSet, Vec<B>) {
 /// (An int that went past the greatest one would have gone on from the least; as part of an address
 /// that's 4 GB back, where nothing of the list is.)
 pub(super) fn walks(f: &mut Func) {
+    // (one that's worth it: an int that's made longer somewhere, or any moved by more than an address's scale)
+    let moved = |f: &Func, ins: &Ins| match *ins {
+        Ins::Bin { op: BinOp::Add | BinOp::Sub, dst, a, b: Op::I(c), .. } if dst == a => c.unsigned_abs() > 8 || !f.wide[a],
+        _ => false,
+    };
     for head in f.heads.clone().into_iter().rev() {
+        if !some(f, |ins| moved(f, ins)) {
+            return;
+        }
         if !f.order.contains(&head) || head == f.order[0] {
             continue;
         }
         let (body, outside) = loop_at(f, head);
         if outside.is_empty() {
+            continue;
+        }
+        let here = |is: &dyn Fn(&Ins) -> bool| body.iter().any(|b| f.blocks[*b].ins.iter().any(is));
+        let worth = |ins: &Ins| match *ins {
+            Ins::Bin { a, b: Op::I(c), .. } if moved(f, ins) => c.unsigned_abs() > 8 || here(&|ins| matches!(ins, Ins::Ext { src, .. } if *src == a)),
+            _ => false,
+        };
+        if !here(&worth) {
             continue;
         }
         let (_, writes) = counts(f);
@@ -220,6 +236,14 @@ const FEW: usize = 4;
 /// round, and 0 added where the test says no. What's in a list is as good as random to the
 /// processor, and a jump guessed wrong costs some fifteen cycles; this costs one or two, always.
 pub(super) fn sums_without_jumps(f: &mut Func) {
+    // (a block that ends with a sum and goes on where the test before it goes too)
+    let adds = |then: B, on: B| {
+        let block = &f.blocks[then];
+        matches!(block.term, Term::Jmp(to) if to == on) && block.ins.len() <= FEW + 1 && matches!(block.ins.last(), Some(Ins::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor, dst, a, b: Op::R(_), .. }) if dst == a)
+    };
+    if !f.order.iter().any(|b| matches!(f.blocks[*b].term, Term::Br { cmp: Cmp::Regs(..), yes, no, .. } if yes != no && (adds(yes, no) || adds(no, yes)))) {
+        return;
+    }
     let (reads, writes) = counts(f);
     let mut inside: NumberSet = Default::default();
     for head in f.heads.clone() {

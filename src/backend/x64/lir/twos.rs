@@ -774,7 +774,7 @@ fn within(f: &mut Func, ins: Vec<Ins>, most: usize, after: &NumberSet, inside: &
 pub(super) fn in_twos(f: &mut Func, without: &NumberSet, paired: &NumberSet, cpu: Cpu) {
     // (first the code with roots in it; then, if some of a loop's is in twos, the function's other loops: what
     // they write is read two at a time, which waits long for two written one at a time)
-    if code_in_twos(f, without, paired, true, cpu) {
+    if some(f, |ins| matches!(ins, Ins::FSqrt { .. })) && code_in_twos(f, without, paired, true, cpu) {
         code_in_twos(f, without, paired, false, cpu);
     }
 }
