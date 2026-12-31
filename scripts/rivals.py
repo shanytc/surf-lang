@@ -327,6 +327,9 @@ def compare(surf, programs, level, cpu, times_run, rivals=None, again=False):
                         start = time.perf_counter()
                         done = subprocess.run(line, cwd=folder[0] if folder else ROOT / "bench" / p, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
                         took[name] = min(took.get(name, 1e9), time.perf_counter() - start)
+                    # (what Blood and Zig keep of a build takes up to 50 MB for each program)
+                    if folder:
+                        shutil.rmtree(folder[0], ignore_errors=True)
                     if done.returncode == 0:
                         exes[name] = out
                     else:

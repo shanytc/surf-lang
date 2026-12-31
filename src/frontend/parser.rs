@@ -952,49 +952,45 @@ impl Parser {
         });
         // (what the last reading found of the structs, if the program is still the same: see `find_class_members`)
         let mut members = None;
+        let mut read = None;
+        const FEW: usize = 50_000;
         if !self.probing && !self.first_pass {
-            for _ in 0..8 {
+            for round in 0..8 {
                 let Some(stream) = self.lexer.probe() else { break };
+                // (most programs have all their copies after the first reading: a small one is read for good while the
+                // second finds that out)
+                let good = (round > 0 && self.lexer.tokens().len() < FEW).then(|| {
+                    let mut parser = self.again();
+                    crate::fast::begin(move || {
+                        let nodes = parser.read_items(None);
+                        (parser, nodes)
+                    })
+                });
                 let mut probe = Parser::from_stream(stream);
                 probe.probing = true;
                 probe.is_runtime = self.is_runtime;
                 let _ = probe.parse_program();
-                if !self.lexer.resolve(&probe.probed, &probe.probed_copies) {
+                // (it has the generics too, which are changed in place if no one else has)
+                probe.lexer.generics = None;
+                let changed = self.lexer.resolve(&probe.probed, &probe.probed_copies);
+                crate::fast::done("read for its types");
+                if !changed {
                     // (it's the program that's read now)
                     members = Some(std::mem::take(&mut probe.class_members));
+                    read = good.map(crate::fast::Later::get);
                     break;
                 }
-                let (is_runtime, file) = (self.is_runtime, self.file.clone());
-                *self = Parser::from_stream(self.lexer.clone());
-                self.is_runtime = is_runtime;
-                self.file = file;
+                *self = self.again();
             }
         }
         crate::fast::done("tokens made, generics found");
-        self.written_out = self.probing && self.lexer.written_out();
-        self.prescan();
-        if let Some(members) = members {
-            self.class_members = members;
-        } else if !self.first_pass && !self.struct_names.is_empty() {
-            self.find_class_members();
-        }
-        let mut nodes = self.parse_items();
-        // the functions made of lambdas
-        nodes.append(&mut self.lifted);
-        self.flows.append(std::mem::take(&mut self.lifted_flows));
-        if !self.global_inits.is_empty() {
-            // sets the globals, top to bottom; `main` calls it first (see `lower`)
-            let body = std::mem::take(&mut self.global_inits);
-            nodes.push(IRNode::Function { name: GLOBALS_FUNCTION.into(), params: Vec::new(), return_type: Type::Void, body });
-            self.functions.insert(GLOBALS_FUNCTION.into(), (Vec::new(), Type::Void));
-        }
-        // globals used above their declaration must be declared after all
-        for (func, source, span) in std::mem::take(&mut self.global_uses) {
-            if !self.globals.contains_key(source.as_str()) {
-                self.undeclared.push((func, source, span));
+        let mut nodes = match read {
+            Some((parser, nodes)) => {
+                *self = parser;
+                nodes
             }
-        }
-        self.resolve_defs();
+            None => self.read_items(members),
+        };
         if self.probing && !self.first_pass {
             let types = super::types::Types::infer_with(&nodes, HashMap::default(), &self.defs);
             self.probed = self.generic_calls(&nodes, &types);
@@ -1188,6 +1184,45 @@ impl Parser {
             local.data = local.name.strip_prefix(GLOBAL_PREFIX).and_then(runtime::table).map(|bytes| super::ir::Data::Bytes(bytes.to_vec()));
         }
         (functions, runtime.functions, runtime.defs.vectors.unwrap_or(true))
+    }
+
+    /// A parser for the same program, that has read nothing of it.
+    fn again(&self) -> Parser {
+        let mut parser = Parser::from_stream(self.lexer.from_the_start());
+        parser.file = self.file;
+        parser.is_runtime = self.is_runtime;
+        parser.defs.windows = self.defs.windows;
+        parser
+    }
+
+    /// All the program has, as IR. `members` is what's known of its structs, if they were looked through (see
+    /// `find_class_members`).
+    fn read_items(&mut self, members: Option<HashMap<Name, items::ClassMembers>>) -> Vec<IRNode> {
+        self.written_out = self.probing && self.lexer.written_out();
+        self.prescan();
+        if let Some(members) = members {
+            self.class_members = members;
+        } else if !self.first_pass && !self.struct_names.is_empty() {
+            self.find_class_members();
+        }
+        let mut nodes = self.parse_items();
+        // the functions made of lambdas
+        nodes.append(&mut self.lifted);
+        self.flows.append(std::mem::take(&mut self.lifted_flows));
+        if !self.global_inits.is_empty() {
+            // sets the globals, top to bottom; `main` calls it first (see `lower`)
+            let body = std::mem::take(&mut self.global_inits);
+            nodes.push(IRNode::Function { name: GLOBALS_FUNCTION.into(), params: Vec::new(), return_type: Type::Void, body });
+            self.functions.insert(GLOBALS_FUNCTION.into(), (Vec::new(), Type::Void));
+        }
+        // globals used above their declaration must be declared after all
+        for (func, source, span) in std::mem::take(&mut self.global_uses) {
+            if !self.globals.contains_key(source.as_str()) {
+                self.undeclared.push((func, source, span));
+            }
+        }
+        self.resolve_defs();
+        nodes
     }
 
     /// Every function, struct, trait and global of the file, as IR.

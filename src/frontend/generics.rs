@@ -1449,6 +1449,11 @@ impl Generics {
             .collect()
     }
 
+    /// Whether `copy` (`List<int>`) is one of a generic of the program's that isn't made yet.
+    pub fn wants(&self, copy: &Name) -> bool {
+        self.templates.contains_key(types_of(copy).0) && !self.made.contains(copy)
+    }
+
     /// `tokens` with each call in `found` (the function it's in, where its name is written, and
     /// the types worked out for it) made a call of the copy for those types, and the copies it
     /// needs written out. Whether anything changed.
@@ -1456,7 +1461,7 @@ impl Generics {
         let mut changed = false;
         // (copies asked for by name: a `List<int>` for an array that grows)
         for copy in copies {
-            if self.templates.contains_key(types_of(copy).0) && !self.made.contains(copy) {
+            if self.wants(copy) {
                 self.made.push(copy.to_string());
                 changed = true;
             }

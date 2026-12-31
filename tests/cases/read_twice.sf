@@ -1,0 +1,18 @@
+// Programs that are read again once the types of their generic functions' calls are known are for the same system still:
+// Windows' C library has no `snprintf`, so what's written in memory goes another way there.
+fn larger<T>(a: T, b: T) -> T {
+    if a > b { return a; }
+    return b;
+}
+
+fn main() {
+    let t: [u8; 40];
+    let values = [30, 4, 1000, 7];
+    values.sort();
+    for i in 0..4 {
+        let n = snprintf(&t[0], 40, "%d of %d: %d %s %.2f", i + 1, 4, larger(values[i], 5), "or more", larger(0.5, i as float));
+        printf("%d [%s]\n", n, &t[0]);
+    }
+    let n = snprintf(&t[0], 6, "%lld", larger(5000000000 as i64, 1 as i64));
+    printf("%d [%s]\n", n, &t[0]);
+}

@@ -3155,6 +3155,11 @@ impl TokenStream {
         Some(TokenStream { end: tokens.len().saturating_sub(1), tokens: Arc::new(tokens), next: 0, errors: Vec::new(), ..self.clone() })
     }
 
+    /// The same tokens, none of them taken.
+    pub(crate) fn from_the_start(&self) -> TokenStream {
+        TokenStream { next: 0, ..self.clone() }
+    }
+
     /// Whether the libraries' functions needn't be read past what they take and give to find which copies of generics
     /// are used: theirs are written out (see `generics::WRITTEN_OUT`).
     pub(crate) fn written_out(&self) -> bool {
@@ -3165,6 +3170,9 @@ impl TokenStream {
     /// to be read again from the start. Whether anything changed.
     pub(crate) fn resolve(&mut self, found: &[(Name, usize, Name, Vec<Name>)], copies: &[Name]) -> bool {
         let Some(generics) = self.generics.as_mut() else { return false };
+        if found.is_empty() && !copies.iter().any(|copy| generics.wants(copy)) {
+            return false;
+        }
         let changed = Arc::make_mut(generics).resolve(Arc::make_mut(&mut self.tokens), found, copies);
         if changed {
             self.next = 0;
@@ -3520,6 +3528,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         p.errors.append(&mut generics.errors);
         generics.read_in_part(reading.clone());
     }
+    crate::fast::done("generics written out");
     TokenStream {
         generics: generics.map(Arc::new),
         runtime_abridged: !options.whole,
