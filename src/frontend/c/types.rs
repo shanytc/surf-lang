@@ -42,6 +42,8 @@ pub enum Kind {
     Array(Ty, Option<i64>),
     Function { returns: Ty, params: Arc<[Ty]>, variadic: bool, /** `f()`: what it takes isn't said */ open: bool },
     Record(u32),
+    /// `volatile`, or (true) `_Atomic`: seen only by `Types::shares`, `kind` gives what it is besides
+    Shared(Ty, bool),
 }
 
 /// A `struct` or a `union`.
@@ -74,26 +76,78 @@ pub struct Types<'a> {
     records: Vec<Record>,
     first_record: u32,
     pointers: HashMap<Ty, Ty>,
+    shared: HashMap<(Ty, bool), Ty>,
     /// `long` has 8 bytes (Linux, macOS)
     long8: bool,
 }
 
 impl<'a> Types<'a> {
     pub fn new(long8: bool) -> Self {
-        Types { outer: None, kinds: vec![Kind::Basic; BASIC as usize], first: 0, records: Vec::new(), first_record: 0, pointers: HashMap::default(), long8 }
+        Types { outer: None, kinds: vec![Kind::Basic; BASIC as usize], first: 0, records: Vec::new(), first_record: 0, pointers: HashMap::default(), shared: HashMap::default(), long8 }
     }
 
     /// Those of a function in a file that has `outer`.
     pub fn inside(outer: &'a Types<'a>) -> Self {
         let (first, first_record) = (outer.first + outer.kinds.len() as u32, outer.first_record + outer.records.len() as u32);
-        Types { outer: Some(outer), kinds: Vec::new(), first, records: Vec::new(), first_record, pointers: HashMap::default(), long8: outer.long8 }
+        Types { outer: Some(outer), kinds: Vec::new(), first, records: Vec::new(), first_record, pointers: HashMap::default(), shared: HashMap::default(), long8: outer.long8 }
     }
 
     pub fn kind(&self, ty: Ty) -> &Kind {
+        match self.written(ty) {
+            Kind::Shared(of, _) => self.written(*of),
+            kind => kind,
+        }
+    }
+
+    fn written(&self, ty: Ty) -> &Kind {
         match self.outer {
-            Some(outer) if ty.0 < self.first => outer.kind(ty),
+            Some(outer) if ty.0 < self.first => outer.written(ty),
             _ => &self.kinds[(ty.0 - self.first) as usize],
         }
+    }
+
+    /// Whether a `ty` is `volatile`, or (true) `_Atomic`.
+    pub fn shares(&self, ty: Ty) -> Option<bool> {
+        match self.written(ty) {
+            Kind::Shared(_, atomic) if ty.0 >= BASIC => Some(*atomic),
+            _ => None,
+        }
+    }
+
+    /// `ty` without `volatile` and `_Atomic`.
+    pub fn plain(&self, ty: Ty) -> Ty {
+        if ty.0 < BASIC {
+            return ty;
+        }
+        match self.written(ty) {
+            Kind::Shared(of, _) => *of,
+            _ => ty,
+        }
+    }
+
+    /// `ty` as a `volatile` or an `_Atomic` one: of an array, its values are.
+    pub fn as_shared(&mut self, ty: Ty, atomic: bool) -> Ty {
+        let atomic = atomic || self.shares(ty) == Some(true);
+        let ty = self.plain(ty);
+        match *self.kind(ty) {
+            Kind::Array(of, n) => {
+                let of = self.as_shared(of, atomic);
+                return self.array(of, n);
+            }
+            Kind::Function { .. } => return ty,
+            _ if ty == VOID => return ty,
+            _ => {}
+        }
+        let mut there = Some(&*self);
+        while let Some(types) = there {
+            if let Some(found) = types.shared.get(&(ty, atomic)) {
+                return *found;
+            }
+            there = types.outer;
+        }
+        let made = self.add(Kind::Shared(ty, atomic));
+        self.shared.insert((ty, atomic), made);
+        made
     }
 
     pub fn record(&self, r: u32) -> &Record {
@@ -126,7 +180,9 @@ impl<'a> Types<'a> {
     }
 
     pub fn function(&mut self, returns: Ty, params: Vec<Ty>, variadic: bool, open: bool) -> Ty {
-        self.add(Kind::Function { returns, params: params.into(), variadic, open })
+        let returns = self.plain(returns);
+        let params = params.into_iter().map(|p| self.plain(p)).collect();
+        self.add(Kind::Function { returns, params, variadic, open })
     }
 
     /// A new struct or union, its fields not known yet.
@@ -233,6 +289,7 @@ impl<'a> Types<'a> {
 
     /// How many bytes a value has; None if that isn't known.
     pub fn size(&self, ty: Ty) -> Option<i64> {
+        let ty = self.plain(ty);
         Some(match self.kind(ty) {
             Kind::Basic => match ty {
                 VOID => return None,
@@ -244,7 +301,7 @@ impl<'a> Types<'a> {
             },
             Kind::Pointer(_) => 8,
             Kind::Array(of, n) => self.size(*of)? * (*n)?,
-            Kind::Function { .. } => return None,
+            Kind::Function { .. } | Kind::Shared(..) => return None,
             Kind::Record(r) => {
                 let record = self.record(*r);
                 if !record.done {
@@ -293,14 +350,17 @@ impl<'a> Types<'a> {
     }
 
     pub fn is_integer(&self, ty: Ty) -> bool {
+        let ty = self.plain(ty);
         (BOOL.0..=ULLONG.0).contains(&ty.0)
     }
 
     pub fn is_float(&self, ty: Ty) -> bool {
+        let ty = self.plain(ty);
         (FLOAT.0..=LDOUBLE.0).contains(&ty.0)
     }
 
     pub fn is_number(&self, ty: Ty) -> bool {
+        let ty = self.plain(ty);
         (BOOL.0..=LDOUBLE.0).contains(&ty.0)
     }
 
@@ -310,11 +370,12 @@ impl<'a> Types<'a> {
     }
 
     pub fn is_unsigned(&self, ty: Ty) -> bool {
-        matches!(ty, BOOL | UCHAR | USHORT | UINT | ULONG | ULLONG)
+        matches!(self.plain(ty), BOOL | UCHAR | USHORT | UINT | ULONG | ULLONG)
     }
 
     /// Whole number `n` as one of type `ty`: its low bits, with the type's sign.
     pub fn wrap(&self, n: i64, ty: Ty) -> i64 {
+        let ty = self.plain(ty);
         if ty == BOOL {
             return i64::from(n != 0);
         }
@@ -366,6 +427,7 @@ impl<'a> Types<'a> {
 
     /// Whether two types are the same, or can stand for one another.
     pub fn same(&self, a: Ty, b: Ty) -> bool {
+        let (a, b) = (self.plain(a), self.plain(b));
         if a == b {
             return true;
         }
@@ -381,6 +443,7 @@ impl<'a> Types<'a> {
 
     /// The type of the rest of the compiler that holds a value of this one.
     pub fn ir(&self, ty: Ty) -> Type {
+        let ty = self.plain(ty);
         match self.kind(ty) {
             Kind::Basic => match ty {
                 VOID => Type::Void,
@@ -399,13 +462,14 @@ impl<'a> Types<'a> {
             },
             Kind::Pointer(to) => Type::Pointer(Box::new(self.pointee(*to))),
             Kind::Array(..) | Kind::Record(_) => area(self.size(ty).unwrap_or(0) as usize),
-            Kind::Function { .. } => Type::U8,
+            Kind::Function { .. } | Kind::Shared(..) => Type::U8,
         }
     }
 
     /// What an address of a `to` points to, for the rest of the compiler: a number's or an address' own type; as many bytes
     /// as it has for a struct or an array.
     pub fn pointee(&self, to: Ty) -> Type {
+        let to = self.plain(to);
         match self.kind(to) {
             Kind::Basic if to != VOID => self.ir(to),
             // (no deeper: an address is an address)
@@ -425,7 +489,11 @@ impl<'a> Types<'a> {
             "void", "_Bool", "char", "signed char", "unsigned char", "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long",
             "unsigned long long", "float", "double", "long double",
         ];
+        if let Some(atomic) = self.shares(ty) {
+            return format!("{} {}", if atomic { "_Atomic" } else { "volatile" }, self.name(self.plain(ty), words));
+        }
         match self.kind(ty) {
+            Kind::Shared(..) => String::new(),
             Kind::Basic => NAMES[ty.0 as usize].to_string(),
             Kind::Pointer(to) => match self.kind(*to) {
                 Kind::Function { returns, .. } => format!("{} (*)({})", self.name(*returns, words), self.params(*to, words)),

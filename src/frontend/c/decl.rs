@@ -97,6 +97,7 @@ impl Reader<'_> {
         let mut keep = Keep::Plain;
         let mut align = 0;
         let mut ty: Option<Ty> = None;
+        let (mut volatile, mut atomic) = (false, false);
         // (how many times `long`, `short`, ... are written)
         let (mut longs, mut short, mut signed, mut unsigned, mut base) = (0, false, false, false, None);
         loop {
@@ -108,9 +109,20 @@ impl Reader<'_> {
                 w::TYPEDEF => keep = Keep::Typedef,
                 w::EXTERN => keep = Keep::Extern,
                 w::STATIC => keep = Keep::Static,
-                w::AUTO | w::REGISTER | w::CONST | w::CONST_ | w::CONST__ | w::VOLATILE | w::VOLATILE_ | w::VOLATILE__ | w::RESTRICT | w::RESTRICT_ | w::RESTRICT__ | w::INLINE | w::INLINE_ | w::INLINE__
+                w::AUTO | w::REGISTER | w::CONST | w::CONST_ | w::CONST__ | w::RESTRICT | w::RESTRICT_ | w::RESTRICT__ | w::INLINE | w::INLINE_ | w::INLINE__
                 | w::FORCEINLINE | w::NORETURN => {}
-                w::THREAD_LOCAL | w::ATOMIC => return Err(self.wrong(t.at, format!("`{}` isn't supported yet", self.words.text(t.v)))),
+                w::VOLATILE | w::VOLATILE_ | w::VOLATILE__ => volatile = true,
+                w::ATOMIC => {
+                    atomic = true;
+                    // (`_Atomic(int)`)
+                    if self.toks[self.i + 1].is(P::LParen) {
+                        self.i += 2;
+                        ty = Some(self.type_name_here()?);
+                        self.want(P::RParen)?;
+                        continue;
+                    }
+                }
+                w::THREAD_LOCAL => return Err(self.wrong(t.at, format!("`{}` isn't supported yet", self.words.text(t.v)))),
                 w::ATTRIBUTE | w::DECLSPEC | w::EXTENSION | w::CDECL | w::STDCALL => {
                     align = self.attributes().1.max(align);
                     continue;
@@ -198,6 +210,10 @@ impl Reader<'_> {
                 }
             }
         };
+        if atomic && self.types.in_memory(ty) {
+            return Err(self.wrong(start, format!("an `_Atomic` `{}` isn't supported yet", self.type_name(ty))));
+        }
+        let ty = if volatile || atomic { self.types.as_shared(ty, atomic) } else { ty };
         Ok((keep, ty, align))
     }
 
@@ -321,7 +337,10 @@ impl Reader<'_> {
             let t = self.tok();
             if self.eat(P::Mul) {
                 ty = self.types.pointer(ty);
-            } else if t.k == K::Ident && matches!(t.v, w::CONST | w::CONST_ | w::CONST__ | w::VOLATILE | w::VOLATILE_ | w::VOLATILE__ | w::RESTRICT | w::RESTRICT_ | w::RESTRICT__) {
+            } else if t.k == K::Ident && matches!(t.v, w::VOLATILE | w::VOLATILE_ | w::VOLATILE__ | w::ATOMIC) {
+                self.i += 1;
+                ty = self.types.as_shared(ty, t.v == w::ATOMIC);
+            } else if t.k == K::Ident && matches!(t.v, w::CONST | w::CONST_ | w::CONST__ | w::RESTRICT | w::RESTRICT_ | w::RESTRICT__) {
                 self.i += 1;
             } else if t.k == K::Ident && matches!(t.v, w::ATTRIBUTE | w::DECLSPEC | w::CDECL | w::STDCALL) {
                 self.attributes();
@@ -672,7 +691,7 @@ impl Reader<'_> {
                     self.eat(P::Comma);
                     self.want(P::RBrace)?;
                 }
-                let place = self.e(V::Var(ir), ty, at);
+                let place = self.e(V::Var(ir), self.types.plain(ty), at);
                 self.write(&place, &e);
             }
             self.flush();
@@ -863,6 +882,8 @@ impl Reader<'_> {
     }
 
     fn one(&mut self, ty: Ty, off: i64, bits: Option<(u8, u8)>, items: &mut Vec<Item>, pending: &mut Option<E>) -> R<()> {
+        // (nobody else sees it yet)
+        let ty = self.types.plain(ty);
         let braced = pending.is_none() && self.eat(P::LBrace);
         let e = match pending.take() {
             Some(e) => e,

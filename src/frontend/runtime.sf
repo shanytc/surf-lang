@@ -134,6 +134,80 @@ fn __sf_atomic_store64(at: *i64, value: *i64) {
     *at = *value;
 }
 
+// `*at = (*at & keep) ^ flip`; gives what `*at` was: `&`, `|` and `^` are all of that kind.
+fn __sf_atomic_bits(at: *int, keep: int, flip: int) -> int {
+    let was = __sf_atomic_load(at);
+    let seen = __sf_atomic_cas(at, was, (was & keep) ^ flip);
+    while seen != was {
+        was = seen;
+        seen = __sf_atomic_cas(at, was, (was & keep) ^ flip);
+    }
+    return was;
+}
+
+fn __sf_atomic_bits64(at: *i64, keep: *i64, flip: *i64, old: *i64) {
+    __sf_atomic_load64(at, old);
+    let was = *old;
+    let new = (was & *keep) ^ *flip;
+    __sf_atomic_cas64(at, &was, &new, old);
+    while *old != was {
+        was = *old;
+        new = (was & *keep) ^ *flip;
+        __sf_atomic_cas64(at, &was, &new, old);
+    }
+}
+
+// Numbers of 1 and 2 bytes (`mask`: 255, 65535), as part of the 4 bytes they're in: how far in, those that start at a
+// multiple of 4, which are there if the number is (but for 2 bytes that go over into the next 4: from the byte before).
+fn __sf_atomic_within(at: *u8, mask: int) -> int {
+    let far = (at as int) & 3;
+    if far == 3 && mask != 255 {
+        return 1;
+    }
+    return far;
+}
+
+fn __sf_atomic_load_small(at: *u8, mask: int) -> int {
+    let far = __sf_atomic_within(at, mask);
+    return (__sf_atomic_load((at - far) as *int) >> (far * 8)) & mask;
+}
+
+// `*at = ((*at & keep) ^ flip) + n`; gives what `*at` was.
+fn __sf_atomic_small(at: *u8, mask: int, keep: int, flip: int, n: int) -> int {
+    let far = __sf_atomic_within(at, mask);
+    let whole = (at - far) as *int;
+    let was = __sf_atomic_load(whole);
+    while true {
+        let part = (was >> (far * 8)) & mask;
+        let new = (was & ~(mask << (far * 8))) | ((((part & keep) ^ flip) + n & mask) << (far * 8));
+        let seen = __sf_atomic_cas(whole, was, new);
+        if seen == was {
+            return part;
+        }
+        was = seen;
+    }
+    return 0;
+}
+
+// `*at = new` if `*at` is `expected`; gives what `*at` was.
+fn __sf_atomic_cas_small(at: *u8, mask: int, expected: int, new: int) -> int {
+    let far = __sf_atomic_within(at, mask);
+    let whole = (at - far) as *int;
+    let was = __sf_atomic_load(whole);
+    while true {
+        let part = (was >> (far * 8)) & mask;
+        if part != expected & mask {
+            return part;
+        }
+        let seen = __sf_atomic_cas(whole, was, (was & ~(mask << (far * 8))) | ((new & mask) << (far * 8)));
+        if seen == was {
+            return part;
+        }
+        was = seen;
+    }
+    return 0;
+}
+
 // The same as `__sf_atomic_load` and `__sf_atomic_cas` for an address.
 fn __sf_atomic_load_ptr(at: **u8) -> *u8 {
     return *at;

@@ -11,6 +11,7 @@ mod jumps;
 mod lex;
 mod pp;
 mod prints;
+mod shared;
 mod stmt;
 mod types;
 mod value;
@@ -615,7 +616,7 @@ fn told(pp: &Preprocessor, problems: Vec<Problem>) -> CompileError {
 
 /// The names every program finds defined.
 fn defined(o: &Options) -> String {
-    let mut text = String::from("#define __SURF__ 1\n#define __STDC__ 1\n#define __STDC_VERSION__ 201112L\n#define __STDC_HOSTED__ 1\n#define __STDC_NO_ATOMICS__ 1\n#define __STDC_NO_COMPLEX__ 1\n#define __STDC_NO_THREADS__ 1\n#define __STDC_NO_VLA__ 1\n");
+    let mut text = String::from("#define __SURF__ 1\n#define __STDC__ 1\n#define __STDC_VERSION__ 201112L\n#define __STDC_HOSTED__ 1\n#define __ATOMIC_RELAXED 0\n#define __ATOMIC_CONSUME 1\n#define __ATOMIC_ACQUIRE 2\n#define __ATOMIC_RELEASE 3\n#define __ATOMIC_ACQ_REL 4\n#define __ATOMIC_SEQ_CST 5\n#define __STDC_NO_COMPLEX__ 1\n#define __STDC_NO_THREADS__ 1\n#define __STDC_NO_VLA__ 1\n");
     let more: &[&str] = match o.target.os {
         Os::Windows => &["_WIN32", "_WIN64", "WIN32", "WIN64", "__WIN32__"],
         Os::Linux => &["__linux__", "__linux", "linux", "__unix__", "__unix", "unix", "__gnu_linux__", "__ELF__", "__LP64__", "_LP64"],

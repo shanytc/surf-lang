@@ -8,7 +8,7 @@ macro_rules! headers {
 
 headers! {
     "assert.h" "conio.h" "ctype.h" "errno.h" "float.h" "inttypes.h" "io.h" "limits.h" "locale.h" "malloc.h" "math.h" "process.h" "pthread.h" "signal.h"
-    "stdarg.h" "stdbool.h" "stddef.h" "stdint.h" "stdio.h" "stdlib.h" "string.h" "time.h" "windows.h" "sys/types.h" "sys/stat.h"
+    "stdarg.h" "stdatomic.h" "stdbool.h" "stddef.h" "stdint.h" "stdio.h" "stdlib.h" "string.h" "time.h" "windows.h" "sys/types.h" "sys/stat.h"
 }
 
 /// Functions of C's library, as C, for where the system's hasn't them.

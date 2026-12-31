@@ -46,6 +46,8 @@ pub enum V {
     Mem(Addr),
     /// a bit field: the number it's in, its first bit, how many
     Bits(Addr, u8, u8),
+    /// a number or an address in memory that's `volatile`, or (true) `_Atomic`: read and written each time the program says so
+    Shared(Addr, bool),
     /// an address
     Ptr(Addr),
     /// `void`
@@ -222,6 +224,10 @@ impl Reader<'_> {
                     self.address(a, &ty)
                 }
             },
+            V::Shared(a, _) => {
+                let a = a.clone();
+                self.load(&a, e.ty)
+            }
             V::Bits(a, first, bits) => {
                 let (a, first, bits) = (a.clone(), i64::from(*first), i64::from(*bits));
                 let unit = self.types.promoted(e.ty);
@@ -290,6 +296,10 @@ impl Reader<'_> {
 
     /// `e` as a value: an array as the address of its first, a function as its address.
     pub fn decayed(&mut self, e: E) -> E {
+        if let V::Shared(a, _) = &e.v {
+            let read = self.load(a, e.ty);
+            return E { v: V::Val(read), ..e };
+        }
         match (*self.types.kind(e.ty)).clone() {
             Kind::Array(of, _) => {
                 let ty = self.types.pointer(of);
@@ -312,6 +322,7 @@ impl Reader<'_> {
 
     /// `e` as one of type `to`, as C turns a value into another type.
     pub fn converted(&mut self, e: E, to: Ty) -> E {
+        let to = self.types.plain(to);
         let e = self.decayed(e);
         if e.ty == to {
             // (a bit field or a variable is of its type already)
@@ -399,6 +410,11 @@ impl Reader<'_> {
 
     /// What's at address `a`, a `ty`.
     pub fn place(&mut self, a: Addr, ty: Ty, at: u32) -> E {
+        if let Some(atomic) = self.types.shares(ty)
+            && !self.types.in_memory(ty)
+        {
+            return E { v: V::Shared(a, atomic), ty: self.types.plain(ty), at };
+        }
         if let Base::Var(name, of, _) = &a.base
             && a.off == 0
             && !self.types.in_memory(*of)
@@ -435,6 +451,10 @@ impl Reader<'_> {
                 let a = self.kept_address(a);
                 E { v: V::Bits(a, first, bits), ..e }
             }
+            V::Shared(a, atomic) if hold(&a) => {
+                let a = self.kept_address(a);
+                E { v: V::Shared(a, atomic), ..e }
+            }
             _ => e,
         }
     }
@@ -449,6 +469,9 @@ impl Reader<'_> {
 
     /// `value`, a value of the place's type, is written to it.
     pub fn write(&mut self, place: &E, value: &E) {
+        if let V::Shared(a, _) = &place.v {
+            return self.store(a, place.ty, value);
+        }
         let node = match &place.v {
             V::Var(name) => IRNode::Assign { name: *name, value: self.value(value) },
             V::Mem(a) if self.types.in_memory(place.ty) => {
@@ -546,12 +569,15 @@ impl Reader<'_> {
                 Base::Var(name, ..) => names.contains(name),
                 _ => false,
             },
+            V::Shared(..) => true,
             V::Int(_) | V::Float(_) | V::Nothing => false,
         }
     }
 
     /// `e` isn't used: only what it does is kept.
     pub fn unused(&mut self, e: E) {
+        // (a `volatile` one is read all the same)
+        let e = if let V::Shared(..) = e.v { self.decayed(e) } else { e };
         if let V::Val(x) | V::Truth(x) | V::Mem(Addr { base: Base::At(x, _), .. }) = e.v {
             self.done(x);
         }

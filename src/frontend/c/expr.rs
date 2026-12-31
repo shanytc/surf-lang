@@ -245,6 +245,9 @@ impl Reader<'_> {
         };
         self.changeable(&left, t.at)?;
         let left = self.steady(left);
+        if let V::Shared(_, true) = left.v {
+            return Ok(self.atomic_step(op, &left, right, t.at)?.1);
+        }
         let new = self.arithmetic(op, left.clone(), right, t.at)?;
         let new = self.converted(new, left.ty);
         Ok(self.assigned(left, new))
@@ -253,6 +256,13 @@ impl Reader<'_> {
     /// `right`, of `left`'s type, is written to it; what that gives.
     fn assigned(&mut self, left: E, right: E) -> E {
         let left = self.steady(left);
+        if let V::Shared(..) = left.v {
+            // (what's written, not what's there then)
+            let unused = self.ends_here();
+            let right = if unused { right } else { self.kept(right) };
+            self.write(&left, &right);
+            return if unused { self.e(V::Nothing, VOID, left.at) } else { right };
+        }
         // (`a = b = c`: what's written is worked out once)
         let simple = matches!(right.v, V::Int(_) | V::Float(_)) || matches!(&right.v, V::Var(_)) || self.types.in_memory(left.ty);
         let again = !simple && !matches!(left.v, V::Var(_)) && !self.ends_here();
@@ -272,7 +282,7 @@ impl Reader<'_> {
     }
 
     fn changeable(&mut self, e: &E, at: u32) -> R<()> {
-        if matches!(e.v, V::Var(_) | V::Bits(..)) || matches!(e.v, V::Mem(_)) && !self.types.is_array(e.ty) && !self.types.is_function(e.ty) {
+        if matches!(e.v, V::Var(_) | V::Bits(..) | V::Shared(..)) || matches!(e.v, V::Mem(_)) && !self.types.is_array(e.ty) && !self.types.is_function(e.ty) {
             return Ok(());
         }
         Err(self.wrong(at, "what's on the left isn't something a value can be put in"))
@@ -280,6 +290,7 @@ impl Reader<'_> {
 
     /// `e`, given to something of type `to`: converted, if C does that by itself.
     pub fn given(&mut self, e: E, to: Ty, how: &str) -> R<E> {
+        let to = self.types.plain(to);
         let e = self.decayed(e);
         let at = e.at;
         if e.ty == to {
@@ -702,6 +713,7 @@ impl Reader<'_> {
                     let e = self.compound(ty, t.at)?;
                     return self.suffixes(e);
                 }
+                let ty = self.types.plain(ty);
                 self.depth += 1;
                 let e = self.unary();
                 self.depth -= 1;
@@ -745,6 +757,11 @@ impl Reader<'_> {
                     let ty = self.types.pointer(e.ty);
                     let global = self.is_global(&name);
                     Ok(self.e(V::Ptr(Addr { base: Base::Var(name, e.ty, global), off: 0 }), ty, t.at))
+                }
+                V::Shared(a, atomic) => {
+                    let of = self.types.as_shared(e.ty, atomic);
+                    let ty = self.types.pointer(of);
+                    Ok(self.e(V::Ptr(a), ty, t.at))
                 }
                 V::Nothing => Ok(e),
                 _ => Err(self.wrong(t.at, "this has no address: it isn't kept anywhere")),
@@ -801,6 +818,20 @@ impl Reader<'_> {
         self.changeable(&e, at)?;
         let e = self.steady(e);
         let one = self.e(V::Int(1), INT, at);
+        if let V::Shared(_, atomic) = e.v {
+            let op = if down { P::Sub } else { P::Add };
+            let (old, new) = if atomic {
+                self.atomic_step(op, &e, one, at)?
+            } else {
+                let old = self.kept(e.clone());
+                let new = self.arithmetic(op, old.clone(), one, at)?;
+                let new = self.converted(new, e.ty);
+                let new = self.kept(new);
+                self.write(&e, &new);
+                (old, new)
+            };
+            return Ok(if first { new } else { old });
+        }
         let old = match &e.v {
             // (its value, read before)
             V::Var(name) => self.e(V::Val(var(*name)), e.ty, at),
@@ -905,9 +936,14 @@ impl Reader<'_> {
                 };
                 let V::Mem(mut a) = e.v else { return Err(self.wrong(t.at, "this has no fields")) };
                 a.off += f.at;
-                e = match f.bits {
-                    Some((first, bits)) => self.e(V::Bits(a, first, bits), f.ty, t.at),
-                    None => self.place(a, f.ty, t.at),
+                e = match (f.bits, self.types.shares(e.ty)) {
+                    (Some((first, bits)), _) => self.e(V::Bits(a, first, bits), self.types.plain(f.ty), t.at),
+                    // (a field of a `volatile` struct is one)
+                    (None, Some(_)) => {
+                        let ty = self.types.as_shared(f.ty, false);
+                        self.place(a, ty, t.at)
+                    }
+                    (None, None) => self.place(a, f.ty, t.at),
                 };
             } else if t.is(P::LParen) {
                 self.i += 1;
@@ -1212,6 +1248,8 @@ impl Reader<'_> {
             Some(Sym::Var { name, ty, global }) => {
                 if self.types.in_memory(ty) || self.types.is_function(ty) {
                     Ok(self.e(V::Mem(Addr { base: Base::Var(name, ty, global), off: 0 }), ty, t.at))
+                } else if self.types.shares(ty).is_some() {
+                    Ok(self.place(Addr { base: Base::Var(name, ty, global), off: 0 }, ty, t.at))
                 } else {
                     Ok(self.e(V::Var(name), ty, t.at))
                 }
@@ -1238,6 +1276,7 @@ impl Reader<'_> {
                 return Ok(self.e(V::Mem(Addr { base: Base::Text(Arc::new(text)), off: 0 }), ty, t.at));
             }
             _ if !self.tok().is(P::LParen) => {}
+            _ if Self::is_atomic_function(name) => return self.atomic_function(name, t.at),
             w::VA_START => {
                 self.i += 1;
                 let list = self.assignment()?;
