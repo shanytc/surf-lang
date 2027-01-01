@@ -26404,7 +26404,10 @@ fn finish(f: &mut Func) {
         f.clean();
     }
     tables::tables(f);
-    in_a_row::in_a_row(f);
+    // (in one that calls itself after `ends_last`, which goes by the order its parts have here)
+    if !f.again {
+        in_a_row::in_a_row(f);
+    }
 }
 
 /// What's read from a new list, queue or map before anything is written there is 0: `__sf_cell_new` gives bytes that
@@ -26834,6 +26837,7 @@ fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: boo
     }
     if cg.recursive.contains(name) {
         ends_last(&mut f);
+        in_a_row::in_a_row(&mut f);
     }
     rare_last(&mut f);
     let unclean = unclean(&f);
