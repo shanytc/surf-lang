@@ -16,6 +16,10 @@ use super::*;
 /// The most operations in a round: with more, a round's own work takes longer than the wait.
 const MOST: usize = 24;
 
+/// For the shorter code, how many of a function's loops are done so: each takes some 200 bytes more. (A function with more of them
+/// has none that's run much more than the rest.)
+const LOOPS: usize = 4;
+
 /// `sum = sum * by + ..` in a loop of one block.
 struct Sum {
     /// the register that holds it from round to round
@@ -91,14 +95,14 @@ pub(super) fn four_rounds(f: &mut Func) {
     if f.cold {
         return;
     }
-    let mut any = false;
+    let mut done = 0;
     for head in f.heads.clone() {
-        if f.order.contains(&head) {
-            any |= four(f, head).is_some() || f.small && turned(f, head).is_some();
+        if f.order.contains(&head) && !(f.small && done == LOOPS) {
+            done += usize::from(four(f, head).is_some() || f.small && turned(f, head).is_some());
         }
     }
     // (a loop entered by the same test needs it once)
-    if any {
+    if done > 0 {
         known_tests(f);
     }
 }
