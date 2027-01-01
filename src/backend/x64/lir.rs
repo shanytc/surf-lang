@@ -50,6 +50,7 @@ mod lanes;
 mod nulls;
 mod numbers;
 mod own;
+mod partly;
 mod parts;
 mod picked;
 mod places;
@@ -26543,6 +26544,11 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], re
     checked_again(&mut f);
     if rooms::room_known(&mut f) {
         tidy(&mut f);
+    }
+    // (and what only a rare way doesn't know)
+    if !f.small && !f.cold && partly::known_on_most(&mut f) {
+        tidy(&mut f);
+        merge_copies(&mut f);
     }
     // (and again, for the faster code: a pointer read from a place that `promote` or
     // `direct_places` found no pointer reaches is the same in every round now, and so are its
