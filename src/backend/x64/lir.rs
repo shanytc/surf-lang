@@ -3957,7 +3957,13 @@ fn with_checks(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool) -> usize 
 /// How much there is in `nodes`: its statements and the parts of their expressions (but for
 /// the arguments `unused(function, i)` says are never worked out: see `Lower::inline`).
 pub(super) fn size(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool) -> usize {
-    fn expr(e: &Expr, unused: &dyn Fn(&str, usize) -> bool) -> usize {
+    parts_of(nodes, unused, true)
+}
+
+/// See `size`. `wide` says whether what's done to a number of 64 bits counts as much as to one of 32, as it should. (Not in the
+/// runtime's functions, for whether they're put in place of their calls: where more of them were, programs got bigger and no faster.)
+fn parts_of(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool, wide: bool) -> usize {
+    fn expr(e: &Expr, unused: &dyn Fn(&str, usize) -> bool, wide: bool) -> usize {
         // (a number read from its bytes is one instruction, or two: see `swaps`)
         let put_together = match e {
             Expr::Binary { op, .. } => matches!(op, Token::Plus | Token::Pipe | Token::Caret),
@@ -3969,25 +3975,26 @@ pub(super) fn size(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool) -> us
         }
         // (what's done to a number of 64 bits is as much as to one of 32: not the place its call names for what it gives, nor
         // the number made one of 64 bits)
-        if let Expr::Call { name, args } = e
+        if wide
+            && let Expr::Call { name, args } = e
             && name.starts_with("__sf_wide_")
             && (few_instructions(name) || name == "__sf_wide_from_u32")
         {
-            let of = args.iter().filter(|arg| !scratch(arg)).map(|arg| expr(arg, unused)).sum::<usize>();
+            let of = args.iter().filter(|arg| !scratch(arg)).map(|arg| expr(arg, unused, wide)).sum::<usize>();
             return if matches!(name.as_str(), "__sf_wide_from_int" | "__sf_wide_from_u32") { of } else { 1 + of };
         }
         if let Expr::Call { name, args } = e {
             let kept = args.iter().enumerate().filter(|(i, arg)| !(unused(name, *i) && harmless(arg)));
-            return 1 + kept.map(|(_, arg)| expr(arg, unused)).sum::<usize>();
+            return 1 + kept.map(|(_, arg)| expr(arg, unused, wide)).sum::<usize>();
         }
-        1 + children(e).into_iter().map(|c| expr(c, unused)).sum::<usize>()
+        1 + children(e).into_iter().map(|c| expr(c, unused, wide)).sum::<usize>()
     }
     let mut parts = 0;
-    top_exprs(nodes, &mut |e| parts += expr(e, unused));
+    top_exprs(nodes, &mut |e| parts += expr(e, unused, wide));
     // (a call that is a statement: `top_exprs` gives its arguments one by one)
     let mut skipped = 0;
     each_statement_call(nodes, &mut |name, args| {
-        skipped += args.iter().enumerate().filter(|(i, arg)| unused(name, *i) && harmless(arg)).map(|(_, arg)| expr(arg, unused)).sum::<usize>();
+        skipped += args.iter().enumerate().filter(|(i, arg)| unused(name, *i) && harmless(arg)).map(|(_, arg)| expr(arg, unused, wide)).sum::<usize>();
     });
     parts -= skipped.min(parts);
     fn statements(nodes: &[IRNode]) -> usize {
@@ -4336,6 +4343,17 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<Name, (
     let (hot, small) = sizes_in_place(nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if own(name))).count());
     // (the math functions made for both kinds of CPU: see `by_cpu`)
     let choices: HashSet<&str> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { name.strip_suffix(runtime::ANY) } else { None }).collect();
+    // (whether `name` is called from one place, in `main` or a function that is too)
+    let called_once = |name: &str| {
+        let mut at = name;
+        (0..8).any(|_| match callers.get(at).map(|c| &c[..]) {
+            Some([one]) => {
+                at = one;
+                at == "main"
+            }
+            _ => false,
+        })
+    };
     let inline = cg.parts(nodes, |cg, part| {
         let unused = |name: &str, i: usize| cg.unused_params.get(callee(cg, name)).is_some_and(|u| u.get(i) == Some(&true));
         let inline = part.iter().filter_map(|node| {
@@ -4358,10 +4376,11 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<Name, (
             if matches!(name.as_str(), "__sf_prod_error" | "__sf_muladd" | "__sf_nmuladd") && cg.opt != Opt::Os {
                 return Some((name.clone(), (node, true)));
             }
-            let size = size(body, &unused);
+            let size = parts_of(body, &unused, own(name));
             // (one with a big array of its own: every call of the function it's put in would make room for it, whether it comes
-            // there or not. SQLite's error log, 700 bytes for its text, stood in a search's code four times)
-            if own(name) && room(body) > ROOM && callers.iter().any(|c| *c != "main") {
+            // there or not. SQLite's error log, 700 bytes for its text, stood in a search's code four times. Not one that's
+            // called from a single place, as its caller is, and so on up to `main`: no more room is made for it than it makes itself)
+            if own(name) && room(body) > ROOM && !callers.iter().all(|c| *c == "main") && !called_once(name) {
                 return None;
             }
             // (a function of the runtime named `..._slow` is the path another rarely takes: it

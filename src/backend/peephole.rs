@@ -483,6 +483,16 @@ fn pairs<'a>(lines: Vec<Line<'a>>, wide: bool) -> Vec<Line<'a>> {
                 i += 2;
                 continue;
             }
+            // mov R, [rsp+n] / mov [rsp+n], R: what's there is there (two values that share a place in the frame); nor is it read if R
+            // gets something else next
+            if ma == "mov" && mb == "mov" && oa.len() == 2 && ob.len() == 2 && oa[0] == ob[1] && oa[1] == ob[0] && oa[1].contains("[rsp") && register(oa[0]) {
+                let other = lines.get(i + 2).and_then(parts).is_some_and(|(m, o)| m == "mov" && o.len() == 2 && o[0] == oa[0] && families(o[1]) & family(oa[0]) == 0);
+                if !other {
+                    out.push(lines[i].clone());
+                }
+                i += 2;
+                continue;
+            }
             // shl R, 32 / shr R, 32 (64 bits): the lower half of it alone, `mov eax, eax`; of what was copied to it just before,
             // `mov eax, ecx` in place of all three
             if ma == "shl" && mb == "shr" && oa.len() == 2 && ob.len() == 2 && oa[0] == ob[0] && oa[1] == "32" && ob[1] == "32"
@@ -1210,6 +1220,19 @@ mod tests {
         ] {
             assert_eq!(clean(&kept), kept);
         }
+    }
+
+    #[test]
+    fn load_then_store() {
+        let place = |r: &str| [format!("    mov {r}, dword ptr [rsp+8]"), format!("    mov dword ptr [rsp+8], {r}")];
+        let [load, store] = place("eax");
+        assert_eq!(clean(&[&load, &store]), vec![load.clone()]);
+        // (and where the register gets something else, neither is left)
+        assert_eq!(clean(&[&load, &store, "    mov eax, dword ptr [rsp+16]"]), vec!["    mov eax, dword ptr [rsp+16]"]);
+        let kept = [&load, "    mov dword ptr [rsp+12], eax"];
+        assert_eq!(clean(&kept), kept.to_vec());
+        let read = [load.as_str(), "    mov eax, dword ptr [rcx+rax*4]"];
+        assert_eq!(clean(&[&load, &store, read[1]]), read.to_vec());
     }
 
     #[test]

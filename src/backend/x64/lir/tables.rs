@@ -21,8 +21,9 @@ use super::*;
 
 /// The fewest numbers with a place of their own to go to that a table is made for.
 const FEWEST: usize = 6;
-/// The most entries a table has for each of them; and the most it has at all.
-const FOR_EACH: i64 = 6;
+/// The most entries a table has for each of them; and the most it has at all. (Four bytes each: with more, a game's dozen keys take
+/// four times what their tests do.)
+const FOR_EACH: i64 = 4;
 const MOST: i64 = 4096;
 /// The most tests looked at for one table.
 const TESTS: usize = 8192;
