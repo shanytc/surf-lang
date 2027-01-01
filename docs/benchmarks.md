@@ -1,181 +1,181 @@
 # Benchmarks
 
 Two comparisons, each made by a script in this repository, so you can repeat them on your own
-machine: Surf against [gcc, MSVC, Rust, FTLC, Zig and Blood](#surf-against-six-compilers), and
+machine: Surf against [gcc, g++, clang, MSVC, Rust, FTLC, Zig and Blood](#surf-against-eight-compilers), and
 [larger programs against gcc](#programs-written-twice-surf-and-gcc-compared) at every optimization level.
 
-## Surf against six compilers
+## Surf against eight compilers
 
 The [programs](../bench) are written in each language the way its programmers write it, do the same
 work and print the same. [`scripts/rivals.py`](../scripts/rivals.py) builds, runs and measures them;
 a compiler that isn't installed is left out. The best number of each row is in bold, whoever's it is.
 
 <!-- rivals:start -->
-Flags: Surf `-O2`, gcc `-O2`, MSVC `/O2`, Rust `2`, FTLC `-O3`, Zig `ReleaseFast`, Blood `--opt=2`, for the same kind of CPU (SSE2). Each number is the median of 5 runs on one core of the same machine (64-bit Windows); build times are the quickest of three clean builds (Zig and Blood: one). Rust+ is Rust with what a Rust programmer would change for speed.
+Flags: Surf `-O2`, gcc `-O2`, clang `-O2`, MSVC `/O2`, Rust `2`, FTLC `-O3`, Zig `ReleaseFast`, Blood `--opt=2`, each as it makes a program for any 64-bit CPU. SSE2+: the program runs on every 64-bit CPU, and looks as it runs whether it has more: Surf's loops then use AVX2, MSVC's SSE4.2, and its library AVX2. The other compilers' programs use SSE2 alone unless they're told of the CPU. Each number is the median of 7 runs on one core of the same machine (64-bit Windows); build times are the quickest of three clean builds (Zig and Blood: one). Rust+ is Rust with what a Rust programmer would change for speed.
 
 ### Speed: milliseconds a run takes
 
-| Program | Surf | gcc | MSVC | Rust | Rust+ | FTLC | Zig | Blood |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| [bytes](../bench/bytes) | **48** | 170 | 507 | 561 | 57 | 591 | 505 | 559 |
-| [bytes](../bench/bytes) (variation) | **48** | 184 | 346 | 670 | 69 | 519 | 341 | 671 |
-| [fib](../bench/fib) | **274** | 354 | 1,003 | 560 | 559 | 297 | 657 | 573 |
-| [fib](../bench/fib) (variation) | **75** | 100 | 154 | 140 | 140 | 82 | 168 | 156 |
-| [intmap](../bench/intmap) | **125** | 151 | 162 | 337 | 176 | 158 | 192 | 169 |
-| [intmap](../bench/intmap) (variation) | **123** | 147 | 151 | 298 | 172 | 170 | 192 | 144 |
-| [sort](../bench/sort) | **105** | 1,376 | 1,230 | 291 | 203 | 850 | 572 | 182 |
-| [sort](../bench/sort) (variation) | **59** | 771 | 732 | 249 | 199 | 347 | 399 | 132 |
-| [strings](../bench/strings) | **71** | 328 | 337 | 399 | 402 | 129 | 211 | 126 |
-| [strings](../bench/strings) (variation) | **83** | 712 | 632 | 353 | 366 | 138 | 237 | 204 |
-| [wordcount](../bench/wordcount) | **138** | 442 | 445 | 623 | 311 | 219 | 219 | 219 |
-| [wordcount](../bench/wordcount) (variation) | **298** | 965 | 1,014 | 1,799 | 1,036 | 733 | 740 | 1,236 |
-| [trees](../bench/trees) | **97** | 730 | 790 | 798 | 794 | 105 | 310 | 171 |
-| [trees](../bench/trees) (variation) | **153** | 1,485 | 1,385 | 1,506 | 1,510 | 224 | 516 | 580 |
-| [sieve](../bench/sieve) | **104** | 125 | 146 | 331 | 332 | 152 | 163 | 161 |
-| [sieve](../bench/sieve) (variation) | **281** | 300 | 326 | 569 | 585 | 336 | 357 | 357 |
-| [mandelbrot](../bench/mandelbrot) | **60** | 178 | 185 | 177 | 177 | 177 | 177 | 178 |
-| [mandelbrot](../bench/mandelbrot) (variation) | **99** | 250 | 260 | 250 | 246 | 251 | 247 | 248 |
-| [nbody](../bench/nbody) | **163** | 268 | 287 | 275 | 276 | 244 | 168 | 264 |
-| [nbody](../bench/nbody) (variation) | **174** | 267 | 290 | 277 | 277 | 239 | 181 | 269 |
-| [heapsort](../bench/heapsort) | **342** | 444 | 408 | 440 | 445 | 525 | 410 | 467 |
-| [heapsort](../bench/heapsort) (variation) | **192** | 303 | 288 | 304 | 302 | 206 | 286 | 332 |
-| [sum](../bench/sum) | **323** | 575 | 375 | 370 | 347 | 366 | 2,190 | 385 |
-| [sum](../bench/sum) (variation) | **703** | 1,168 | 853 | 837 | 816 | 816 | 2,250 | 867 |
-| [text](../bench/text) | **101** | 158 | 188 | 408 | 263 | 166 | 170 | 163 |
-| [text](../bench/text) (variation) | **166** | 182 | 194 | 181 | 179 | 190 | 193 | 183 |
-| [records](../bench/records) | **97** | 299 | 251 | 250 | 253 | 215 | 306 | 257 |
-| [records](../bench/records) (variation) | **43** | 106 | 105 | 105 | 106 | 82 | 103 | 105 |
-| [queues](../bench/queues) | **65** | 69 | 70 | 73 | 73 | 68 | 80 | 89 |
-| [queues](../bench/queues) (variation) | **27** | 29 | 35 | 40 | 41 | 37 | 109 | 98 |
-| [algorithms](../bench/algorithms) | **267** | 860 | 957 | 530 | 394 | 599 | 697 | 976 |
-| [algorithms](../bench/algorithms) (variation) | **43** | 150 | 145 | 92 | 88 | 142 | 200 | 67 |
-| [random](../bench/random) | **229** | 409 | 497 | 346 | 275 | 437 | 347 | 475 |
-| [random](../bench/random) (variation) | **72** | 167 | 181 | 117 | 94 | 162 | 127 | 123 |
-| [hello](../bench/hello) | **8** | **8** | **8** | 9 | 9 | **8** | **8** | 9 |
-| [hello](../bench/hello) (variation) | **7** | 8 | 8 | 9 | 9 | 8 | 8 | 9 |
+| Program | Surf | gcc | g++ | clang | MSVC | Rust | Rust+ | FTLC | Zig | Blood |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [bytes](../bench/bytes) | **27** | 178 | 188 | 184 | 526 | 588 | 60 | 620 | 524 | 588 |
+| [bytes](../bench/bytes) (variation) | **27** | 187 | 196 | 237 | 348 | 682 | 70 | 524 | 347 | 683 |
+| [fib](../bench/fib) | **259** | 357 | 379 | 630 | 1,012 | 562 | 582 | 297 | 658 | 573 |
+| [fib](../bench/fib) (variation) | **71** | 100 | 105 | 162 | 153 | 139 | 141 | 83 | 166 | 157 |
+| [intmap](../bench/intmap) | **111** | 149 | 178 | 212 | 157 | 296 | 167 | 165 | 195 | 154 |
+| [intmap](../bench/intmap) (variation) | **109** | 149 | 202 | 211 | 156 | 319 | 173 | 155 | 190 | 153 |
+| [sort](../bench/sort) | **106** | 1,400 | 1,500 | 1,385 | 1,229 | 290 | 197 | 854 | 570 | 178 |
+| [sort](../bench/sort) (variation) | **60** | 779 | 832 | 754 | 738 | 252 | 200 | 358 | 401 | 134 |
+| [strings](../bench/strings) | **69** | 340 | 357 | 374 | 332 | 407 | 401 | 126 | 213 | 136 |
+| [strings](../bench/strings) (variation) | **81** | 719 | 766 | 728 | 635 | 346 | 345 | 132 | 237 | 207 |
+| [wordcount](../bench/wordcount) | **132** | 435 | 479 | 487 | 446 | 626 | 314 | 228 | 217 | 220 |
+| [wordcount](../bench/wordcount) (variation) | **298** | 976 | 1,147 | 1,074 | 1,030 | 1,871 | 984 | 722 | 756 | 1,234 |
+| [trees](../bench/trees) | **96** | 726 | 789 | 809 | 779 | 793 | 809 | 104 | 308 | 170 |
+| [trees](../bench/trees) (variation) | **154** | 1,295 | 1,424 | 1,577 | 1,396 | 1,499 | 1,499 | 216 | 512 | 588 |
+| [sieve](../bench/sieve) | **50** | 125 | 133 | 155 | 147 | 337 | 329 | 155 | 161 | 181 |
+| [sieve](../bench/sieve) (variation) | **67** | 319 | 364 | 400 | 341 | 576 | 600 | 360 | 365 | 368 |
+| [mandelbrot](../bench/mandelbrot) | **60** | 177 | 187 | 188 | 187 | 178 | 178 | 179 | 177 | 178 |
+| [mandelbrot](../bench/mandelbrot) (variation) | **100** | 252 | 267 | 262 | 262 | 248 | 248 | 250 | 247 | 248 |
+| [nbody](../bench/nbody) | **161** | 268 | 283 | 274 | 289 | 276 | 276 | 247 | 169 | 265 |
+| [nbody](../bench/nbody) (variation) | **172** | 269 | 303 | 297 | 293 | 279 | 278 | 241 | 180 | 269 |
+| [heapsort](../bench/heapsort) | **322** | 443 | 474 | 451 | 429 | 452 | 449 | 507 | 413 | 470 |
+| [heapsort](../bench/heapsort) (variation) | **190** | 310 | 317 | 309 | 285 | 305 | 302 | 211 | 285 | 331 |
+| [sum](../bench/sum) | **292** | 575 | 607 | 417 | 372 | 369 | 351 | 387 | 2,224 | 391 |
+| [sum](../bench/sum) (variation) | **640** | 1,176 | 1,254 | 935 | 849 | 838 | 836 | 830 | 2,259 | 867 |
+| [text](../bench/text) | **103** | 158 | 173 | 181 | 188 | 402 | 256 | 166 | 168 | 163 |
+| [text](../bench/text) (variation) | **146** | 184 | 204 | 204 | 198 | 179 | 180 | 193 | 192 | 185 |
+| [records](../bench/records) | **84** | 261 | 271 | 276 | 284 | 296 | 259 | 190 | 335 | 283 |
+| [records](../bench/records) (variation) | **46** | 105 | 109 | 104 | 102 | 109 | 103 | 81 | 101 | 102 |
+| [queues](../bench/queues) | **63** | 67 | 71 | 69 | 69 | 72 | 73 | 68 | 79 | 88 |
+| [queues](../bench/queues) (variation) | **27** | 29 | 31 | 31 | 36 | 41 | 41 | 37 | 111 | 100 |
+| [algorithms](../bench/algorithms) | **264** | 876 | 884 | 867 | 958 | 443 | 393 | 600 | 688 | 977 |
+| [algorithms](../bench/algorithms) (variation) | **41** | 148 | 152 | 143 | 144 | 90 | 89 | 143 | 202 | 71 |
+| [random](../bench/random) | **201** | 410 | 436 | 472 | 497 | 347 | 278 | 437 | 342 | 476 |
+| [random](../bench/random) (variation) | **67** | 163 | 176 | 175 | 182 | 123 | 95 | 169 | 129 | 125 |
+| [hello](../bench/hello) | **7.7** | 10 | 11 | 12 | 10 | 10 | 10 | 9.0 | 9.0 | 10 |
+| [hello](../bench/hello) (variation) | **7.6** | 9.0 | 9.3 | 9.2 | 8.0 | 9.0 | 9.0 | 8.0 | 8.0 | 9.0 |
 
 ### Memory: the most a run holds at once, MB
 
-| Program | Surf | gcc | MSVC | Rust | Rust+ | FTLC | Zig | Blood |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| [bytes](../bench/bytes) | **4.6** | 5.6 | 5.3 | 5.5 | 5.3 | 4.8 | 5.0 | 5.5 |
-| [bytes](../bench/bytes) (variation) | **4.6** | 5.6 | 5.3 | 5.5 | 5.3 | 4.8 | 5.0 | 5.5 |
-| [fib](../bench/fib) | **3.6** | 4.6 | 4.3 | 4.7 | 4.7 | 3.8 | 4.0 | 4.7 |
-| [fib](../bench/fib) (variation) | **3.7** | 4.7 | 4.5 | 4.9 | 4.9 | 3.8 | 4.3 | 4.9 |
-| [intmap](../bench/intmap) | **32.2** | 55.5 | 55.2 | 58.9 | 58.8 | 69.7 | 57.5 | 39.1 |
-| [intmap](../bench/intmap) (variation) | **32.3** | 55.5 | 55.2 | 58.9 | 58.8 | 69.7 | 57.5 | 39.1 |
-| [sort](../bench/sort) | **83.9** | 139.4 | 139.2 | 139.5 | 139.5 | 165.8 | 162.5 | 165.2 |
-| [sort](../bench/sort) (variation) | **84.5** | 139.4 | 139.2 | 139.5 | 139.5 | 165.8 | 162.5 | 165.2 |
-| [strings](../bench/strings) | **37.5** | 124.6 | 124.3 | 169.2 | 169.2 | 78.9 | 117.0 | 106.3 |
-| [strings](../bench/strings) (variation) | **102.8** | 173.3 | 172.9 | 269.4 | 269.4 | 127.0 | 155.3 | 275.0 |
-| [wordcount](../bench/wordcount) | **50.5** | 72.4 | 72.1 | 72.6 | 72.4 | 81.3 | 71.9 | 72.4 |
-| [wordcount](../bench/wordcount) (variation) | **95.4** | 144.2 | 144.1 | 186.3 | 147.7 | 159.6 | 133.4 | 158.5 |
-| [trees](../bench/trees) | **5.8** | 8.5 | 8.3 | 8.6 | 8.6 | 6.9 | 6.1 | 6.5 |
-| [trees](../bench/trees) (variation) | **39.4** | 76.7 | 76.4 | 76.6 | 76.6 | 40.4 | 39.6 | 52.2 |
-| [sieve](../bench/sieve) | **8.7** | 9.2 | 8.9 | 9.2 | 9.2 | 9.8 | 9.0 | 9.2 |
-| [sieve](../bench/sieve) (variation) | **53.7** | 54.2 | 53.9 | 54.2 | 54.2 | 54.6 | 54.0 | 54.2 |
-| [mandelbrot](../bench/mandelbrot) | **3.6** | 4.6 | 4.3 | 4.7 | 4.7 | 3.8 | 4.0 | 4.7 |
-| [mandelbrot](../bench/mandelbrot) (variation) | **3.6** | 4.6 | 4.3 | 4.7 | 4.7 | 3.8 | 4.0 | 4.7 |
-| [nbody](../bench/nbody) | **3.7** | 4.7 | 4.3 | 4.7 | 4.7 | 4.7 | 4.1 | 4.7 |
-| [nbody](../bench/nbody) (variation) | **3.6** | 4.7 | 4.4 | 4.7 | 4.7 | 4.7 | 4.1 | 4.7 |
-| [heapsort](../bench/heapsort) | **35.7** | 36.2 | 35.9 | 38.8 | 38.8 | 36.7 | 51.0 | 38.9 |
-| [heapsort](../bench/heapsort) (variation) | **5.3** | 5.8 | 5.5 | 7.4 | 7.4 | 6.3 | 7.7 | 7.4 |
-| [sum](../bench/sum) | **4.1** | 4.8 | 4.5 | 5.2 | 5.2 | 5.2 | 4.8 | 5.3 |
-| [sum](../bench/sum) (variation) | **4.5** | 5.2 | 4.9 | 6.1 | 6.1 | 5.6 | 5.3 | 6.0 |
-| [text](../bench/text) | **87.0** | 139.4 | 139.2 | 139.5 | 139.5 | 156.4 | 114.4 | 139.5 |
-| [text](../bench/text) (variation) | **64.5** | 72.3 | 72.1 | 72.4 | 72.4 | 81.3 | 103.2 | 72.4 |
-| [records](../bench/records) | **147.7** | 156.4 | 156.1 | 156.4 | 156.4 | 175.3 | 266.6 | 156.3 |
-| [records](../bench/records) (variation) | **10.9** | 14.8 | 14.6 | 14.8 | 14.9 | 16.0 | 14.3 | 14.7 |
-| [queues](../bench/queues) | **27.6** | 28.2 | 27.9 | 28.2 | 28.2 | 28.7 | 28.0 | 38.7 |
-| [queues](../bench/queues) (variation) | **3.7** | 4.6 | 4.3 | 4.7 | 4.7 | 4.7 | 4.1 | 4.7 |
-| [algorithms](../bench/algorithms) | **79.8** | 113.6 | 111.9 | 112.3 | 112.3 | 124.9 | 112.0 | 80.2 |
-| [algorithms](../bench/algorithms) (variation) | **36.0** | 53.5 | 51.9 | 52.2 | 52.2 | 68.7 | **36.0** | 84.2 |
-| [random](../bench/random) | **7.7** | 9.6 | 7.9 | 8.3 | 8.3 | 8.8 | 8.0 | 8.2 |
-| [random](../bench/random) (variation) | **19.8** | 21.6 | 20.0 | 20.3 | 20.3 | 20.7 | 20.0 | 20.2 |
-| [hello](../bench/hello) | **3.6** | 4.6 | 4.3 | 4.7 | 4.7 | 3.8 | 4.0 | 4.6 |
-| [hello](../bench/hello) (variation) | **3.6** | 4.6 | 4.3 | 4.7 | 4.7 | 3.8 | 4.0 | 4.6 |
+| Program | Surf | gcc | g++ | clang | MSVC | Rust | Rust+ | FTLC | Zig | Blood |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [bytes](../bench/bytes) | **4.6** | 5.6 | 5.6 | 5.3 | 5.3 | 5.5 | 5.3 | 4.8 | 5.0 | 5.5 |
+| [bytes](../bench/bytes) (variation) | **4.6** | 5.6 | 5.6 | 5.3 | 5.3 | 5.5 | 5.3 | 4.8 | 5.0 | 5.5 |
+| [fib](../bench/fib) | **3.6** | 4.6 | 4.6 | 4.3 | 4.3 | 4.7 | 4.7 | 3.8 | 4.0 | 4.7 |
+| [fib](../bench/fib) (variation) | **3.7** | 4.7 | 4.7 | 4.5 | 4.5 | 4.9 | 4.9 | 3.8 | 4.3 | 4.9 |
+| [intmap](../bench/intmap) | **32.2** | 55.5 | 55.5 | 55.2 | 55.2 | 58.9 | 58.8 | 69.7 | 57.5 | 39.1 |
+| [intmap](../bench/intmap) (variation) | **32.2** | 55.5 | 55.5 | 55.2 | 55.2 | 58.9 | 58.8 | 69.7 | 57.5 | 39.1 |
+| [sort](../bench/sort) | **83.9** | 139.4 | 139.4 | 139.2 | 139.2 | 139.5 | 139.5 | 165.8 | 162.5 | 165.2 |
+| [sort](../bench/sort) (variation) | **84.5** | 139.4 | 139.4 | 139.2 | 139.2 | 139.5 | 139.5 | 165.8 | 162.5 | 165.2 |
+| [strings](../bench/strings) | **37.5** | 124.5 | 124.5 | 124.3 | 124.3 | 169.2 | 169.2 | 78.9 | 117.0 | 106.3 |
+| [strings](../bench/strings) (variation) | **102.8** | 173.2 | 173.2 | 172.9 | 172.9 | 269.4 | 269.4 | 127.0 | 155.3 | 275.1 |
+| [wordcount](../bench/wordcount) | **50.4** | 72.3 | 72.3 | 72.1 | 72.1 | 72.6 | 72.4 | 81.3 | 71.9 | 72.4 |
+| [wordcount](../bench/wordcount) (variation) | **95.4** | 144.2 | 144.2 | 144.1 | 144.1 | 186.3 | 147.5 | 159.6 | 133.4 | 158.5 |
+| [trees](../bench/trees) | **5.8** | 8.5 | 8.5 | 8.2 | 8.3 | 8.6 | 8.6 | 6.9 | 6.1 | 6.5 |
+| [trees](../bench/trees) (variation) | **39.4** | 76.7 | 76.7 | 76.4 | 76.4 | 76.6 | 76.6 | 40.4 | 39.6 | 52.2 |
+| [sieve](../bench/sieve) | **8.7** | 9.2 | 9.2 | 8.9 | 8.9 | 9.2 | 9.2 | 9.8 | 9.0 | 9.2 |
+| [sieve](../bench/sieve) (variation) | **53.7** | 54.2 | 54.2 | 53.9 | 53.9 | 54.2 | 54.2 | 54.6 | 54.0 | 54.2 |
+| [mandelbrot](../bench/mandelbrot) | **3.6** | 4.6 | 4.6 | 4.3 | 4.3 | 4.7 | 4.7 | 3.8 | 4.0 | 4.7 |
+| [mandelbrot](../bench/mandelbrot) (variation) | **3.6** | 4.6 | 4.6 | 4.3 | 4.3 | 4.7 | 4.7 | 3.8 | 4.0 | 4.7 |
+| [nbody](../bench/nbody) | **3.7** | 4.7 | 4.7 | 4.3 | 4.3 | 4.7 | 4.7 | 4.7 | 4.1 | 4.7 |
+| [nbody](../bench/nbody) (variation) | **3.7** | 4.7 | 4.7 | 4.3 | 4.3 | 4.7 | 4.7 | 4.7 | 4.1 | 4.7 |
+| [heapsort](../bench/heapsort) | **35.7** | 36.2 | 36.2 | 35.9 | 35.9 | 38.8 | 38.9 | 36.7 | 51.0 | 38.9 |
+| [heapsort](../bench/heapsort) (variation) | **5.3** | 5.8 | 5.8 | 5.5 | 5.5 | 7.4 | 7.4 | 6.3 | 7.7 | 7.4 |
+| [sum](../bench/sum) | **4.1** | 4.8 | 4.8 | 4.6 | 4.5 | 5.2 | 5.2 | 5.2 | 4.8 | 5.3 |
+| [sum](../bench/sum) (variation) | **4.5** | 5.2 | 5.2 | 5.0 | 4.9 | 6.1 | 6.1 | 5.6 | 5.3 | 6.0 |
+| [text](../bench/text) | **86.9** | 139.4 | 139.5 | 139.2 | 139.2 | 139.5 | 139.5 | 156.4 | 114.4 | 139.5 |
+| [text](../bench/text) (variation) | **64.5** | 72.3 | 72.3 | 72.1 | 72.1 | 72.4 | 72.4 | 81.3 | 103.2 | 72.4 |
+| [records](../bench/records) | **147.7** | 156.3 | 156.4 | 156.1 | 156.1 | 156.4 | 156.4 | 175.3 | 266.6 | 156.3 |
+| [records](../bench/records) (variation) | **10.9** | 14.8 | 14.8 | 14.6 | 14.5 | 14.9 | 14.9 | 16.0 | 14.3 | 14.7 |
+| [queues](../bench/queues) | **27.6** | 28.2 | 28.2 | 27.9 | 27.9 | 28.2 | 28.2 | 28.7 | 28.0 | 38.7 |
+| [queues](../bench/queues) (variation) | **3.7** | 4.6 | 4.6 | 4.3 | 4.3 | 4.7 | 4.7 | 4.7 | 4.1 | 4.7 |
+| [algorithms](../bench/algorithms) | **79.8** | 113.6 | 113.6 | 111.9 | 111.9 | 112.3 | 112.3 | 124.9 | 112.0 | 80.2 |
+| [algorithms](../bench/algorithms) (variation) | **36.0** | 53.5 | 53.5 | 51.9 | 51.9 | 52.2 | 52.2 | 68.7 | **36.0** | 84.2 |
+| [random](../bench/random) | **7.7** | 9.6 | 9.6 | 7.9 | 7.9 | 8.3 | 8.3 | 8.8 | 8.0 | 8.2 |
+| [random](../bench/random) (variation) | **19.8** | 21.6 | 21.6 | 20.0 | 20.0 | 20.3 | 20.3 | 20.7 | 20.0 | 20.2 |
+| [hello](../bench/hello) | **3.6** | 4.6 | 4.6 | 4.3 | 4.3 | 4.7 | 4.7 | 3.8 | 4.0 | 4.6 |
+| [hello](../bench/hello) (variation) | **3.6** | 4.6 | 4.6 | 4.3 | 4.3 | 4.7 | 4.7 | 3.8 | 4.0 | 4.6 |
 
 ### File size: the program's file, KB
 
-| Program | Surf | gcc | MSVC | Rust | Rust+ | FTLC | Zig | Blood |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| [bytes](../bench/bytes) | **4** | 18 | 141 | 131 | 132 | 17 | 583 | 111 |
-| [bytes](../bench/bytes) (variation) | **4** | 18 | 140 | 131 | 132 | 17 | 583 | 111 |
-| [fib](../bench/fib) | **2** | 18 | 140 | 131 | 131 | 18 | 582 | 113 |
-| [fib](../bench/fib) (variation) | **4** | 18 | 140 | 131 | 131 | 18 | 582 | 113 |
-| [intmap](../bench/intmap) | **7** | 18 | 141 | 134 | 133 | 34 | 585 | 122 |
-| [intmap](../bench/intmap) (variation) | **7** | 18 | 141 | 134 | 133 | 34 | 585 | 122 |
-| [sort](../bench/sort) | **10** | 18 | 141 | 138 | 135 | 38 | 592 | 150 |
-| [sort](../bench/sort) (variation) | **10** | 18 | 141 | 138 | 136 | 38 | 592 | 150 |
-| [strings](../bench/strings) | **7** | 18 | 144 | 132 | 132 | 63 | 587 | 112 |
-| [strings](../bench/strings) (variation) | **7** | 18 | 144 | 132 | 132 | 63 | 587 | 112 |
-| [wordcount](../bench/wordcount) | **15** | 19 | 145 | 138 | 136 | 40 | 593 | 131 |
-| [wordcount](../bench/wordcount) (variation) | **15** | 19 | 145 | 138 | 136 | 40 | 593 | 131 |
-| [trees](../bench/trees) | **6** | 23 | 141 | 132 | 132 | 34 | 583 | 113 |
-| [trees](../bench/trees) (variation) | **6** | 20 | 141 | 132 | 132 | 35 | 584 | 113 |
-| [sieve](../bench/sieve) | **6** | 18 | 141 | 131 | 131 | 33 | 583 | 112 |
-| [sieve](../bench/sieve) (variation) | **6** | 18 | 141 | 132 | 132 | 33 | 583 | 113 |
-| [mandelbrot](../bench/mandelbrot) | **3** | 18 | 141 | 131 | 131 | 17 | 583 | 111 |
-| [mandelbrot](../bench/mandelbrot) (variation) | **3** | 18 | 141 | 131 | 131 | 17 | 583 | 111 |
-| [nbody](../bench/nbody) | **10** | 19 | 144 | 156 | 156 | 43 | 603 | 129 |
-| [nbody](../bench/nbody) (variation) | **10** | 19 | 144 | 156 | 156 | 44 | 603 | 130 |
-| [heapsort](../bench/heapsort) | **8** | 18 | 141 | 132 | 132 | 33 | 583 | 111 |
-| [heapsort](../bench/heapsort) (variation) | **7** | 18 | 141 | 132 | 132 | 33 | 583 | 111 |
-| [sum](../bench/sum) | **7** | 17 | 141 | 131 | 131 | 33 | 583 | 110 |
-| [sum](../bench/sum) (variation) | **6** | 17 | 141 | 131 | 131 | 33 | 583 | 110 |
-| [text](../bench/text) | **9** | 19 | 142 | 133 | 132 | 41 | 588 | 121 |
-| [text](../bench/text) (variation) | **7** | 18 | 141 | 132 | 132 | 36 | 584 | 114 |
-| [records](../bench/records) | **8** | 18 | 141 | 132 | 132 | 36 | 584 | 114 |
-| [records](../bench/records) (variation) | **8** | 18 | 141 | 132 | 132 | 36 | 584 | 114 |
-| [queues](../bench/queues) | **10** | 19 | 143 | 134 | 134 | 35 | 584 | 116 |
-| [queues](../bench/queues) (variation) | **6** | 18 | 141 | 131 | 131 | 33 | 583 | 114 |
-| [algorithms](../bench/algorithms) | **29** | 53 | 172 | 155 | 148 | 49 | 604 | 160 |
-| [algorithms](../bench/algorithms) (variation) | **11** | 51 | 167 | 138 | 138 | 36 | 603 | 143 |
-| [random](../bench/random) | **9** | 46 | 149 | 137 | 137 | 38 | 591 | 117 |
-| [random](../bench/random) (variation) | **11** | 46 | 160 | 135 | 135 | 37 | 586 | 115 |
-| [hello](../bench/hello) | **2** | 17 | 111 | 130 | 130 | 16 | 582 | 101 |
-| [hello](../bench/hello) (variation) | **2** | 17 | 111 | 130 | 130 | 16 | 582 | 101 |
+| Program | Surf | gcc | g++ | clang | MSVC | Rust | Rust+ | FTLC | Zig | Blood |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [bytes](../bench/bytes) | **3.1** | 18 | 18 | 141 | 141 | 131 | 132 | 17 | 583 | 111 |
+| [bytes](../bench/bytes) (variation) | **3.1** | 18 | 18 | 141 | 140 | 131 | 132 | 17 | 583 | 111 |
+| [fib](../bench/fib) | **2.0** | 18 | 18 | 140 | 140 | 131 | 131 | 18 | 582 | 113 |
+| [fib](../bench/fib) (variation) | **2.0** | 18 | 18 | 140 | 140 | 131 | 131 | 18 | 582 | 113 |
+| [intmap](../bench/intmap) | **7.7** | 18 | 18 | 141 | 141 | 134 | 133 | 34 | 585 | 122 |
+| [intmap](../bench/intmap) (variation) | **7.7** | 18 | 18 | 141 | 141 | 134 | 133 | 34 | 585 | 122 |
+| [sort](../bench/sort) | **9.2** | 18 | 18 | 141 | 141 | 138 | 135 | 38 | 592 | 150 |
+| [sort](../bench/sort) (variation) | **9.2** | 18 | 18 | 141 | 141 | 138 | 136 | 38 | 592 | 150 |
+| [strings](../bench/strings) | **6.1** | 18 | 18 | 144 | 144 | 132 | 132 | 63 | 587 | 112 |
+| [strings](../bench/strings) (variation) | **6.1** | 18 | 18 | 144 | 144 | 132 | 132 | 63 | 587 | 112 |
+| [wordcount](../bench/wordcount) | **13** | 19 | 19 | 145 | 145 | 138 | 136 | 40 | 593 | 131 |
+| [wordcount](../bench/wordcount) (variation) | **13** | 19 | 19 | 145 | 145 | 138 | 136 | 40 | 593 | 131 |
+| [trees](../bench/trees) | **5.1** | 23 | 23 | 141 | 141 | 132 | 132 | 34 | 583 | 113 |
+| [trees](../bench/trees) (variation) | **5.6** | 20 | 20 | 141 | 141 | 132 | 132 | 35 | 584 | 113 |
+| [sieve](../bench/sieve) | **7.2** | 18 | 18 | 141 | 141 | 131 | 131 | 33 | 583 | 112 |
+| [sieve](../bench/sieve) (variation) | **7.2** | 18 | 18 | 141 | 141 | 132 | 132 | 33 | 583 | 113 |
+| [mandelbrot](../bench/mandelbrot) | **3.1** | 18 | 18 | 141 | 141 | 131 | 131 | 17 | 583 | 111 |
+| [mandelbrot](../bench/mandelbrot) (variation) | **3.1** | 18 | 18 | 141 | 141 | 131 | 131 | 17 | 583 | 111 |
+| [nbody](../bench/nbody) | **11** | 19 | 19 | 142 | 144 | 156 | 156 | 43 | 603 | 129 |
+| [nbody](../bench/nbody) (variation) | **11** | 19 | 19 | 143 | 144 | 156 | 156 | 44 | 603 | 130 |
+| [heapsort](../bench/heapsort) | **6.1** | 18 | 18 | 141 | 141 | 132 | 132 | 33 | 583 | 111 |
+| [heapsort](../bench/heapsort) (variation) | **6.7** | 18 | 18 | 141 | 141 | 132 | 132 | 33 | 583 | 111 |
+| [sum](../bench/sum) | **6.1** | 17 | 17 | 141 | 141 | 131 | 131 | 33 | 583 | 110 |
+| [sum](../bench/sum) (variation) | **5.6** | 17 | 17 | 141 | 141 | 131 | 131 | 33 | 583 | 110 |
+| [text](../bench/text) | **8.2** | 19 | 19 | 141 | 142 | 133 | 132 | 41 | 588 | 121 |
+| [text](../bench/text) (variation) | **7.7** | 18 | 18 | 141 | 141 | 132 | 132 | 36 | 584 | 114 |
+| [records](../bench/records) | **6.1** | 18 | 18 | 141 | 141 | 132 | 132 | 36 | 584 | 114 |
+| [records](../bench/records) (variation) | **6.1** | 18 | 18 | 141 | 141 | 132 | 132 | 36 | 584 | 114 |
+| [queues](../bench/queues) | **8.2** | 19 | 19 | 142 | 143 | 134 | 134 | 35 | 584 | 116 |
+| [queues](../bench/queues) (variation) | **5.1** | 18 | 18 | 141 | 141 | 131 | 131 | 33 | 583 | 114 |
+| [algorithms](../bench/algorithms) | **20** | 53 | 53 | 163 | 172 | 155 | 148 | 49 | 604 | 160 |
+| [algorithms](../bench/algorithms) (variation) | **10** | 51 | 51 | 159 | 167 | 138 | 138 | 36 | 603 | 143 |
+| [random](../bench/random) | **10** | 46 | 46 | 145 | 149 | 137 | 137 | 38 | 591 | 117 |
+| [random](../bench/random) (variation) | **11** | 46 | 46 | 146 | 160 | 135 | 135 | 37 | 586 | 115 |
+| [hello](../bench/hello) | **1.5** | 17 | 17 | 111 | 111 | 130 | 130 | 16 | 582 | 101 |
+| [hello](../bench/hello) (variation) | **1.5** | 17 | 17 | 111 | 111 | 130 | 130 | 16 | 582 | 101 |
 
 ### Build time: milliseconds to compile it
 
-| Program | Surf | gcc | MSVC | Rust | Rust+ | FTLC | Zig | Blood |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| [bytes](../bench/bytes) | **21** | 164 | 131 | 1,630 | 1,438 | 25 | 3,156 | 801 |
-| [bytes](../bench/bytes) (variation) | **19** | 167 | 128 | 1,669 | 1,520 | 23 | 3,022 | 838 |
-| [fib](../bench/fib) | **18** | 183 | 121 | 1,007 | 967 | 23 | 3,137 | 809 |
-| [fib](../bench/fib) (variation) | **17** | 170 | 125 | 839 | 865 | 23 | 3,018 | 836 |
-| [intmap](../bench/intmap) | 49 | 184 | 128 | 1,328 | 1,214 | **20** | 3,278 | 891 |
-| [intmap](../bench/intmap) (variation) | 34 | 173 | 130 | 1,318 | 1,202 | **22** | 3,167 | 865 |
-| [sort](../bench/sort) | 47 | 165 | 130 | 605 | 629 | **21** | 3,526 | 971 |
-| [sort](../bench/sort) (variation) | 53 | 165 | 126 | 753 | 767 | **23** | 3,468 | 991 |
-| [strings](../bench/strings) | 32 | 174 | 144 | 311 | 297 | **28** | 3,103 | 991 |
-| [strings](../bench/strings) (variation) | 31 | 170 | 127 | 355 | 330 | **27** | 3,091 | 986 |
-| [wordcount](../bench/wordcount) | 56 | 197 | 139 | 521 | 501 | **22** | 3,354 | 943 |
-| [wordcount](../bench/wordcount) (variation) | 56 | 196 | 145 | 537 | 510 | **22** | 3,395 | 920 |
-| [trees](../bench/trees) | **20** | 229 | 132 | 223 | 210 | 21 | 3,003 | 922 |
-| [trees](../bench/trees) (variation) | **20** | 200 | 121 | 203 | 205 | 21 | 3,066 | 814 |
-| [sieve](../bench/sieve) | 27 | 173 | 128 | 1,101 | 1,091 | **20** | 3,041 | 874 |
-| [sieve](../bench/sieve) (variation) | 27 | 168 | 126 | 1,110 | 1,087 | **21** | 3,029 | 865 |
-| [mandelbrot](../bench/mandelbrot) | **22** | 180 | 132 | 4,397 | 4,481 | 23 | 3,048 | 873 |
-| [mandelbrot](../bench/mandelbrot) (variation) | **21** | 154 | 124 | 4,757 | 4,664 | 25 | 3,104 | 799 |
-| [nbody](../bench/nbody) | 33 | 181 | 178 | 213 | 215 | **24** | 3,334 | 831 |
-| [nbody](../bench/nbody) (variation) | 33 | 183 | 146 | 226 | 243 | **24** | 3,303 | 916 |
-| [heapsort](../bench/heapsort) | 30 | 165 | 125 | 548 | 529 | **20** | 3,156 | 883 |
-| [heapsort](../bench/heapsort) (variation) | 31 | 167 | 125 | 1,209 | 1,180 | **21** | 3,179 | 838 |
-| [sum](../bench/sum) | 26 | 162 | 123 | 1,472 | 1,468 | **22** | 3,065 | 883 |
-| [sum](../bench/sum) (variation) | 26 | 157 | 124 | 1,478 | 1,464 | **20** | 3,148 | 862 |
-| [text](../bench/text) | 29 | 185 | 138 | 264 | 371 | **22** | 3,097 | 939 |
-| [text](../bench/text) (variation) | 24 | 168 | 123 | 1,133 | 1,083 | **22** | 3,233 | 894 |
-| [records](../bench/records) | 43 | 172 | 138 | 321 | 319 | **31** | 3,121 | 962 |
-| [records](../bench/records) (variation) | 42 | 175 | 180 | 1,304 | 1,245 | **22** | 3,226 | 882 |
-| [queues](../bench/queues) | 41 | 208 | 143 | 1,283 | 1,230 | **21** | 3,123 | 883 |
-| [queues](../bench/queues) (variation) | 35 | 167 | 133 | 1,189 | 1,199 | **21** | 3,104 | 879 |
-| [algorithms](../bench/algorithms) | 115 | 687 | 600 | 1,411 | 1,488 | **30** | 3,731 | 1,078 |
-| [algorithms](../bench/algorithms) (variation) | 102 | 576 | 557 | 969 | 1,001 | **27** | 3,513 | 1,100 |
-| [random](../bench/random) | 75 | 581 | 751 | 1,771 | 1,714 | **24** | 3,264 | 887 |
-| [random](../bench/random) (variation) | 74 | 591 | 760 | 1,373 | 1,383 | **32** | 3,152 | 879 |
-| [hello](../bench/hello) | **19** | 158 | 114 | 161 | 161 | 22 | 3,065 | 907 |
-| [hello](../bench/hello) (variation) | **16** | 150 | 110 | 160 | 167 | 26 | 3,077 | 792 |
+| Program | Surf | gcc | g++ | clang | MSVC | Rust | Rust+ | FTLC | Zig | Blood |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [bytes](../bench/bytes) | **14** | 168 | 208 | 300 | 146 | 1,669 | 1,467 | 25 | 3,186 | 1,023 |
+| [bytes](../bench/bytes) (variation) | **14** | 174 | 194 | 155 | 134 | 1,692 | 1,563 | 25 | 3,126 | 832 |
+| [fib](../bench/fib) | **14** | 180 | 207 | 142 | 129 | 987 | 987 | 26 | 3,102 | 874 |
+| [fib](../bench/fib) (variation) | **14** | 182 | 194 | 151 | 176 | 851 | 865 | 24 | 3,008 | 923 |
+| [intmap](../bench/intmap) | **20** | 181 | 221 | 173 | 129 | 1,341 | 1,204 | 22 | 3,201 | 994 |
+| [intmap](../bench/intmap) (variation) | **19** | 174 | 222 | 190 | 138 | 1,319 | 1,192 | 22 | 3,260 | 843 |
+| [sort](../bench/sort) | **18** | 188 | 209 | 153 | 123 | 627 | 632 | 22 | 3,482 | 1,082 |
+| [sort](../bench/sort) (variation) | **16** | 185 | 233 | 184 | 128 | 770 | 767 | 22 | 3,470 | 1,068 |
+| [strings](../bench/strings) | **18** | 171 | 208 | 161 | 167 | 290 | 292 | 28 | 3,243 | 891 |
+| [strings](../bench/strings) (variation) | **17** | 176 | 228 | 158 | 129 | 343 | 331 | 27 | 3,219 | 829 |
+| [wordcount](../bench/wordcount) | **22** | 231 | 234 | 181 | 147 | 543 | 500 | **22** | 3,268 | 1,133 |
+| [wordcount](../bench/wordcount) (variation) | **23** | 197 | 259 | 183 | 142 | 532 | 514 | **23** | 3,413 | 916 |
+| [trees](../bench/trees) | **14** | 226 | 262 | 149 | 123 | 204 | 202 | 23 | 3,126 | 874 |
+| [trees](../bench/trees) (variation) | **14** | 202 | 242 | 149 | 123 | 218 | 206 | 22 | 3,020 | 829 |
+| [sieve](../bench/sieve) | **17** | 175 | 211 | 159 | 126 | 1,089 | 1,084 | 21 | 3,133 | 849 |
+| [sieve](../bench/sieve) (variation) | **17** | 169 | 201 | 153 | 125 | 1,102 | 1,090 | 21 | 3,159 | 852 |
+| [mandelbrot](../bench/mandelbrot) | **16** | 152 | 175 | 140 | 138 | 4,402 | 4,383 | 23 | 3,139 | 881 |
+| [mandelbrot](../bench/mandelbrot) (variation) | **14** | 156 | 171 | 132 | 121 | 4,694 | 4,672 | 23 | 3,148 | 868 |
+| [nbody](../bench/nbody) | **19** | 181 | 339 | 166 | 154 | 212 | 213 | 22 | 3,317 | 962 |
+| [nbody](../bench/nbody) (variation) | **19** | 209 | 334 | 150 | 150 | 226 | 225 | 23 | 3,245 | 952 |
+| [heapsort](../bench/heapsort) | **18** | 168 | 229 | 166 | 125 | 558 | 536 | 21 | 3,145 | 850 |
+| [heapsort](../bench/heapsort) (variation) | **19** | 210 | 194 | 159 | 128 | 1,285 | 1,194 | 22 | 3,126 | 886 |
+| [sum](../bench/sum) | **15** | 158 | 193 | 141 | 125 | 1,466 | 1,474 | 21 | 3,131 | 884 |
+| [sum](../bench/sum) (variation) | **15** | 161 | 181 | 138 | 136 | 1,562 | 1,589 | 22 | 3,154 | 973 |
+| [text](../bench/text) | **16** | 189 | 241 | 166 | 139 | 271 | 359 | 22 | 3,285 | 890 |
+| [text](../bench/text) (variation) | **14** | 165 | 208 | 159 | 147 | 1,117 | 1,099 | 22 | 3,137 | 934 |
+| [records](../bench/records) | 22 | 174 | 222 | 155 | 132 | 319 | 322 | **21** | 3,172 | 864 |
+| [records](../bench/records) (variation) | 23 | 175 | 206 | 153 | 136 | 1,284 | 1,286 | **22** | 3,087 | 886 |
+| [queues](../bench/queues) | **19** | 191 | 224 | 167 | 139 | 1,306 | 1,267 | 22 | 3,075 | 977 |
+| [queues](../bench/queues) (variation) | **17** | 167 | 199 | 146 | 133 | 1,250 | 1,205 | 23 | 3,124 | 853 |
+| [algorithms](../bench/algorithms) | **30** | 709 | 715 | 1,118 | 686 | 1,447 | 1,475 | **30** | 3,701 | 1,123 |
+| [algorithms](../bench/algorithms) (variation) | 30 | 578 | 603 | 613 | 569 | 974 | 966 | **28** | 3,553 | 1,258 |
+| [random](../bench/random) | **23** | 612 | 609 | 1,274 | 757 | 1,718 | 1,720 | 25 | 3,338 | 921 |
+| [random](../bench/random) (variation) | **23** | 597 | 646 | 828 | 740 | 1,359 | 1,370 | 25 | 3,202 | 923 |
+| [hello](../bench/hello) | **12** | 146 | 164 | 130 | 125 | 166 | 172 | 24 | 3,050 | 931 |
+| [hello](../bench/hello) (variation) | **12** | 143 | 184 | 129 | 112 | 159 | 159 | 22 | 3,061 | 877 |
 <!-- rivals:end -->
 
 ## Programs written twice: Surf and gcc compared

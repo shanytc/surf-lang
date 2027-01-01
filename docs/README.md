@@ -12,7 +12,7 @@ How to build, run and test Surf programs with the `surf` compiler, on Windows, L
 | [Installing tools (`--setup`)](setup.md) | What `--setup` downloads, from where, how it is verified and where it goes |
 | [Language guide](guide/README.md) | The language by example, a page for each part of it |
 | [Example programs](examples.md) | A game, algorithms, twelve sorts |
-| [Benchmarks](benchmarks.md) | Surf measured against gcc, MSVC, Rust, FTLC, Zig and Blood |
+| [Benchmarks](benchmarks.md) | Surf measured against gcc, g++, clang, MSVC, Rust, FTLC, Zig and Blood |
 | [Optimizing](optimizing.md) | What each level does, and the code it makes |
 | [Testing](testing.md) | The test suite: comparison against C on every target, random programs, CLI and README checks, CI |
 
