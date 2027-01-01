@@ -118,7 +118,10 @@ fn readers(program: &[IRNode]) -> HashMap<Name, Reader> {
             },
             _ => continue,
         };
-        if name == "main" || helper(name).is_some() {
+        // (what stands for a function made ahead doesn't say whether it writes where it's told to: Surf's list of its own does; and
+        // one that reads what other threads write gives something else each time)
+        let unknown = crate::ready::stands_in(body) && !super::runtime::fact(name).is_some_and(|f| f.still);
+        if name == "main" || helper(name).is_some() || unknown || crate::backend::common::hand_written(name) {
             continue;
         }
         let mut look = Look { function: name, place, calls: Vec::new(), written: HashSet::default() };

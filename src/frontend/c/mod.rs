@@ -1088,6 +1088,11 @@ impl Program {
         self.outside.retain(|(name, _)| reached.contains(name));
     }
 
+    /// Whether it's too big for what's made ahead of Surf's runtime (see `lower::is_big`).
+    pub fn is_big(&self) -> bool {
+        super::lower::is_big(&self.nodes)
+    }
+
     /// The program of Surf's that brings what this one needs of Surf's runtime with it (see `join`).
     pub fn start(&self) -> String {
         let mut text = String::from(if self.arguments { "int main(int argc, char **argv) { return argc; }\n//" } else { "int main() { return 0; }\n//" });

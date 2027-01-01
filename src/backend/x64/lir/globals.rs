@@ -65,8 +65,8 @@ struct Look<'n> {
     cg: (&'n common::Functions, crate::backend::Target),
     /// the variables whose address is taken
     addressed: Vec<u64>,
-    /// what each name called comes to: which function, or none of the program's
-    called: HashMap<Name, Option<u32>>,
+    /// what each name called comes to: which function, or none of the program's; and whether it reads or writes as one step
+    called: HashMap<Name, (Option<u32>, bool)>,
     /// whether one starts threads
     shared: bool,
     /// whether one that isn't Surf's own reads or writes as one step
@@ -82,17 +82,19 @@ impl<'n> Look<'n> {
     }
 
     fn call(&mut self, name: &Name, own: &mut Own<'n>) {
-        let to = match self.called.get(name) {
+        let (to, one_step) = match self.called.get(name) {
             Some(to) => *to,
             None => {
                 let to = callee_of(self.cg.0, self.cg.1, name);
                 self.shared |= to == "__sf_blocks_shared";
-                self.awaits |= common::is_atomic(to) && !runtime::is_runtime(&own.name);
+                let one_step = common::is_atomic(to);
                 let to = self.names.get(to).and_then(|is| is.function);
-                self.called.insert(*name, to);
-                to
+                self.called.insert(*name, (to, one_step));
+                (to, one_step)
             }
         };
+        // (whoever calls it: one of Surf's may be the first)
+        self.awaits |= one_step && !runtime::is_runtime(&own.name);
         match to {
             Some(f) => put(&mut own.bits[self.words.0 + self.words.1..], f as usize),
             None => own.others = true,

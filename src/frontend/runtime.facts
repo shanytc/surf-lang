@@ -26,6 +26,12 @@ __sf_atomic_swap64;q;at:*i64,value:*i64,old:*i64;;__sf_copy __sf_copy
 __sf_atomic_cas64;q;at:*i64,expected:*i64,new:*i64,old:*i64;;__sf_copy __sf_copy __sf_wide_cmp
 __sf_atomic_load64;q;at:*i64,out:*i64;;__sf_copy
 __sf_atomic_store64;q;at:*i64,value:*i64;;__sf_copy
+__sf_atomic_bits;q;at:*int,keep:int,flip:int;int;__sf_atomic_cas __sf_atomic_cas __sf_atomic_load
+__sf_atomic_bits64;q;at:*i64,keep:*i64,flip:*i64,old:*i64;;__sf_atomic_cas64 __sf_atomic_cas64 __sf_atomic_load64 __sf_copy __sf_copy __sf_copy __sf_copy __sf_wide_and __sf_wide_and __sf_wide_cmp __sf_wide_xor __sf_wide_xor __sf_zero __sf_zero
+__sf_atomic_within;q;at:*u8,mask:int;int;
+__sf_atomic_load_small;q;at:*u8,mask:int;int;__sf_atomic_load __sf_atomic_within
+__sf_atomic_small;q;at:*u8,mask:int,keep:int,flip:int,n:int;int;__sf_atomic_cas __sf_atomic_load __sf_atomic_within
+__sf_atomic_cas_small;q;at:*u8,mask:int,expected:int,new:int;int;__sf_atomic_cas __sf_atomic_load __sf_atomic_within
 __sf_atomic_load_ptr;sq;at:**u8;*u8;
 __sf_atomic_cas_ptr;q;at:**u8,expected:*u8,new:*u8;*u8;
 __sf_printf;q;format:*u8,values:*i64;;__sf_float_spec
@@ -155,6 +161,7 @@ __sf_big_more_slow;q;bytes:i64;;__sf_bigs_free_slow __sf_copy __sf_copy __sf_wid
 __sf_bigs_free_slow;q;;;__sf_copy __sf_index __sf_index __sf_index __sf_wide_set
 __sf_speed;sq;;int;
 __sf_soon;q;slots:*int,mask:int,hash:u32,items:*u8,size:int;;
+__sf_fetch;q;place:*u8;;
 __sf_strikes_slow;q;items:*u8,noted:*int,count:int,far:int,value:int;;
 __sf_linux;sq;;int;
 __sf_pages_slow;q;block:*u8,size:*u8;;__sf_copy __sf_wide_add __sf_wide_add __sf_wide_and __sf_wide_and __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_from_pointer __sf_wide_neg __sf_wide_set __sf_wide_set __sf_wide_set __sf_wide_sub __sf_zero;__sf_copy __sf_wide_add __sf_wide_add __sf_wide_and __sf_wide_and __sf_wide_from_int __sf_wide_from_int __sf_wide_from_int __sf_wide_neg __sf_wide_set __sf_wide_set __sf_wide_set __sf_wide_sub __sf_zero

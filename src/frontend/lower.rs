@@ -263,6 +263,15 @@ fn lowered_head(head: &mut IRNode) {
     *return_type = gives;
 }
 
+/// Whether program `out` is too big for the runtime's functions made ahead (see `BIG`).
+pub fn is_big(out: &[IRNode]) -> bool {
+    let mut statements = 0;
+    for node in out.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if !super::runtime::written(name))) {
+        each_statement(std::slice::from_ref(node), &mut |_| statements += 1);
+    }
+    statements > BIG
+}
+
 /// The runtime's functions that lowered program `out` comes to call, where they're without their bodies (see
 /// `runtime::heads`), read and lowered on their own: their types are all written, so what the program does changes
 /// nothing in them. Gives what's said of what they print (see `small_c::Printed`).
@@ -270,13 +279,6 @@ fn write_runtime(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>, defs: &Defs, 
     use super::runtime;
     // (another thread may have what's the first one's to free: every function of it is made for the program. And a big
     // program is built again from what's left of it, which has all its functions)
-    let is_big = |out: &[IRNode]| {
-        let mut statements = 0;
-        for node in out.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if !runtime::written(name))) {
-            each_statement(std::slice::from_ref(node), &mut |_| statements += 1);
-        }
-        statements > BIG
-    };
     // (those of the libraries' left out for the ones made ahead; a program with a function of its own by such a name keeps to that)
     let ahead = |n: &IRNode| match n {
         IRNode::Function { body, .. } => super::optimize::called_without(body) == Some(super::generics::AHEAD),
@@ -298,6 +300,10 @@ fn write_runtime(out: &mut Vec<IRNode>, wide: &mut Vec<Signature>, defs: &Defs, 
     }
     if any {
         put_ahead(out, wide);
+    }
+    // (C has no checks: what's known of its loops is known only once they're gone)
+    if defs.c {
+        super::optimize::remove_checks(out);
     }
     let mut wanted = super::optimize::wanted_of_runtime(out, pointer);
     // (those not in it yet put where they belong)

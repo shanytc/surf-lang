@@ -743,10 +743,28 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
         if !target.is_64_bit() {
             return Err(BuildError::Message(format!("programs of C are built for 64-bit targets, not {target}")));
         }
-        let program = c::read(file, path, source, &c::Options { defines, target, small: opt == Opt::Os, folders: &[], heap: !matches!(math, MathFrom::CLibrary), sorts: opt != Opt::O0 && !matches!(math, MathFrom::CLibrary), copies: !matches!(opt, Opt::O0 | Opt::Os) && target.os == surf_lang::backend::Os::Windows && !matches!(math, MathFrom::CLibrary), own: &[] }).map_err(|errors| BuildError::Compile(errors.render(file)))?;
-        let parser = Parser::from_source(file, &program.start(), None, &options(true)).named(file);
-        // (without the checks of Surf's programs: C has none)
-        return compile_read(parser, Some(program), file, target, backend, format, opt, cpu, false, math, need_main, dump).map(|made| made.expect("a program read whole"));
+        let read = || c::read(file, path, source, &c::Options { defines, target, small: opt == Opt::Os, folders: &[], heap: !matches!(math, MathFrom::CLibrary), sorts: opt != Opt::O0 && !matches!(math, MathFrom::CLibrary), copies: !matches!(opt, Opt::O0 | Opt::Os) && target.os == surf_lang::backend::Os::Windows && !matches!(math, MathFrom::CLibrary), own: &[] }).map_err(|errors| BuildError::Compile(errors.render(file)));
+        let program = read()?;
+        // (without the checks of Surf's programs: C has none; and of Surf's runtime only what it comes to use, as any program
+        // of Surf's: the rest is read and looked through for nothing)
+        // (not a big one: it has all of them that it calls itself)
+        let big = program.is_big();
+        if big {
+            surf_lang::ready::stop();
+        }
+        for (whole, program) in [(dump || big, Some(program)), (true, None)] {
+            let program = match program {
+                Some(program) => program,
+                None => read()?,
+            };
+            surf_lang::frontend::clib::declare(Default::default());
+            let parser = Parser::from_source(file, &program.start(), None, &options(whole)).named(file);
+            if let Some(made) = compile_read(parser, Some(program), file, target, backend, format, opt, cpu, false, math, need_main, dump)? {
+                return Ok(made);
+            }
+            surf_lang::fast::done("to be read again, whole");
+        }
+        unreachable!("a program read whole is made");
     }
     // (without the bodies of the libraries' methods nothing in it seems to call; if one turns out to be called,
     // or the program has errors, which may be told by what's in them, it's read again with all)
@@ -774,6 +792,10 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
 fn compile_read(mut parser: Parser, program: Option<c::Program>, file: &str, target: Target, backend: Backend, format: Format, opt: Opt, cpu: Cpu, checks: bool, math: MathFrom, need_main: bool, dump: bool) -> Result<Option<(String, String, Vec<String>)>, BuildError> {
     let mut ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::in_sources(parser.sources().clone(), errors).render(file)))?;
     if let Some(program) = program {
+        // (looked at beside this, by what C's functions are for a program of Surf's: this one may say something else of them)
+        if parser.has_wrong_values() {
+            return Ok(None);
+        }
         program.join(&mut ir, &mut parser.functions, &mut parser.defs);
     }
     surf_lang::fast::done("the runtime read");
