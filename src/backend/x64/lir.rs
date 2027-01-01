@@ -51,6 +51,7 @@ mod nulls;
 mod numbers;
 mod own;
 mod partly;
+mod refill;
 mod parts;
 mod picked;
 mod places;
@@ -20513,6 +20514,8 @@ struct Graph {
     cost: Vec<u64>,
     /// how many instructions name it
     count: Vec<i64>,
+    /// the registers instructions change in each block, other than those of the values they make
+    changed: Vec<u32>,
 }
 
 /// The virtual registers in each register, for all those around one to be looked at together.
@@ -20582,7 +20585,7 @@ impl Graph {
     fn build(f: &Func, live_out: &[Bits], os: Os) -> Graph {
         let n = f.wide.len();
         let words = n.div_ceil(64).max(1);
-        let mut g = Graph { with: vec![0; words * n], words, forbidden: vec![0; n], said: Vec::with_capacity(4 * n), hints: Vec::new(), hints_from: Vec::new(), cost: vec![0; n], count: vec![0; n] };
+        let mut g = Graph { with: vec![0; words * n], words, forbidden: vec![0; n], said: Vec::with_capacity(4 * n), hints: Vec::new(), hints_from: Vec::new(), cost: vec![0; n], count: vec![0; n], changed: vec![0; f.blocks.len()] };
         // (an int and a float are never in the same registers)
         let mut floats = vec![0; words];
         (0..n).filter(|v| f.float[*v]).for_each(|v| put(&mut floats, v));
@@ -20783,6 +20786,7 @@ impl Graph {
                     _ => {}
                 }
                 if changed != 0 {
+                    g.changed[b] |= changed;
                     for v in ones(&live) {
                         if !defs.contains(&v) && Some(v) != spared {
                             g.forbidden[v] |= changed;
@@ -21577,6 +21581,7 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, NumberSet> {
     let mut made_again: NumberSet = Default::default();
     // (the places in the frame values are kept in: nothing else is there, and no pointer is to one)
     let mut places: NumberSet = Default::default();
+    let mut kept_for: ByNumber<V> = Default::default();
     tidy(f);
     f.renumber();
     for round in 0..64 {
@@ -21586,7 +21591,10 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, NumberSet> {
         }
         let graph = Graph::build(f, &live, os);
         match graph.color(f, os) {
-            Ok(reg) => {
+            Ok(mut reg) => {
+                if !f.small {
+                    refill::refilled(f, &mut reg, (&graph, &live), &kept_for, os);
+                }
                 saved_for_nothing(f, &reg, &around, os);
                 held_already(f, &reg, &places);
                 return Ok(reg);
@@ -21608,6 +21616,7 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, NumberSet> {
                 }
                 let kept_at = spill(f, &spilled);
                 places.extend(kept_at.iter().map(|(slot, _)| *slot));
+                kept_for.extend(kept_at.iter().copied());
                 // (a value kept in the frame for want of registers somewhere in the function is
                 // still kept in a register in each loop that uses it, read before the loop and
                 // written back after: it's in the frame only where registers run short)

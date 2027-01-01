@@ -84,6 +84,10 @@ fn same(a: &Held, addr: &Addr, size: u8, signed: bool, wide: bool, f: &Func) -> 
 /// What an instruction reads from memory whole into a register, as `Held`.
 fn read(f: &Func, ins: &Ins) -> Option<Held> {
     let Ins::Load { dst, addr, size, signed } = ins else { return None };
+    // (a byte is most often only compared, where it is: that needs no register, and nothing waits for it)
+    if *size == 1 {
+        return None;
+    }
     // (bytes that fill the register are the same signed or not)
     Some(Held { addr: addr.clone(), size: *size, signed: *signed || *size == if f.wide[*dst] { 8 } else { 4 }, value: *dst })
 }
