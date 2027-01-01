@@ -255,12 +255,168 @@ fn wide_registers_are_put_away_before_older_instructions() {
     assert!(failures.is_empty(), "{} programs wait for a wide register:\n\n{}\n", failures.len(), failures.join("\n"));
 }
 
+/// What's on a function's stack, above all its caller left there (see `off_balance`).
+#[derive(Clone, PartialEq, Debug)]
+enum Held<'a> {
+    /// a register to be given back
+    Saved(&'a str),
+    /// so many bytes of its frame (`push rax` makes one of 8)
+    Bytes(u64),
+}
+
+/// How many ways out of a function there are whose instructions and labels are `code`, each way through it gone as far as it
+/// goes; or what's wrong with the stack on one: something else than what was pushed is popped, there's something left at a
+/// `ret` or a jump to another function, two ways come to a place with the stack another way, or rsp isn't what a call needs.
+fn off_balance(code: &[&str], windows: bool) -> Result<usize, String> {
+    let at: std::collections::HashMap<&str, usize> = code.iter().enumerate().filter_map(|(i, l)| Some((l.strip_suffix(':')?, i))).collect();
+    let in_tables: Vec<usize> = code.iter().filter(|i| i.starts_with("dq ") || i.starts_with("dd ")).filter_map(|i| at.get(i.split([' ', '-']).nth(1)?).copied()).collect();
+    let trap = |label: &str| label.starts_with("__sf_trap_");
+    // (an error path, which aligns rsp itself: it's come to from before the frame is made and from after)
+    let never_back = |i: usize| code[i..].iter().find(|l| !l.ends_with(':') && !l.starts_with("lea ") && !l.starts_with("mov ")) == Some(&"and rsp, -16");
+    let add = |stack: &mut Vec<Held>, n: u64| match stack.last_mut() {
+        Some(Held::Bytes(more)) => *more += n,
+        _ => stack.push(Held::Bytes(n)),
+    };
+    let mut seen: std::collections::HashMap<usize, Vec<Held>> = std::collections::HashMap::new();
+    let mut gone = vec![false; code.len()];
+    let mut todo: Vec<(usize, Vec<Held>)> = vec![(0, Vec::new())];
+    let mut ways_out = 0;
+    while let Some((mut i, mut stack)) = todo.pop() {
+        loop {
+            let Some(line) = code.get(i).copied() else {
+                // (on into the next function, as a jump to it would; or its last call is one that never comes back)
+                let last = code.iter().rfind(|l| !l.starts_with("align")).copied().unwrap_or("");
+                if !stack.is_empty() && !last.starts_with("call ") {
+                    return Err(format!("goes on past its end with {stack:?} left"));
+                }
+                ways_out += 1;
+                break;
+            };
+            gone[i] = true;
+            if line.ends_with(':') {
+                match seen.get(&i) {
+                    Some(was) if *was == stack || never_back(i) => break,
+                    Some(was) => return Err(format!("comes to {line} with {stack:?} and with {was:?}")),
+                    None => seen.insert(i, stack.clone()),
+                };
+                i += 1;
+                continue;
+            }
+            // (on Windows a frame bigger than a page is touched a page at a time first, each touch a
+            // `test dword [rsp-4096], eax`; or, for more than four pages, a loop that takes and touches one at a time:
+            // `mov r11d, pages` / `sub rsp, 4096` / `test dword [rsp], eax` / `dec r11d` / `jnz` / the rest)
+            if let (Some(pages), [_, _, "sub rsp, 4096", "test dword [rsp], eax", "dec r11d", again, ..]) = (line.strip_prefix("mov r11d, ").and_then(|n| n.parse::<u64>().ok()), &code[i..])
+                && again.starts_with("jnz ")
+            {
+                if !windows || pages <= 4 {
+                    return Err(format!("touches {pages} pages in a loop"));
+                }
+                add(&mut stack, pages * 4096);
+                i += 6;
+                continue;
+            }
+            let (what, rest) = line.split_once(' ').unwrap_or((line, ""));
+            match what {
+                // (pushed and popped at once: a register or a number put in another)
+                "push" if code.get(i + 1).is_some_and(|next| next.starts_with("pop ")) => i += 1,
+                "push" if rest == "rax" => add(&mut stack, 8),
+                "push" => stack.push(Held::Saved(rest)),
+                "pop" => match stack.pop() {
+                    Some(Held::Saved(r)) if r == rest => {}
+                    // (not rcx, which `__sf_list_back_slow` promises to leave alone)
+                    Some(Held::Bytes(n)) if rest == "rdx" && n >= 8 => stack.extend((n > 8).then_some(Held::Bytes(n - 8))),
+                    held => return Err(format!("`{line}` where the last thing held is {held:?}")),
+                },
+                "sub" if rest.starts_with("rsp, ") => {
+                    let n: u64 = rest[5..].parse().map_err(|_| format!("`{line}`"))?;
+                    let touched = code[..i].iter().rev().take_while(|l| l.starts_with("test dword [rsp-")).count() as u64;
+                    if touched != if windows { n / 4096 } else { 0 } {
+                        return Err(format!("`{line}` after touching {touched} pages"));
+                    }
+                    add(&mut stack, n);
+                }
+                "add" if rest.starts_with("rsp, ") => match (stack.pop(), rest[5..].parse::<u64>()) {
+                    (Some(Held::Bytes(n)), Ok(less)) if n >= less => stack.extend((n > less).then_some(Held::Bytes(n - less))),
+                    (held, _) => return Err(format!("`{line}` where the last thing held is {held:?}")),
+                },
+                // (its error paths, which never come back, align rsp themselves, and what a failed check calls does so for its
+                // caller)
+                "and" if rest == "rsp, -16" => break,
+                "call" if rest.ends_with("sf___sf_trapped") => break,
+                "ud2" | "int3" | "hlt" => break,
+                "call" => {
+                    let below: u64 = 8 + stack.iter().map(|held| if let Held::Bytes(n) = held { *n } else { 8 }).sum::<u64>();
+                    if below % 16 != 0 || windows && !matches!(stack.last(), Some(Held::Bytes(n)) if *n >= 32) {
+                        return Err(format!("`{line}` with rsp {below} bytes below where it started: {stack:?}"));
+                    }
+                    // (this one never comes back)
+                    if matches!(rest.trim_start_matches('_'), "exit" | "ExitProcess") {
+                        break;
+                    }
+                }
+                "ret" if stack.is_empty() => {
+                    ways_out += 1;
+                    break;
+                }
+                "ret" => return Err(format!("returns with {stack:?} left")),
+                _ if what.starts_with('j') => {
+                    let to = rest.rsplit(' ').next().unwrap_or(rest);
+                    let goes_on = what != "jmp";
+                    let through_table = !goes_on && !at.contains_key(to) && !in_tables.is_empty() && (rest.contains('[') || rest.starts_with('r'));
+                    if let Some(to) = at.get(to) {
+                        todo.push((*to, stack.clone()));
+                    } else if through_table {
+                        todo.extend(in_tables.iter().map(|to| (*to, stack.clone())));
+                    } else if !trap(to) {
+                        if !stack.is_empty() {
+                            return Err(format!("`{line}`, another function, with {stack:?} left"));
+                        }
+                        ways_out += 1;
+                    }
+                    if !goes_on {
+                        break;
+                    }
+                }
+                _ if ["rsp,", "esp,"].iter().any(|r| rest.starts_with(r)) && !matches!(what, "cmp" | "test") => return Err(format!("changes rsp: `{line}`")),
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+    // (what's come to by a failed check only)
+    let fine = |i: usize| code[i].ends_with("sf___sf_trapped") || code[i.saturating_sub(2)..i].contains(&"and rsp, -16");
+    match (0..code.len()).find(|i| !gone[*i] && code[*i].starts_with("call ") && !fine(*i)) {
+        Some(i) if code[..i].iter().any(|l| trap(l)) => Err(format!("`{}` after a failed check, with rsp as it is", code[i])),
+        _ => Ok(ways_out),
+    }
+}
+
+/// The check below sees each kind of mistake, and takes none of the ways code is rightly made for one.
+#[test]
+fn functions_without_their_stack_in_balance_are_found() {
+    let late = ["test edx, edx", "jg label_1", "ret", "label_1:", "push rbx", "sub rsp, 32", "call sf_f", "add rsp, 32", "pop rbx", "ret"];
+    assert_eq!(off_balance(&late, true), Ok(2));
+    // (each instruction of it that moves rsp left out, or another in its place)
+    for at in [4, 5, 7, 8] {
+        let without: Vec<&str> = late.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, l)| *l).collect();
+        assert!(off_balance(&without, true).is_err(), "`{}` is missing", late[at]);
+    }
+    for (at, other) in [(5, "sub rsp, 40"), (5, "sub rsp, 16"), (7, "add rsp, 48"), (8, "pop rsi"), (9, "jmp label_2"), (1, "jg label_2")] {
+        let mut wrong = late.to_vec();
+        wrong[at] = other;
+        wrong.insert(5, "label_2:");
+        assert!(off_balance(&wrong, true).is_err(), "`{other}` for `{}`", late[at]);
+    }
+    assert!(off_balance(&["push rbx", "jmp sf_f"], false).is_err() && off_balance(&["sub rsp, 8192", "add rsp, 8192", "ret"], true).is_err());
+    assert_eq!(off_balance(&["push rax", "call sf_f", "pop rdx", "jmp sf_g"], false), Ok(1));
+}
+
 /// What only other systems run is checked here for a mistake that would crash it, at each level that
 /// makes the code another way. 64-bit functions have no frame pointer: each one pushes the
-/// registers it must give back, makes its frame once (`sub rsp`), and undoes exactly that before
-/// every `ret`; and where it calls something, rsp is a multiple of 16 there (it's 8 short of one
-/// on entry), with the 32 bytes a Windows callee may use. A mistake here crashes the program, and
-/// macOS's code is never run before it's pushed.
+/// registers it must give back and makes its frame (`sub rsp`), at its start or where it first needs them, and undoes
+/// exactly that before every `ret`, whichever way it's come to; and where it calls something, rsp is a multiple of 16
+/// there (it's 8 short of one on entry), with the 32 bytes a Windows callee may use. A mistake here crashes the program,
+/// and macOS's code is never run before it's pushed.
 #[test]
 fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
     let dir = cases_dir();
@@ -273,10 +429,10 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
     let looked_at = common::parallel_map(&builds, |(target, name, opt)| {
         let format = toolchain::default_linker(Backend::NASM, *target).input_format();
         let mut failures = Vec::new();
-        let mut checked = 0;
+        let (mut checked, mut late) = (0, 0);
         // (a case that doesn't compile fails `surf_matches_c_reference`)
         if let Ok((asm, _)) = common::compile_surf_file(&surf_file(&dir, name), &[], Backend::NASM, *target, format, *opt) {
-            // each function: the instructions from its name to the next function's
+            // each function: the instructions and labels from its name to the next function's
             let mut functions: Vec<(&str, Vec<&str>)> = Vec::new();
             // (what `main` starts with where loops are chosen by the CPU, `common::cpu_look`: each way out of it has taken
             // back all but what it pushed first, which the pops after it do; `main` as ever comes then)
@@ -303,7 +459,7 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
                 } else if let Some(label) = line.strip_suffix(':').filter(|l| !l.starts_with(' ') && !l.starts_with("label_") && !l.starts_with("lit") && !l.starts_with("__sf_trap_")) {
                     functions.push((label, Vec::new()));
                 } else if let Some((_, code)) = functions.last_mut()
-                    && line.starts_with("    ")
+                    && (line.starts_with("    ") || line.ends_with(':') && !line.starts_with("lit"))
                 {
                     code.push(line.trim());
                 }
@@ -313,76 +469,19 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
                     continue; // (made the first way, with a frame pointer)
                 }
                 checked += 1;
-                // what it pushes, then the frame it makes (`push rax` makes one of 8 bytes; a
-                // number pushed is popped into a register at once: `push 5` / `pop rbx` is
-                // `mov ebx, 5`)
-                let register = |r: &str| r.starts_with(|c: char| c.is_ascii_alphabetic());
-                let saved: Vec<&str> = code.iter().map_while(|i| i.strip_prefix("push ").filter(|r| *r != "rax" && register(r))).collect();
-                // (on Windows a frame bigger than a page is touched a page at a time first, each
-                // touch a `test dword [rsp-4096], eax`)
-                let probes = code[saved.len()..].iter().take_while(|i| i.starts_with("test dword [rsp-")).count();
-                // (or, for more than four pages, a loop that takes and touches one at a time:
-                // `mov r11d, pages` / `sub rsp, 4096` / `test dword [rsp], eax` / `dec r11d` /
-                // `jnz` / the rest)
-                let looped: Option<u64> = match &code[saved.len()..] {
-                    [count, "sub rsp, 4096", "test dword [rsp], eax", "dec r11d", jump, ..] if jump.starts_with("jnz ") => count.strip_prefix("mov r11d, ").and_then(|n| n.parse().ok()),
-                    _ => None,
-                };
-                let (probes, frame): (usize, u64) = match looped {
-                    Some(pages) => {
-                        let rest = code.get(saved.len() + 5).and_then(|i| i.strip_prefix("sub rsp, ")).and_then(|n| n.parse().ok()).unwrap_or(0);
-                        (pages as usize, pages * 4096 + rest)
-                    }
-                    None => (
-                        probes,
-                        match code.get(saved.len() + probes) {
-                            Some(&"push rax") => 8,
-                            Some(i) => i.strip_prefix("sub rsp, ").and_then(|n| n.parse().ok()).unwrap_or(0),
-                            None => 0,
-                        },
-                    ),
-                };
-                let pages = if target.os == surf_lang::backend::Os::Windows { frame / 4096 } else { 0 };
-                if probes as u64 != pages || (looped.is_some() && pages <= 4) {
-                    failures.push(format!("[{name}] {target} {}: `{label}` makes a frame of {frame} bytes after touching {probes} of its pages, not {pages}", opt.name()));
-                }
-                let mut undo: Vec<String> = saved.iter().map(|r| format!("pop {r}")).collect();
-                undo.extend(match frame {
-                    0 => None,
-                    // (not rcx, which `__sf_list_back_slow` promises to leave alone)
-                    8 => Some("pop rdx".to_string()),
-                    n => Some(format!("add rsp, {n}")),
-                });
-                undo.reverse();
-                for (at, _) in code.iter().enumerate().filter(|(_, i)| **i == "ret") {
-                    let mut before: Vec<&str> = Vec::new();
-                    for k in (0..at).rev() {
-                        let number = k > 0 && code[k - 1].strip_prefix("push ").is_some_and(|r| !register(r));
-                        if !(code[k].starts_with("pop ") || code[k].starts_with("add rsp, ")) || (code[k].starts_with("pop ") && number) {
-                            break;
-                        }
-                        before.push(code[k]);
-                    }
-                    before.reverse();
-                    if before != undo {
-                        failures.push(format!("[{name}] {target} {}: `{label}` sets up {saved:?} and {frame} bytes but ends with {before:?}", opt.name()));
-                        break;
-                    }
-                }
-                // (the calls of its error paths, which never come back, align rsp themselves, and what a failed check calls
-                // does so for its caller)
-                let calls = code.iter().enumerate().any(|(at, i)| i.starts_with("call ") && !i.ends_with("sf___sf_trapped") && !code[at.saturating_sub(2)..at].contains(&"and rsp, -16"));
-                let below = 8 + 8 * saved.len() as u64 + frame;
-                if calls && (below % 16 != 0 || (target.os == surf_lang::backend::Os::Windows && frame < 32)) {
-                    failures.push(format!("[{name}] {target} {}: `{label}` calls with rsp {below} bytes below where it started ({frame} of them its frame)", opt.name()));
+                // (its stack first changed after it may have gone another way)
+                late += usize::from(code.iter().take_while(|i| !i.starts_with("push ") && !i.starts_with("sub rsp, ")).any(|i| i.starts_with('j')) && code.iter().any(|i| i.starts_with("sub rsp, ")));
+                if let Err(what) = off_balance(&code, target.os == surf_lang::backend::Os::Windows) {
+                    failures.push(format!("[{name}] {target} {}: `{label}` {what}", opt.name()));
                 }
             }
         }
-        (checked, failures)
+        (checked, late, failures)
     });
-    let checked: usize = looked_at.iter().map(|(checked, _)| checked).sum();
-    let failures: Vec<String> = looked_at.into_iter().flat_map(|(_, failures)| failures).collect();
-    assert!(checked > 100, "only {checked} functions without a frame pointer: the check checks nothing");
+    let checked: usize = looked_at.iter().map(|(checked, ..)| checked).sum();
+    let late: usize = looked_at.iter().map(|(_, late, _)| late).sum();
+    let failures: Vec<String> = looked_at.into_iter().flat_map(|(.., failures)| failures).collect();
+    assert!(checked > 100 && late > 100, "only {checked} functions without a frame pointer, {late} that make their frame late: the check checks nothing");
     assert!(failures.is_empty(), "{} functions would crash:
 
 {}
