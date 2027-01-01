@@ -42,14 +42,14 @@ pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize
                 last[*one] = i;
             }
             LanesOf::Shift { a, .. } | LanesOf::By(_, a, _) | LanesOf::Order(_, a, _) | LanesOf::Not(a) | LanesOf::Root(a) | LanesOf::Abs(a) | LanesOf::Running(_, a) => last[*a] = i,
-            LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Number(_) | LanesOf::Counter | LanesOf::Held(_) | LanesOf::Ramp(_) | LanesOf::Lag => {}
+            LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Number(_) | LanesOf::Counter(..) | LanesOf::Held(_) | LanesOf::Ramp(_) | LanesOf::Lag => {}
         }
     }
     for end in ends {
         last[*end] = n;
     }
     let kept = |i: usize| matches!(values[i], LanesOf::Held(_));
-    let stays = |i: usize| !rounds[i] || matches!(values[i], LanesOf::Counter) || kept(i);
+    let stays = |i: usize| !rounds[i] || matches!(values[i], LanesOf::Counter(..)) || kept(i);
     let mut reg = vec![0; n];
     let mut taken: Vec<bool> = Vec::new();
     let lowest = |taken: &mut Vec<bool>| {

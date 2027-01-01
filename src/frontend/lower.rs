@@ -2319,7 +2319,8 @@ impl Lowering<'_> {
     /// above it, not its top bit.
     fn c_argument(&mut self, name: &str, a: &Expr, out: &mut Vec<Expr>) {
         let ty = self.types.of(a);
-        let whole = |at: Expr| deref(cast(at, pointer_to(bytes())));
+        // (said to be a 64-bit number's address: the variable it's in then needs no place in memory)
+        let whole = |at: Expr| deref(cast(cast(at, pointer_to(Type::Float)), pointer_to(bytes())));
         if ty.is_float() && matches!(name, "printf" | "sprintf") {
             self.printed.floats.store(true, std::sync::atomic::Ordering::Relaxed);
             crate::ready::varies(&self.func);

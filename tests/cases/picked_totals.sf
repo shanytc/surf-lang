@@ -1,0 +1,39 @@
+// 64-bit totals of some of a list's elements: how many, what they are, where they are.
+fn count(Vec<u8> xs, int n) -> i64 { i64 t = 0; for (int i = 0; i < n; i++) { if (xs[i] > 9) { t += 1; } } return t; }
+fn places(Vec<u8> xs, int n) -> i64 { i64 t = 0; for (int i = 0; i < n; i++) { if (xs[i] != 0) { t += i; } } return t; }
+fn sums(Vec<u8> xs, int n) -> u64 { u64 t = 0; for (int i = 0; i < n; i++) { if (xs[i] >= 100) { t += xs[i]; } } return t; }
+fn flags(Vec<bool> xs, int n) -> i64 { i64 t = 0; for (int i = 0; i < n; i++) { if (xs[i]) { t += i; } } return t; }
+fn int_places(List<int> xs, int n) -> i64 { i64 t = 7; for (int i = 0; i < n; i++) { if (xs[i] < 0) { t += i; } } return t; }
+fn int_sums(List<int> xs, int n) -> i64 { i64 t = 7; for (int i = 0; i < n; i++) { if (xs[i] > 1000) { t += xs[i]; } } return t; }
+fn between(List<int> xs, int n, int a, int b) -> i64 { i64 t = 0; for (int i = 0; i < n; i++) { if (xs[i] >= a && xs[i] < b) { t += xs[i]; } } return t; }
+fn of_range(List<int> xs) -> i64 { i64 t = 0; for i, x in enumerate(xs) { if x % 2 == 0 { t += i; } } return t; }
+fn each(List<int> xs) -> i64 { i64 t = 0; for x in xs { if x > 5 { t += x; } } return t; }
+
+fn main() {
+    int n = 777;
+    Vec<u8> bytes = vec![0u8; n];
+    Vec<bool> marks = vec![false; n];
+    List<int> ints = [];
+    u32 x = 99;
+    for (int i = 0; i < n; i++) {
+        x = x * 1664525 + 1013904223;
+        if ((x >> 20) % 3 != 0) { bytes[i] = (u8)((x >> 8) & 255); }
+        marks[i] = ((x >> 21) & 1) == 1;
+        ints.push((int)(x >> 1) - 1073741824);
+    }
+    u64 sum = 0;
+    for (int k = 0; k < 100; k++) {
+        sum = sum * 31 + (u64)count(bytes, k); sum = sum * 31 + (u64)places(bytes, k); sum = sum * 31 + sums(bytes, k);
+        sum = sum * 31 + (u64)flags(marks, k); sum = sum * 31 + (u64)int_places(ints, k); sum = sum * 31 + (u64)int_sums(ints, k);
+        sum = sum * 31 + (u64)between(ints, k, -50000000, 700000000);
+    }
+    printf("%llu\n", sum);
+    printf("%lld %lld %llu %lld\n", count(bytes, n), places(bytes, n), sums(bytes, n), flags(marks, n));
+    printf("%lld %lld %lld\n", int_places(ints, n), int_sums(ints, n), between(ints, n, -50000000, 700000000));
+    printf("%lld %lld\n", of_range(ints), each(ints));
+    i64 total = 0;
+    for (int i = 0; i < n; i++) { if (marks[i]) { total += i; } }
+    printf("%lld\n", total);
+    for (int i = 0; i < n; i++) { if (bytes[i] == 7) { total += 1000; } }
+    printf("%lld %d\n", total, n);
+}

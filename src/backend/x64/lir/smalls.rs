@@ -37,10 +37,10 @@ pub(super) struct Most {
 /// A number worked out for each element: its lanes, in as many vectors as an element's size goes into a lane's, and what it's
 /// between.
 #[derive(Clone, Debug)]
-struct Small {
-    parts: Vec<usize>,
-    low: i64,
-    high: i64,
+pub(super) struct Small {
+    pub parts: Vec<usize>,
+    pub low: i64,
+    pub high: i64,
     from: Option<Rc<From>>,
 }
 
@@ -57,20 +57,20 @@ enum From {
 /// The lanes a comparison holds in: every bit set there, or with `not`, in the others. None if the lanes can't tell, though what's
 /// picked by it may still have an instruction (`of`: what's compared).
 #[derive(Clone, Debug)]
-struct Where {
+pub(super) struct Where {
     parts: Option<Vec<usize>>,
     not: bool,
     of: Option<(Cc, Small, Small)>,
 }
 
-struct Narrow<'l, 'e, 'x, 'y> {
+pub(super) struct Narrow<'l, 'e, 'x, 'y> {
     lower: &'l Lower<'x, 'y>,
-    plan: Plan<'e>,
+    pub plan: Plan<'e>,
     changed: &'l HashSet<Name>,
     /// the bytes of an element, and of a lane
-    held: u8,
-    lane: u8,
-    avx: bool,
+    pub held: u8,
+    pub lane: u8,
+    pub avx: bool,
     /// the variables of the loop's own, with what each was last given
     temps: Vec<(&'e str, Small)>,
     /// what's the same all through the loop
@@ -99,7 +99,34 @@ fn small_size(ty: &Ty) -> Option<u8> {
     }
 }
 
-impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
+/// The bytes of an element of the arrays that `body`, a loop's, reads: of the small ones, or ints.
+pub(super) fn held(types: &Types, body: &[IRNode]) -> Option<u8> {
+    let mut held = None;
+    for_exprs(body, &mut |e| {
+        crate::backend::common::walk_expr(e, &mut |e| {
+            if let Expr::Unary { op: Token::Star, expr } = e {
+                held = held.or(element_size(&stored(types, expr)));
+            }
+        })
+    });
+    held
+}
+
+fn element_size(ty: &Ty) -> Option<u8> {
+    small_size(ty).or((*ty == Ty::Int).then_some(4))
+}
+
+impl Small {
+    pub fn made(parts: Vec<usize>, low: i64, high: i64) -> Small {
+        Small { parts, low, high, from: None }
+    }
+}
+
+impl<'l, 'e, 'x, 'y> Narrow<'l, 'e, 'x, 'y> {
+    pub fn new(lower: &'l Lower<'x, 'y>, plan: Plan<'e>, changed: &'l HashSet<Name>, held: u8, lane: u8) -> Self {
+        Narrow { lower, plan, changed, held, lane, avx: lower.cg.cpu != Cpu::Sse2, temps: Vec::new(), steady: Vec::new() }
+    }
+
     fn bits(&self) -> u32 {
         u32::from(self.lane) * 8
     }
@@ -108,20 +135,20 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
         usize::from(self.lane / self.held)
     }
 
-    fn put(&mut self, value: LanesOf<&'e Expr>) -> usize {
+    pub(super) fn put(&mut self, value: LanesOf<&'e Expr>) -> usize {
         lanes::valued(&mut self.plan, value)
     }
 
-    fn op(&mut self, word: &'static str, a: usize, b: usize) -> usize {
+    pub(super) fn op(&mut self, word: &'static str, a: usize, b: usize) -> usize {
         self.put(LanesOf::Plain(word, a, b))
     }
 
-    fn by(&mut self, word: &'static str, a: usize, by: u32) -> usize {
+    pub(super) fn by(&mut self, word: &'static str, a: usize, by: u32) -> usize {
         self.put(LanesOf::By(word, a, by as u8))
     }
 
     /// The low bits of `c` in every lane.
-    fn each(&mut self, c: i64) -> usize {
+    pub(super) fn each(&mut self, c: i64) -> usize {
         let c = match self.lane {
             1 => (c as u8 as u32).wrapping_mul(0x0101_0101),
             2 => (c as u16 as u32).wrapping_mul(0x0001_0001),
@@ -135,7 +162,7 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
         words[usize::from(self.lane / 2)]
     }
 
-    fn number(&mut self, c: i64) -> Small {
+    pub(super) fn number(&mut self, c: i64) -> Small {
         let part = self.each(c);
         Small { parts: vec![part; self.vectors()], low: c, high: c, from: None }
     }
@@ -149,11 +176,11 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
         Small { parts, low, high, from }
     }
 
-    fn signed(&self, x: &Small) -> bool {
+    pub(super) fn signed(&self, x: &Small) -> bool {
         x.low >= -(1 << (self.bits() - 1)) && x.high < 1 << (self.bits() - 1)
     }
 
-    fn unsigned(&self, x: &Small) -> bool {
+    pub(super) fn unsigned(&self, x: &Small) -> bool {
         x.low >= 0 && x.high < 1 << self.bits()
     }
 
@@ -221,7 +248,7 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
     }
 
     /// `x` with each lane's top bit turned round: without a sign, in the order those with one have.
-    fn turned(&mut self, x: &Small) -> Vec<usize> {
+    pub(super) fn turned(&mut self, x: &Small) -> Vec<usize> {
         let sign = 1i64 << (self.bits() - 1);
         if x.low == x.high {
             let part = self.each(x.low ^ sign);
@@ -267,7 +294,7 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
     /// The elements at `address`: the vector as it is, or parted.
     fn read(&mut self, address: &'e Expr) -> Option<Small> {
         let ty = stored(self.lower.cg.types, address);
-        if small_size(&ty) != Some(self.held) {
+        if element_size(&ty) != Some(self.held) {
             return None;
         }
         let (low, high) = span(&ty)?;
@@ -380,7 +407,7 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
     }
 
     /// Where `cond` holds.
-    fn holds(&mut self, cond: &'e Expr) -> Option<Where> {
+    pub(super) fn holds(&mut self, cond: &'e Expr) -> Option<Where> {
         match cond {
             Expr::At { expr, .. } => self.holds(expr),
             Expr::Cast { expr, ty: Type::Bool | Type::Int } if truth(expr) => self.holds(expr),
@@ -434,7 +461,7 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
     }
 
     /// `x` where the comparison holds, 0 elsewhere.
-    fn only(&mut self, there: Where, x: Small) -> Option<Small> {
+    pub(super) fn only(&mut self, there: Where, x: Small) -> Option<Small> {
         let word = if there.not { "pandn" } else { "pand" };
         let parts = self.pairs(word, &there.parts?, &x.parts);
         Some(Small { parts, low: x.low.min(0), high: x.high.max(0), from: None })
@@ -620,7 +647,7 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
         Some(parts)
     }
 
-    fn value(&mut self, e: &'e Expr) -> Option<Small> {
+    pub(super) fn value(&mut self, e: &'e Expr) -> Option<Small> {
         if let Expr::At { expr, .. } = e {
             return self.value(expr);
         }
@@ -755,7 +782,7 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
     }
 
     /// One vector whose lanes of 4 bytes add up to all of `parts`'.
-    fn joined(&mut self, parts: Vec<usize>, word: &'static str) -> usize {
+    pub(super) fn joined(&mut self, parts: Vec<usize>, word: &'static str) -> usize {
         parts.into_iter().reduce(|a, b| self.op(word, a, b)).expect("a part at least")
     }
 
@@ -866,7 +893,7 @@ impl<'l, 'e> Narrow<'l, 'e, '_, '_> {
     }
 
     /// The loop's body, statement by statement.
-    fn body(&mut self, body: &'e [IRNode]) -> Option<()> {
+    pub(super) fn body(&mut self, body: &'e [IRNode]) -> Option<()> {
         let mut own: HashSet<&'e str> = HashSet::default();
         let mut folded: HashSet<&'e str> = HashSet::default();
         for node in body.iter().filter(|n| !marker(n)) {
@@ -1040,7 +1067,7 @@ impl Lower<'_, '_> {
         for lane in [1, 2, 4].into_iter().filter(|lane| *lane >= held) {
             let mut plan = Plan::new(counter, limit, inclusive);
             plan.size = held;
-            let mut narrow = Narrow { lower: self, plan, changed: &changed, held, lane, avx: self.cg.cpu != Cpu::Sse2, temps: Vec::new(), steady: Vec::new() };
+            let mut narrow = Narrow::new(self, plan, &changed, held, lane);
             if narrow.body(body).is_none() {
                 continue;
             }
@@ -1075,6 +1102,21 @@ impl Lower<'_, '_> {
                 let dst = self.v(false);
                 self.emit(Ins::Bin { op: BinOp::Mul, wide: false, dst, a: v, b: Op::I(if lane == 1 { 0x0101_0101 } else { 0x0001_0001 }) });
                 Op::R(dst)
+            }
+        }
+    }
+
+    /// A value over 32 bits as one over 64, twice the same.
+    pub(super) fn doubled(&mut self, value: Op) -> Op {
+        match value {
+            Op::I(c) => Op::I(i64::from(c as u32).wrapping_mul(0x1_0000_0001)),
+            Op::R(v) => {
+                let (long, up, low, all) = (self.v(true), self.v(true), self.v(true), self.v(true));
+                self.emit(Ins::Ext { dst: long, src: v });
+                self.emit(Ins::Shift { left: true, wide: true, dst: up, a: long, count: Op::I(32) });
+                self.emit(Ins::ShiftZeros { wide: true, dst: low, a: up, count: Op::I(32) });
+                self.emit(Ins::Bin { op: BinOp::Or, wide: true, dst: all, a: up, b: Op::R(low) });
+                Op::R(all)
             }
         }
     }

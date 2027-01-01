@@ -69,6 +69,8 @@ struct Look<'n> {
     called: HashMap<Name, Option<u32>>,
     /// whether one starts threads
     shared: bool,
+    /// whether one that isn't Surf's own reads or writes as one step
+    awaits: bool,
 }
 
 impl<'n> Look<'n> {
@@ -85,6 +87,7 @@ impl<'n> Look<'n> {
             None => {
                 let to = callee_of(self.cg.0, self.cg.1, name);
                 self.shared |= to == "__sf_blocks_shared";
+                self.awaits |= common::is_atomic(to) && !runtime::is_runtime(&own.name);
                 let to = self.names.get(to).and_then(|is| is.function);
                 self.called.insert(*name, to);
                 to
@@ -173,7 +176,7 @@ pub(in super::super) fn globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashSet<Name
     let words = (cg.globals.len().div_ceil(64), (count as usize).div_ceil(64));
     let called = (cg.functions, cg.d.target);
     let found = crate::fast::parts(nodes, |part| {
-        let mut look = Look { names: &names, words, cg: called, addressed: vec![0; words.0], called: HashMap::default(), shared: false };
+        let mut look = Look { names: &names, words, cg: called, addressed: vec![0; words.0], called: HashMap::default(), shared: false, awaits: false };
         let mut all = Vec::with_capacity(part.len());
         for node in part {
             if let IRNode::Function { name, body, .. } = node {
@@ -184,13 +187,19 @@ pub(in super::super) fn globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashSet<Name
                 look.nodes(std::slice::from_ref(node), &mut Own { name: Name::default(), body: &[], bits: vec![0; words.0 + 2 * words.1], others: false });
             }
         }
-        (all, look.addressed, look.shared)
+        (all, look.addressed, look.shared, look.awaits)
     });
-    let (mut all, mut addressed, mut shared) = (Vec::with_capacity(count as usize), vec![0; words.0], false);
-    for (own, taken, starts) in found {
+    let (mut all, mut addressed, mut shared, mut awaits) = (Vec::with_capacity(count as usize), vec![0; words.0], false, false);
+    for (own, taken, starts, waits) in found {
         all.extend(own);
         addressed.iter_mut().zip(taken).for_each(|(all, more)| *all |= more);
         shared |= starts;
+        awaits |= waits;
+    }
+    // (such a read or write is how a program of C waits for another thread, or tells it that it's done: what other threads
+    // run has its address kept, so each is like a call of anything else)
+    if awaits {
+        all.iter_mut().filter(|own: &&mut Own| common::is_atomic(&own.name)).for_each(|own| own.others = true);
     }
 
     // the private ones
