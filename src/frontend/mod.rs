@@ -44,6 +44,7 @@ pub mod known;
 pub mod layout;
 pub mod byte_loops;
 pub mod vectors;
+pub mod once;
 pub mod operators;
 pub mod threads;
 mod builders;

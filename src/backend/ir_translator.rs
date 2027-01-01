@@ -322,6 +322,10 @@ impl IRTranslator {
             None
         };
         let functions = told.as_ref().unwrap_or(functions);
+        // (a function that gives the same in every round of a loop called once, before it: see `once`)
+        if opt >= Opt::O1 && !making {
+            crate::frontend::once::once(&mut chosen);
+        }
         // the types of the program as written: the optimizer and the code generators use the same
         crate::fast::done("chosen by processor and speed");
         crate::incremental::functions(&chosen);
