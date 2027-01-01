@@ -47,6 +47,7 @@ pub fn loops(program: &mut [IRNode], types: &mut Types, wide: bool, (deep, room,
         let vars: Vec<Name> = params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).map(Name::from).collect();
         let kinds: Vec<Ty> = vars.iter().map(|v| types.var(v).resolved()).collect();
         let gives = Ty::from_declared(return_type).resolved();
+        without_unused(body);
         let sums = match gives {
             Ty::Int => true,
             Ty::I64 | Ty::U64 => wide,
@@ -187,6 +188,13 @@ impl Apart<'_> {
                     out.extend(list);
                     continue;
                 }
+                // (`n.left = depth > 0 ? make(depth - 1) : null`)
+                IRNode::Assign { value, .. } | IRNode::Store { value, .. } if chosen(value, self.name) => {
+                    let mut list = vec![apart(node)];
+                    self.block(&mut list);
+                    out.extend(list);
+                    continue;
+                }
                 IRNode::Assign { value, .. } | IRNode::Return(Some(value)) | IRNode::Eval(value) => self.pull(value, &mut out, &mut true),
                 // (where it goes says where that is by itself: nothing a call changes)
                 IRNode::Store { dst, value } if still(dst) => self.pull(value, &mut out, &mut true),
@@ -235,6 +243,42 @@ impl Apart<'_> {
                 }
             }
             _ => *clean = false,
+        }
+    }
+}
+
+/// Whether `value` is one of two, chosen by a condition, and one of them calls `function`.
+fn chosen(value: &Expr, function: &str) -> bool {
+    match value {
+        Expr::Cast { expr, .. } => chosen(expr, function),
+        Expr::Ternary { then, otherwise, .. } => [then, otherwise].into_iter().any(|e| calls_itself(&[IRNode::Eval((**e).clone())], function)),
+        _ => false,
+    }
+}
+
+/// `to = c ? a : b` (see `chosen`) as `if c { to = a } else { to = b }`.
+fn apart(mut node: IRNode) -> IRNode {
+    fn value(node: &mut IRNode) -> &mut Expr {
+        let (IRNode::Assign { value, .. } | IRNode::Store { value, .. }) = node else { unreachable!("a value is given") };
+        let mut value = value;
+        while let Expr::Cast { expr, .. } = value {
+            value = expr;
+        }
+        value
+    }
+    let Expr::Ternary { cond, then, otherwise } = std::mem::replace(value(&mut node), Expr::Literal(Literal::Int(0))) else { unreachable!("one of two") };
+    let mut other = node.clone();
+    (*value(&mut node), *value(&mut other)) = ((*then).clone(), (*otherwise).clone());
+    IRNode::If { cond: (*cond).clone(), then_branch: vec![node], else_branch: Some(vec![other]) }
+}
+
+/// `body` without the arrays it declares and never names (numbers of 64 bits on their way, which are known now).
+fn without_unused(body: &mut [IRNode]) {
+    let mut named: crate::fast::HashSet<Name> = Default::default();
+    super::optimize::names(body, &mut |name| _ = named.insert(*name));
+    for node in body {
+        if let IRNode::VarDecl(locals) = node {
+            locals.retain(|l| !matches!(l.ty, Type::Array(..)) || l.init.is_some() || l.data.is_some() || named.contains(&l.name));
         }
     }
 }

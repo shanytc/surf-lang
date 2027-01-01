@@ -4342,7 +4342,9 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<Name, (
             if name.ends_with("_slow") && !in_loops.is_empty() && method(name) && callers.iter().any(|c| in_loops.contains(c) || with_them.keys().any(|(_, called)| called == c)) {
                 return None;
             }
-            if crate::frontend::runtime::is_runtime(name) && name.ends_with("_slow") && !lone {
+            // (and so does one of those Surf puts in a program of C, see `heap.c`)
+            let seldom = name.strip_suffix(crate::frontend::clib::OWN).is_some_and(|name| name.starts_with("__surf_") && name.ends_with("_slow"));
+            if (crate::frontend::runtime::is_runtime(name) && name.ends_with("_slow") && !lone) || seldom {
                 return None;
             }
             // (nor is one of the runtime's that seldom run, bigger than a call, but in another
@@ -9241,7 +9243,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst: joined, a: with_bytes, b: Op::R(added) });
             return Op::R(joined);
         }
-        // (what a place holds sent for: `search.sf`'s `__sf_fetch`)
+        // (what a place holds sent for: `strings.sf`'s `__sf_fetch`)
         if name == "__sf_fetch"
             && let [place] = args
         {
@@ -21681,9 +21683,11 @@ fn rare(b: &Block) -> bool {
 }
 
 /// The runtime's functions that a loop hardly ever calls: a list's index from its end or out of
-/// range, a list that grows.
+/// range, a list that grows, a block of memory of a size that none was given back of.
 fn hardly_ever(symbol: &str) -> bool {
-    ["__sf_list_back_slow", "__grow_slow", "__full_slow", "__push_slow", "__put_last_slow", "__put_first_slow", "__sf_list_grow"].iter().any(|name| symbol.ends_with(name))
+    ["__sf_list_back_slow", "__grow_slow", "__full_slow", "__push_slow", "__put_last_slow", "__put_first_slow", "__sf_list_grow", "__surf_more_slow", "__surf_back_slow"]
+        .iter()
+        .any(|name| symbol.ends_with(name))
 }
 
 /// The blocks that call what's hardly ever called (a list's index from its end or out of range, a

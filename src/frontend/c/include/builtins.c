@@ -82,7 +82,10 @@ static inline int __builtin_signbit(double x) {
     return bits < 0;
 }
 static inline void *__builtin_assume_aligned(const void *p, size_t n, ...) { return (void *)p; }
-static inline void __builtin_prefetch(const void *p, ...) {}
+static inline void __builtin_prefetch(const void *p, ...) {
+    void __sf_fetch(const void *);
+    __sf_fetch(p);
+}
 
 #ifdef _WIN32
 // the upper half of a product

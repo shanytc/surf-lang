@@ -987,7 +987,7 @@ impl Reader<'_> {
         } else {
             None
         };
-        let own = known.is_none_or(|word| self.is_own(word));
+        let own = known.is_none_or(|word| self.is_ours(word));
         self.depth += 1;
         let (words, mut few) = (self.words, None);
         if let Some(word) = known.filter(|word| !own && super::bytes::is_one(words.text(*word))) {

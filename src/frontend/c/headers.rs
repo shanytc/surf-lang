@@ -25,6 +25,12 @@ pub fn library(name: &str) -> Option<&'static str> {
     text("windows.h")?.lines().any(declares).then_some("kernel32.lib")
 }
 
+/// Whether one of these headers declares function `name`.
+pub fn declares(name: &str) -> bool {
+    let (of, pointer) = (format!(" {name}("), format!("*{name}("));
+    HEADERS.iter().any(|(_, text)| text.contains(&of) || text.contains(&pointer))
+}
+
 /// Header `name` (`stdio.h`), if it's one of these.
 pub fn text(name: &str) -> Option<&'static str> {
     let name = match name {

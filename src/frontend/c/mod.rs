@@ -8,6 +8,7 @@ mod bytes;
 mod decl;
 mod expr;
 mod headers;
+mod heap;
 mod jumps;
 mod lex;
 mod pp;
@@ -145,6 +146,8 @@ struct Reader<'a> {
     doubles: std::collections::BTreeSet<&'static str>,
     /// it prints what's left to functions of Surf's own (see `prints`)
     formatter: u8,
+    /// `malloc` and its kin are Surf's own
+    heap: bool,
     /// the entries of functions that take `...` whose addresses are taken (see `common::entry`)
     entries: HashSet<Name>,
     /// where what `library.c` has starts
@@ -208,6 +211,7 @@ impl<'a> Reader<'a> {
             blocks: Vec::new(),
             windows,
             small: file.is_some_and(|f| f.small),
+            heap: file.is_some_and(|f| f.heap),
             wchar,
             size_type,
             difference,
@@ -382,8 +386,25 @@ impl<'a> Reader<'a> {
         if self.is_own(word) {
             return Ok(self.own_name(word));
         }
+        let name = self.words.text(word);
+        if let Some(kin) = self.heaps_own(name) {
+            return Ok(kin);
+        }
+        // (one that may start a thread is called by a function that tells the heap so)
         self.is_outside(word, false);
-        Ok(self.words.text(word).into())
+        Ok(if self.outside.get(&word).is_some_and(|o| o.starts) { self.outside_name(word) } else { name.into() })
+    }
+
+    /// The function of Surf's own heap that's `name` in this program, if there is one.
+    fn heaps_own(&mut self, name: &str) -> Option<Name> {
+        let kin = heap::own_kin(name).filter(|_| self.heap)?;
+        self.formatter |= heap::USED;
+        Some(format!("{kin}{}", clib::OWN).into())
+    }
+
+    /// Whether function `word` is the program's, or Surf's in the place of one of the system's.
+    fn is_ours(&self, word: u32) -> bool {
+        self.is_own(word) || self.heap && heap::own_kin(self.words.text(word)).is_some()
     }
 
     /// The name of what's at function `word`'s address.
@@ -418,6 +439,9 @@ impl<'a> Reader<'a> {
             self.entries.insert(entry(kin));
             return entry(kin);
         }
+        if let Some(kin) = self.heaps_own(name) {
+            return kin;
+        }
         // (one of the system's: a function of ours that calls it, as where it is is known only once the program runs)
         self.is_outside(word, true);
         self.outside_name(word)
@@ -442,7 +466,8 @@ impl<'a> Reader<'a> {
         if self.types.in_memory(returns) && self.types.as_number(returns).is_none() {
             params.insert(0, value::bytes());
         }
-        self.outside.insert(word, Outside { address, gives, params, variadic });
+        let starts = self.heap && heap::may_start_threads(self.words.text(word));
+        self.outside.insert(word, Outside { address: address || starts, gives, params, variadic, starts });
     }
 
     fn outside_name(&self, word: u32) -> Name {
@@ -612,6 +637,8 @@ struct Outside {
     params: Vec<Type>,
     /// it takes `...`
     variadic: bool,
+    /// it may start a thread (see `heap`)
+    starts: bool,
 }
 
 /// A program of C, as the rest of the compiler goes on with it.
@@ -632,6 +659,8 @@ pub struct Options<'o> {
     pub small: bool,
     /// where headers are looked for, besides next to the file and among Surf's own
     pub folders: &'o [PathBuf],
+    /// `malloc` and its kin are Surf's (`include/heap.c`), not the system's
+    pub heap: bool,
 }
 
 /// What a file has in reading errors: its files, and what's wrong in them.
@@ -696,9 +725,15 @@ const MOST_PROBLEMS: usize = 20;
 /// Reads the program `text`, file `name`.
 pub fn read(name: &str, path: &Path, text: &str, o: &Options) -> Result<Program, CompileError> {
     let (mut program, formatter) = read_file(name, path, text, o)?;
-    for (which, name, text) in [(prints::WHOLE, "printf.c", prints::FORMATTER), (prints::IN_PIECES, "pieces.c", prints::PIECES)] {
+    // (a program that starts threads and never asks for memory has nothing to share)
+    let heap = if formatter & heap::USED != 0 { heap::HEAP } else { heap::NONE };
+    for (which, name, text) in [
+        (prints::WHOLE, "printf.c", prints::FORMATTER),
+        (prints::IN_PIECES, "pieces.c", prints::PIECES),
+        (heap::USED | heap::SHARED, "heap.c", heap),
+    ] {
         if formatter & which != 0 {
-            let (own, _) = read_file(&format!("Surf's {name}"), Path::new(name), text, &Options { defines: &[], folders: &[], ..*o })?;
+            let (own, _) = read_file(&format!("Surf's {name}"), Path::new(name), text, &Options { defines: &[], folders: &[], heap: false, ..*o })?;
             program.add(own);
         }
     }
@@ -770,7 +805,7 @@ fn named_bodies(pp: &Preprocessor, bodies: Vec<Body>) -> Vec<Body> {
 fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, u8), Vec<Problem>> {
     let mut problems: Vec<Problem> = Vec::new();
     let mut file = Reader::new(&pp.words, &pp.out, o.target);
-    file.small = o.small;
+    (file.small, file.heap) = (o.small, o.heap && file.windows);
     file.library = library;
     while file.tok().k != K::End && problems.len() < MOST_PROBLEMS {
         let start = file.i;
@@ -891,7 +926,7 @@ fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, u8)
         functions.push((name, Vec::new(), value::bytes()));
         nodes.push(IRNode::Function { name, params: Vec::new(), return_type: value::bytes(), body });
     }
-    for (word, Outside { address, gives, params, variadic }) in outside {
+    for (word, Outside { address, gives, params, variadic, starts }) in outside {
         // (one of Surf's runtime)
         if super::runtime::is_runtime(file.words.text(word)) {
             continue;
@@ -903,13 +938,17 @@ fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, u8)
             let own: Name = if variadic { format!("{GOES_TO}{name}{}", clib::OWN).into() } else { file.outside_name(word) };
             let params: Vec<(Name, Type)> = params.iter().enumerate().map(|(i, p)| (Name::from(format!("p{i}")), p.clone())).collect();
             let args = params.iter().map(|(p, _)| value::var(format!("{own}_{p}_var").into())).collect();
-            let body = if gives == Type::Void {
+            let mut body = if gives == Type::Void {
                 vec![IRNode::Call { name, args }]
             } else {
                 let call = super::Expr::Call { name, args };
                 let wide = matches!(gives, Type::I64 | Type::U64);
                 vec![IRNode::Return(Some(if wide { value::cast(call, gives.clone()) } else { call }))]
             };
+            if starts {
+                file.formatter |= heap::SHARED;
+                body.insert(0, IRNode::Call { name: format!("{}{}", heap::SHARE, clib::OWN).into(), args: Vec::new() });
+            }
             functions.push((own, params.clone(), gives.clone()));
             nodes.push(IRNode::Function { name: own, params, return_type: gives, body });
         }

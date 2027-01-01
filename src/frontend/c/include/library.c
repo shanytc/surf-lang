@@ -106,6 +106,18 @@ char *strndup(const char *text, size_t most) {
 }
 #endif
 
+#if defined(__SURF_MALLOC_H) && defined(_WIN32)
+// (`msvcrt.dll` has none)
+void *_recalloc(void *p, size_t count, size_t size) {
+    void *memset(void *, int, size_t);
+    size_t n = count * size, had = p ? _msize(p) : 0;
+    if (count && n / count != size) return 0;
+    char *to = realloc(p, n);
+    if (to && n > had) memset(to + had, 0, n - had);
+    return to;
+}
+#endif
+
 #if defined(__SURF_STDIO_H) && defined(_WIN32)
 long long _ftelli64(FILE *f) {
     fpos_t at;

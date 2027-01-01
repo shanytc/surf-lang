@@ -82,10 +82,6 @@ fn __sf_partition<T>(a: *T, n: int, f: fn(T) -> bool) -> int {
     return (at - a) as int + f(*at) as int;
 }
 
-// What's at `place` sent for from memory, for the cache: it's read soon. (One instruction, which the good code generator
-// puts in place of the call: see `lir.rs`; elsewhere it's not worth a call.)
-fn __sf_fetch(place: *u8) { }
-
 // `Ok` of the place of a value equal to `x`, or `Err` of the place where it would go (Rust's).
 fn __sf_binary<T>(a: *T, n: int, x: T) -> Result<int, int> {
     let at = __sf_lower<T>(a, n, x);

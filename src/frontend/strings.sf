@@ -138,6 +138,10 @@ fn __sf_speed() -> int {
 // No code by itself, and nothing at all where there's nothing to gain (see `optimize::speed`).
 fn __sf_soon(slots: *int, mask: int, hash: u32, items: *u8, size: int) { }
 
+// What's at `place` sent for from memory, for the cache: it's read soon. (One instruction, which the good code generator
+// puts in place of the call: see `lir.rs`; elsewhere it's not worth a call.)
+fn __sf_fetch(place: *u8) { }
+
 // What a loop noted to strike out in the bytes at `items` (see `strikes.rs`): for each of the `count` threes of numbers at
 // `noted`, `value` written from the first number on, by the second each time, up to the third, which is `far` at most. 32 KB
 // of them at a time, after the first 32 KB.
