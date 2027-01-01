@@ -494,6 +494,7 @@ fn type_of(text: &str) -> super::Type {
         "f32" => Type::F32,
         "bool" => Type::Bool,
         "u8" => Type::U8,
+        "u16" => Type::U16,
         "u32" => Type::U32,
         "i64" => Type::I64,
         "u64" => Type::U64,

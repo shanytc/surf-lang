@@ -757,7 +757,7 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
                 Some(program) => program,
                 None => read()?,
             };
-            surf_lang::frontend::clib::declare(Default::default());
+            surf_lang::frontend::clib::declare(Default::default(), Default::default());
             let parser = Parser::from_source(file, &program.start(), None, &options(whole)).named(file);
             if let Some(made) = compile_read(parser, Some(program), file, target, backend, format, opt, cpu, false, math, need_main, dump)? {
                 return Ok(made);

@@ -499,8 +499,8 @@ impl Reader<'_> {
 
     /// `value`, a value of the place's type, is written to it.
     pub fn write(&mut self, place: &E, value: &E) {
-        if let V::Shared(a, _) = &place.v {
-            return self.store(a, place.ty, value);
+        if let V::Shared(a, atomic) = &place.v {
+            return self.store(a, place.ty, value, *atomic);
         }
         let node = match &place.v {
             V::Var(name) => IRNode::Assign { name: *name, value: self.value(value) },

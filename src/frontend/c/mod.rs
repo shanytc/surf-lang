@@ -135,6 +135,9 @@ struct Reader<'a> {
     bodies: Vec<Body>,
     /// the functions written in the file
     own: HashSet<u32>,
+    /// those to be called, never put in place of their calls (`__attribute__((noinline))`), and whether the declaration being read says so
+    apart: HashSet<u32>,
+    says_apart: bool,
     globals: Vec<Global>,
     global_at: HashMap<Name, usize>,
     /// how many globals without a name of their own there are
@@ -227,6 +230,8 @@ impl<'a> Reader<'a> {
             vector: None,
             bodies: Vec::new(),
             own: HashSet::default(),
+            apart: HashSet::default(),
+            says_apart: false,
             globals: Vec::new(),
             global_at: HashMap::default(),
             statics: 0,
@@ -659,6 +664,8 @@ pub struct Program {
     pub arguments: bool,
     /// the sizes and comparisons it sorts by (see `sorts`)
     sorts: Vec<(i64, Name)>,
+    /// its functions that are called, never put in place of their calls: it says so
+    apart: Vec<Name>,
 }
 
 /// What a program is read with.
@@ -986,7 +993,8 @@ fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, u8)
         }
     }
     crate::fast::done("C: put together");
-    Ok((Program { nodes, functions, outside: called, arguments, sorts: std::mem::take(&mut file.sorted).into_iter().collect() }, file.formatter))
+    let apart = std::mem::take(&mut file.apart).into_iter().map(|word| file.own_name(word)).collect();
+    Ok((Program { nodes, functions, outside: called, arguments, sorts: std::mem::take(&mut file.sorted).into_iter().collect(), apart }, file.formatter))
 }
 
 /// What the name of the entry of a function that takes `...` starts with, for calls by its address: then how many
@@ -1029,6 +1037,7 @@ impl Program {
             }
         }
         self.functions.extend(other.functions.into_iter().filter(|(name, ..)| !there.contains(name)));
+        self.apart.extend(other.apart);
         for (name, gives) in other.outside {
             if !self.outside.iter().any(|(n, _)| *n == name) {
                 self.outside.push((name, gives));
@@ -1115,7 +1124,7 @@ impl Program {
         (defs.c, defs.raw_bytes, defs.c_heap) = (true, true, true);
         // (a 64-bit number comes back whole, as an address does)
         let whole = |t: Type| if matches!(t, Type::I64 | Type::U64) { value::bytes() } else { t };
-        clib::declare(self.outside.into_iter().map(|(name, gives)| (name, whole(gives))).collect());
+        clib::declare(self.outside.into_iter().map(|(name, gives)| (name, whole(gives))).collect(), self.apart.into_iter().collect());
     }
 }
 

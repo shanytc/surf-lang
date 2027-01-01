@@ -1115,6 +1115,13 @@ fn limb_code(name: &str, d: Dialect) -> Vec<String> {
 pub fn is_atomic(name: &str) -> bool {
     matches!(name, "__sf_atomic_add" | "__sf_atomic_swap" | "__sf_atomic_cas" | "__sf_atomic_load" | "__sf_atomic_store" | "__sf_atomic_load_ptr" | "__sf_atomic_cas_ptr")
         || is_atomic64(name)
+        || is_atomic_c(name)
+}
+
+/// Those only programs of C use (64-bit targets only), for what's `volatile` or `_Atomic`: of other sizes, and written
+/// by a plain `mov`.
+fn is_atomic_c(name: &str) -> bool {
+    name.strip_prefix("__sf_atomic_").is_some_and(|what| matches!(what, "load8" | "load16" | "load_f" | "store8" | "store16" | "put8" | "put16" | "put" | "put_ptr" | "put_f"))
 }
 
 /// The runtime's 64-bit atomic functions (64-bit targets only, see `threads.sf`): each takes the
@@ -1138,6 +1145,25 @@ pub fn atomic_code(name: &str, d: Dialect) -> Vec<String> {
         "__sf_atomic_cas_ptr" if d.target.arch == Arch::X86 => "__sf_atomic_cas",
         other => other,
     };
+    if is_atomic_c(name) {
+        let windows = d.target.os == Os::Windows;
+        let (at, [byte, two, four, eight]) = if windows { ("rcx", ["dl", "dx", "edx", "rdx"]) } else { ("rdi", ["sil", "si", "esi", "rsi"]) };
+        let double = if windows { "xmm1" } else { "xmm0" };
+        let (one, pair, int, wide) = (d.byte(&format!("[{at}]")), d.word(&format!("[{at}]")), d.dword(&format!("[{at}]")), d.qword(&format!("[{at}]")));
+        let code = match name.trim_start_matches("__sf_atomic_") {
+            "load8" => format!("movzx eax, {one}"),
+            "load16" => format!("movzx eax, {pair}"),
+            "load_f" => format!("movsd xmm0, {wide}"),
+            "store8" => format!("xchg {one}, {byte}"),
+            "store16" => format!("xchg {pair}, {two}"),
+            "put8" => format!("mov {one}, {byte}"),
+            "put16" => format!("mov {pair}, {two}"),
+            "put" => format!("mov {int}, {four}"),
+            "put_ptr" => format!("mov {wide}, {eight}"),
+            _ => format!("movsd {wide}, {double}"),
+        };
+        return vec![code, "ret".to_string()];
+    }
     if is_atomic64(name) {
         // (the arguments' registers: the place, then the others' addresses)
         let [at, a, b, c] = if d.target.os == Os::Windows { ["rcx", "rdx", "r8", "r9"] } else { ["rdi", "rsi", "rdx", "rcx"] };

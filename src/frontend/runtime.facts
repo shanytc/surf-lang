@@ -32,6 +32,16 @@ __sf_atomic_within;q;at:*u8,mask:int;int;
 __sf_atomic_load_small;q;at:*u8,mask:int;int;__sf_atomic_load __sf_atomic_within
 __sf_atomic_small;q;at:*u8,mask:int,keep:int,flip:int,n:int;int;__sf_atomic_cas __sf_atomic_load __sf_atomic_within
 __sf_atomic_cas_small;q;at:*u8,mask:int,expected:int,new:int;int;__sf_atomic_cas __sf_atomic_load __sf_atomic_within
+__sf_atomic_load8;q;at:*u8;int;
+__sf_atomic_load16;q;at:*u16;int;
+__sf_atomic_load_f;sq;at:*float;float;
+__sf_atomic_store8;q;at:*u8,value:int;;
+__sf_atomic_store16;q;at:*u16,value:int;;
+__sf_atomic_put8;q;at:*u8,value:int;;
+__sf_atomic_put16;q;at:*u16,value:int;;
+__sf_atomic_put;q;at:*int,value:int;;
+__sf_atomic_put_ptr;q;at:**u8,value:*u8;;
+__sf_atomic_put_f;q;at:*float,value:float;;
 __sf_atomic_load_ptr;sq;at:**u8;*u8;
 __sf_atomic_cas_ptr;q;at:**u8,expected:*u8,new:*u8;*u8;
 __sf_printf;q;format:*u8,values:*i64;;__sf_float_spec

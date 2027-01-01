@@ -208,6 +208,50 @@ fn __sf_atomic_cas_small(at: *u8, mask: int, expected: int, new: int) -> int {
     return 0;
 }
 
+// One byte, two, and a double, for programs of C (whose `volatile` and `_Atomic` these are, see
+// `c/shared.rs`): read from memory each time, as `__sf_atomic_load` does it.
+fn __sf_atomic_load8(at: *u8) -> int {
+    return *at as int;
+}
+
+fn __sf_atomic_load16(at: *u16) -> int {
+    return *at as int;
+}
+
+fn __sf_atomic_load_f(at: *float) -> float {
+    return *at;
+}
+
+// The low byte of `value`, or the low two, written as `__sf_atomic_store` does it.
+fn __sf_atomic_store8(at: *u8, value: int) {
+    *at = value as u8;
+}
+
+fn __sf_atomic_store16(at: *u16, value: int) {
+    *at = value as u16;
+}
+
+// Written each time it says so, but when other threads see it isn't said: C's `volatile`.
+fn __sf_atomic_put8(at: *u8, value: int) {
+    *at = value as u8;
+}
+
+fn __sf_atomic_put16(at: *u16, value: int) {
+    *at = value as u16;
+}
+
+fn __sf_atomic_put(at: *int, value: int) {
+    *at = value;
+}
+
+fn __sf_atomic_put_ptr(at: **u8, value: *u8) {
+    *at = value;
+}
+
+fn __sf_atomic_put_f(at: *float, value: float) {
+    *at = value;
+}
+
 // The same as `__sf_atomic_load` and `__sf_atomic_cas` for an address.
 fn __sf_atomic_load_ptr(at: **u8) -> *u8 {
     return *at;

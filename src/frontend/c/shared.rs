@@ -67,11 +67,8 @@ impl Reader<'_> {
     pub fn load(&mut self, a: &Addr, ty: Ty) -> Expr {
         match self.types.size(ty) {
             Some(8) if self.types.is_float(ty) => {
-                let at = self.address(a, &Type::I64);
-                let name = self.temp(Type::Float);
-                let to = self.wide_at(name);
-                self.put(IRNode::Call { name: "__sf_atomic_load64".into(), args: vec![at, to] });
-                var(name)
+                let at = self.address(a, &Type::Float);
+                self.atomic_call("__sf_atomic_load_f", vec![at])
             }
             Some(8) => {
                 let at = self.address(a, &bytes());
@@ -84,30 +81,45 @@ impl Reader<'_> {
                 let read = self.atomic_call("__sf_atomic_load", vec![at]);
                 self.from_bits(read, ty)
             }
-            _ => {
-                let at = self.address(a, &Type::U8);
-                let mask = self.small_mask(ty);
-                let read = self.atomic_call("__sf_atomic_load_small", vec![at, mask]);
+            size => {
+                let byte = size == Some(1);
+                let at = self.address(a, if byte { &Type::U8 } else { &Type::U16 });
+                let read = self.atomic_call(if byte { "__sf_atomic_load8" } else { "__sf_atomic_load16" }, vec![at]);
                 self.from_bits(read, ty)
             }
         }
     }
 
-    /// `value`, a `ty`, put at `a` now.
-    pub fn store(&mut self, a: &Addr, ty: Ty, value: &E) {
+    /// `value`, a `ty`, put at `a` now: where it's `atomic`, no other thread sees what's written before it after it.
+    pub fn store(&mut self, a: &Addr, ty: Ty, value: &E, atomic: bool) {
         let node = match self.types.size(ty) {
+            Some(8) if !atomic && self.types.is_float(ty) => {
+                let value = self.value(value);
+                IRNode::Call { name: "__sf_atomic_put_f".into(), args: vec![self.address(a, &Type::Float), value] }
+            }
+            Some(8) if !atomic => {
+                let value = self.value(value);
+                let value = if self.types.ir(ty) == bytes() { value } else { cast(value, bytes()) };
+                IRNode::Call { name: "__sf_atomic_put_ptr".into(), args: vec![self.address(a, &bytes()), value] }
+            }
             Some(8) => {
                 let from = self.wide_kept(value);
                 IRNode::Call { name: "__sf_atomic_store64".into(), args: vec![self.address(a, &Type::I64), from] }
             }
             Some(4) => {
                 let bits = self.bits_of(value);
-                IRNode::Call { name: "__sf_atomic_store".into(), args: vec![self.address(a, &Type::Int), bits] }
+                let name = if atomic { "__sf_atomic_store" } else { "__sf_atomic_put" };
+                IRNode::Call { name: name.into(), args: vec![self.address(a, &Type::Int), bits] }
             }
-            _ => {
+            size => {
                 let bits = self.bits_of(value);
-                let mask = self.small_mask(ty);
-                IRNode::Call { name: "__sf_atomic_small".into(), args: vec![self.address(a, &Type::U8), mask, int(0), bits, int(0)] }
+                let (name, of) = match (size == Some(1), atomic) {
+                    (true, true) => ("__sf_atomic_store8", Type::U8),
+                    (true, false) => ("__sf_atomic_put8", Type::U8),
+                    (false, true) => ("__sf_atomic_store16", Type::U16),
+                    (false, false) => ("__sf_atomic_put16", Type::U16),
+                };
+                IRNode::Call { name: name.into(), args: vec![self.address(a, &of), bits] }
             }
         };
         self.put(node);
@@ -280,12 +292,12 @@ impl Reader<'_> {
             }
             "__atomic_store_n" => {
                 let value = self.given(args[1].clone(), ty, "given")?;
-                self.store(&a, ty, &value);
+                self.store(&a, ty, &value, true);
                 return Ok(nothing);
             }
             "__atomic_clear" | "__sync_lock_release" => {
                 let zero = self.converted(zero, ty);
-                self.store(&a, ty, &zero);
+                self.store(&a, ty, &zero, true);
                 return Ok(nothing);
             }
             "__atomic_test_and_set" => {

@@ -130,7 +130,18 @@ fn worth(f: &Func, span: i64, tests: usize, cases: i64) -> bool {
 /// See above.
 pub(super) fn tables(f: &mut Func) {
     let mut gone: Vec<bool> = Vec::new();
-    for root in f.order.clone() {
+    // (a test that another of the same number goes to is part of a bigger tree, whose first one may come later in the code: an
+    // interpreter's loop has it at the end. So those are looked at after all others, if they're still there)
+    let mut part = vec![false; f.blocks.len()];
+    for b in &f.order {
+        if let Some((v, wide, .., yes, no)) = test(&f.blocks[*b]) {
+            for to in [yes, no] {
+                part[to] |= to != *b && f.blocks[to].ins.is_empty() && test(&f.blocks[to]).is_some_and(|t| t.0 == v && t.1 == wide);
+            }
+        }
+    }
+    let (parts, first): (Vec<B>, Vec<B>) = f.order.iter().partition(|b| part[**b]);
+    for root in first.into_iter().chain(parts) {
         if test(&f.blocks[root]).is_none() || gone.get(root).copied().unwrap_or(false) {
             continue;
         }

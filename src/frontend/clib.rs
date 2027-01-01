@@ -7,7 +7,7 @@
 use crate::frontend::names::Name;
 use super::lower::{CALL, CALL_CODE, FN_ADDRESS};
 use super::{Expr, IRNode, PrintArg};
-use crate::fast::HashMap;
+use crate::fast::{HashMap, HashSet};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -145,11 +145,19 @@ pub fn own(name: &str) -> Option<Name> {
 /// both come back whole). There's one program at a time.
 static DECLARED: RwLock<Option<HashMap<Name, super::Type>>> = RwLock::new(None);
 static ANY_DECLARED: AtomicBool = AtomicBool::new(false);
+/// The functions of a C program's own that it wants called, never put in place of their calls.
+static APART: RwLock<Option<HashSet<Name>>> = RwLock::new(None);
 
-/// The program declares these functions of the system's (none, for one that isn't C's).
-pub fn declare(functions: Vec<(Name, super::Type)>) {
+/// The program declares these functions of the system's (none, for one that isn't C's), and keeps these of its own `apart`.
+pub fn declare(functions: Vec<(Name, super::Type)>, apart: HashSet<Name>) {
+    *APART.write().unwrap() = Some(apart).filter(|apart| !apart.is_empty());
     ANY_DECLARED.store(!functions.is_empty(), Ordering::Relaxed);
     *DECLARED.write().unwrap() = Some(functions.into_iter().collect());
+}
+
+/// The program's functions that stay functions, whatever their size: it says so (`__attribute__((noinline))`).
+pub fn apart() -> HashSet<Name> {
+    APART.read().unwrap().clone().unwrap_or_default()
 }
 
 /// What the function of the system's `name` gives, if the program declares it.

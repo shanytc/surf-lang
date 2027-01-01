@@ -39,14 +39,17 @@ mod abreast;
 mod ahead;
 mod choices;
 mod downward;
+mod early;
 pub(super) mod globals;
 mod sums;
 mod swaps;
 mod tables;
 mod held;
+mod lent;
 mod in_a_row;
 mod kept;
 mod lanes;
+mod now;
 mod nulls;
 mod numbers;
 mod own;
@@ -373,7 +376,7 @@ fn kernel_registers(cg: &mut CodeGen, f: &Func, reg: &[u8], slot_at: &[i64], k: 
     let mut found = 0;
     let (start, labels) = (cg.out.len(), cg.labels);
     let (unclean, natural, bytes) = (vec![true; f.wide.len()], vec![false; f.wide.len()], vec![false; f.wide.len()]);
-    Emit { cg, f, reg, unclean, natural, slot_at: slot_at.to_vec(), frame: 0, saved: Vec::new(), saved_xmm: Vec::new(), compared: None, windows: true, tail: false, in_tail: false, xmm0_zero: false, bytes, leaving: None }.kernel(k);
+    Emit { cg, f, reg, unclean, natural, slot_at: slot_at.to_vec(), frame: 0, saved: Vec::new(), saved_xmm: Vec::new(), compared: None, windows: true, tail: false, in_tail: false, xmm0_zero: false, bytes, leaving: None, later: None }.kernel(k);
     cg.labels = labels;
     // (`xmm7`, `ymm7` and `zmm7` are one)
     for (at, _) in cg.out[start..].match_indices("mm") {
@@ -778,6 +781,11 @@ enum Ins {
     /// the function's parameters that arrive in registers, all at once: (where it lives, the
     /// register it arrives in)
     Params(Vec<(V, u8)>),
+    /// the frame is made here and the registers saved that the caller wants back, not where the function starts (see `early`)
+    Enter,
+    /// `dst` = `src`, which nothing reads any more: what's before `Enter` has it in another register than what's after it. (A `Mov` once
+    /// registers are chosen.)
+    Over { dst: V, src: V },
     /// `dst` = `src`, as many bits as `dst` has
     Mov { dst: V, src: Op },
     /// `dst` = the address
@@ -1177,6 +1185,7 @@ impl Ins {
             | Ins::Cmov { dst, .. }
             | Ins::Set { dst, .. }
             | Ins::Ext { dst, .. }
+            | Ins::Over { dst, .. }
             | Ins::Narrow { dst, .. }
             | Ins::Utf8 { dst, .. }
             | Ins::Range { dst, .. }
@@ -1223,7 +1232,7 @@ impl Ins {
             Ins::Vector(k) => out.push_all(k.defs()),
             Ins::Wide(w) => out.push_all(w.def()),
             Ins::FourRoots { first, second, zero, .. } => out.push_all([*first, *second].into_iter().chain(*zero)),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Soon { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => {},
+            Ins::Enter | Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Soon { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => {},
         }
     }
 
@@ -1249,6 +1258,7 @@ impl Ins {
             | Ins::Cmov { dst, .. }
             | Ins::Set { dst, .. }
             | Ins::Ext { dst, .. }
+            | Ins::Over { dst, .. }
             | Ins::Narrow { dst, .. }
             | Ins::Utf8 { dst, .. }
             | Ins::Range { dst, .. }
@@ -1295,7 +1305,7 @@ impl Ins {
             Ins::Vector(k) => k.defs_mut(),
             Ins::Wide(w) => w.def_mut().into_iter().collect(),
             Ins::FourRoots { first, second, zero, .. } => [first, second].into_iter().chain(zero).collect(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Soon { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
+            Ins::Enter | Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Soon { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
         }
     }
 
@@ -1339,7 +1349,8 @@ impl Ins {
             }
         }
         match self {
-            Ins::Params(_) => {}
+            Ins::Params(_) | Ins::Enter => {}
+            Ins::Over { src, .. } => out.push(*src),
             Ins::Mov { src, .. } => op(src, out),
             Ins::Lea { addr, .. } | Ins::Load { addr, .. } => addr.uses(out),
             Ins::Move16 { to, from } => {
@@ -1468,7 +1479,8 @@ impl Ins {
             }
         }
         match self {
-            Ins::Params(_) => {}
+            Ins::Params(_) | Ins::Enter => {}
+            Ins::Over { src, .. } => out.push(src),
             Ins::Mov { src, .. } => op(src, &mut out),
             Ins::Lea { addr, .. } | Ins::Load { addr, .. } => addr.uses_mut(&mut out),
             Ins::Move16 { to, from } => {
@@ -1653,6 +1665,7 @@ impl Ins {
                 | Ins::Set { cmp: Cmp::Regs(..), .. }
                 | Ins::Cmov { cmp: Cmp::Regs(..), .. }
                 | Ins::Ext { .. }
+                | Ins::Over { .. }
                 | Ins::Narrow { .. }
                 | Ins::Range { checked: false, .. }
                 | Ins::DivBy { .. }
@@ -2737,12 +2750,16 @@ struct Func {
     /// address of the one they're given first (see `own`)
     makers: HashSet<Name>,
     keep_not: HashSet<Name>,
+    /// how the program's functions called keep what they're given (see `unkept_params`), of those that don't all of it
+    lends: HashMap<Name, Vec<u8>>,
     /// whether calls hardly ever made may keep registers as they are (see `quiet`)
     quiet: bool,
     /// one of the runtime's or the library's own: made for long arrays, and in programs that have no use for its speed over short ones
     of_runtime: bool,
     /// the code of each scout: the block it's entered through, and all of its blocks (see `scout`)
     scouts: Vec<(B, Vec<B>)>,
+    /// whether it makes its frame later than where it starts (see `early`)
+    early: bool,
 }
 
 impl Func {
@@ -4345,6 +4362,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<Name, (
     let (hot, small) = sizes_in_place(nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if own(name))).count());
     // (the math functions made for both kinds of CPU: see `by_cpu`)
     let choices: HashSet<&str> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { name.strip_suffix(runtime::ANY) } else { None }).collect();
+    let apart = crate::frontend::clib::apart();
     // (whether `name` is called from one place, in `main` or a function that is too)
     let called_once = |name: &str| {
         let mut at = name;
@@ -4370,7 +4388,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<Name, (
             if name == "__sf_cell_new" {
                 return None;
             }
-            if name == "main" || !cg.lir.contains(name) || callers.iter().any(|c| *c == name) || crate::ready::stands_in(body) {
+            if name == "main" || !cg.lir.contains(name) || callers.iter().any(|c| *c == name) || crate::ready::stands_in(body) || apart.contains(name) {
                 return None;
             }
             // (an exact product's error, `math.sf`'s, goes in place of every call: it's what the
@@ -4543,7 +4561,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<Name, (
             if !only.contains_key(name.as_str()) {
                 continue;
             }
-            if name == "main" || !cg.lir.contains(name) || inline.contains_key(name) || !calls[name.as_str()].is_empty() || size(body, &unused) > 48 {
+            if name == "main" || !cg.lir.contains(name) || apart.contains(name) || inline.contains_key(name) || !calls[name.as_str()].is_empty() || size(body, &unused) > 48 {
                 continue;
             }
             for caller in &only[name.as_str()] {
@@ -5161,7 +5179,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let function = name.to_string();
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
-        let f = Func { wide: Vec::new(), float: Vec::new(), single: Vec::new(), exact: Default::default(), unspillable: Vec::new(), blocks: Default::default(), order: Default::default(), kept: Default::default(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os && !runtime::always_fast(name) || cg.cold(name), digits: (name.contains("radix") || name.contains("sort")) && crate::frontend::preprocess::library_code(name) || runtime::is_runtime(name) && name.contains("sort"), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: Default::default(), pairs: Default::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), quiet: cg.opt >= Opt::O1, of_runtime: runtime::is_runtime(name), scouts: Vec::new() };
+        let f = Func { wide: Vec::new(), float: Vec::new(), single: Vec::new(), exact: Default::default(), unspillable: Vec::new(), blocks: Default::default(), order: Default::default(), kept: Default::default(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os && !runtime::always_fast(name) || cg.cold(name), digits: (name.contains("radix") || name.contains("sort")) && crate::frontend::preprocess::library_code(name) || runtime::is_runtime(name) && name.contains("sort"), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: Default::default(), pairs: Default::default(), pairing: 0, makers: HashSet::default(), keep_not: HashSet::default(), lends: HashMap::default(), quiet: cg.opt >= Opt::O1, of_runtime: runtime::is_runtime(name), scouts: Vec::new(), early: false };
         let mut lower = Lower {
             cg,
             f,
@@ -9815,6 +9833,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             if own::keeps_not(name) {
                 self.f.keep_not.insert(symbol.as_str().into());
             }
+        }
+        // (and what it's given the address of no longer than it runs: see `lent`)
+        if let Some(how) = self.cg.unkept.get(name).filter(|how| surf && how.len() == passed.len() && how.iter().any(|how| *how < 2)) {
+            self.f.lends.entry(symbol.as_str().into()).or_insert_with(|| how.clone());
         }
         // (a C function whose signature is known, `sqrt` say, takes no more than it says: no
         // float passed in an int register too, as a variadic one's is on Windows)
@@ -19410,6 +19432,49 @@ fn tail_copies(f: &mut Func) {
     }
 }
 
+/// What a function gives is given to what it returns right away: by a block that does nothing else before the function's end
+/// (`out = given; return out`, as is left of a function put in place of its call), and by a call that's the last thing done on
+/// its way there. So that end is seen to be one: a call before it is made a jump, and a short one is made again, not jumped to.
+fn given_back(f: &mut Func) {
+    let alike = |f: &Func, a: V, b: V| f.wide[a] == f.wide[b] && f.float[a] == f.float[b] && f.single[a] == f.single[b];
+    for b in f.order.clone() {
+        while let Term::Ret(Some(v)) = f.blocks[b].term
+            && let Some(Ins::Mov { dst, src: Op::R(from) } | Ins::FMov { dst, src: from }) = f.blocks[b].ins.last()
+            && *dst == v
+            && alike(f, v, *from)
+        {
+            let from = *from;
+            let block = &mut f.blocks[b];
+            block.ins.pop();
+            block.term = Term::Ret(Some(from));
+        }
+    }
+    let counted = counts(f);
+    let (reads, _) = &*counted;
+    for b in f.order.clone() {
+        let returned = match f.blocks[b].term {
+            Term::Ret(Some(v)) => v,
+            Term::Jmp(to) if f.blocks[to].ins.is_empty() => match f.blocks[to].term {
+                Term::Ret(Some(v)) => v,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if let [.., Ins::Call { ret: Some(given), .. }, Ins::Mov { dst, src: Op::R(from) } | Ins::FMov { dst, src: from }] = &f.blocks[b].ins[..]
+            && *dst == returned
+            && from == given
+            && reads[*given] == 1
+            && alike(f, *given, returned)
+        {
+            let ins = &mut f.blocks[b].ins;
+            ins.pop();
+            if let Some(Ins::Call { ret, .. }) = ins.last_mut() {
+                *ret = Some(returned);
+            }
+        }
+    }
+}
+
 /// `term` going to block `to` instead of `from`.
 fn retarget(term: &mut Term, from: B, to: B) {
     match term {
@@ -20639,6 +20704,10 @@ impl Graph {
         let n = f.wide.len();
         let words = n.div_ceil(64).max(1);
         let mut g = Graph { with: vec![0; words * n], words, forbidden: vec![0; n], said: Vec::with_capacity(4 * n), hints: Vec::new(), hints_from: Vec::new(), cost: vec![0; n], count: vec![0; n], changed: vec![0; f.blocks.len()] };
+        // (what's run before the frame is made uses no register that has to be saved)
+        if f.early {
+            early::values(f).into_iter().for_each(|v| g.forbidden[v] |= callee_saved(os));
+        }
         // (an int and a float are never in the same registers)
         let mut floats = vec![0; words];
         (0..n).filter(|v| f.float[*v]).for_each(|v| put(&mut floats, v));
@@ -20658,7 +20727,7 @@ impl Graph {
                 let (defs, uses) = (ins.defs(), ins.uses());
                 // a copy can share its source's register (they hold the same value)
                 let same = match ins {
-                    Ins::Mov { src: Op::R(s), .. } | Ins::Ext { src: s, .. } | Ins::Range { src: s, .. } | Ins::FMov { src: s, .. } => Some(*s),
+                    Ins::Mov { src: Op::R(s), .. } | Ins::Ext { src: s, .. } | Ins::Range { src: s, .. } | Ins::FMov { src: s, .. } | Ins::Over { src: s, .. } => Some(*s),
                     _ => None,
                 };
                 for &d in &defs {
@@ -20785,7 +20854,7 @@ impl Graph {
                             g.hint(*v, Hint::Reg(*register));
                         }
                     }
-                    Ins::Mov { dst, src: Op::R(src) } | Ins::Ext { dst, src } | Ins::Narrow { dst, src, .. } | Ins::Range { dst, src, .. } => g.same(*dst, *src),
+                    Ins::Mov { dst, src: Op::R(src) } | Ins::Ext { dst, src } | Ins::Over { dst, src } | Ins::Narrow { dst, src, .. } | Ins::Range { dst, src, .. } => g.same(*dst, *src),
                     Ins::BinMem { dst, a, .. } | Ins::FBinMem { dst, a, .. } => g.same(*dst, *a),
                     Ins::FMulSub { dst, c, .. } | Ins::FMulMemSub { dst, c, .. } => g.same(*dst, *c),
                     Ins::Pair { op, dst, a, b: Two::Reg(b) } if ordered(op) => {
@@ -21645,12 +21714,18 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, NumberSet> {
         let graph = Graph::build(f, &live, os);
         match graph.color(f, os) {
             Ok(mut reg) => {
+                early::moved(f);
                 if !f.small {
                     refill::refilled(f, &mut reg, (&graph, &live), &kept_for, os);
                 }
                 saved_for_nothing(f, &reg, &around, os);
                 held_already(f, &reg, &places);
                 return Ok(reg);
+            }
+            // (not enough registers for what's run before the frame is made)
+            Err(spilled) if f.early && early::values(f).iter().any(|v| spilled.contains(v)) => {
+                early::undone(f);
+                merge_copies(f);
             }
             // (two doubles don't fit in a place in the frame: the caller makes those loops without them)
             Err(spilled) if spilled.iter().any(|v| f.pairs.contains_key(v)) => return Err(spilled.iter().filter_map(|v| f.pairs.get(v).copied()).collect()),
@@ -22397,6 +22472,14 @@ fn fold_op(how: Fold) -> VBin {
     }
 }
 
+/// The frame of a function that makes it later than where it starts (see `early`): which blocks start without it, and what it is.
+struct Later {
+    early: Vec<bool>,
+    frame: i64,
+    saved: Vec<u8>,
+    saved_xmm: Vec<(u8, i64)>,
+}
+
 struct Emit<'c, 'a, 'f> {
     cg: &'c mut CodeGen<'a>,
     f: &'f Func,
@@ -22426,6 +22509,7 @@ struct Emit<'c, 'a, 'f> {
     xmm0_zero: bool,
     /// the ints only ever read as their lowest byte (see `byte_only`)
     bytes: Vec<bool>,
+    later: Option<Later>,
 }
 
 impl Emit<'_, '_, '_> {
@@ -22438,6 +22522,15 @@ impl Emit<'_, '_, '_> {
 
     fn emit(&mut self, text: &str) {
         self.cg.emit(text);
+    }
+
+    /// From here on there's a frame, or there's none: as where block `b` starts, or (`end`) where it ends.
+    fn framed(&mut self, b: B, end: bool) {
+        let Some(later) = &self.later else { return };
+        (self.frame, self.saved, self.saved_xmm) = match later.early[b] && !(end && early::enters(&self.f.blocks[b])) {
+            true => (0, Vec::new(), Vec::new()),
+            false => (later.frame, later.saved.clone(), later.saved_xmm.clone()),
+        };
     }
 
     /// A trap for the check just compared (see `CodeGen::trapping`): `j<fails>` to a call after
@@ -23927,6 +24020,12 @@ impl Emit<'_, '_, '_> {
         let xmm0_zero = std::mem::take(&mut self.xmm0_zero);
         match ins {
             Ins::Vector(k) => self.kernel(k),
+            Ins::Enter => {
+                let later = self.later.as_ref().expect("the frame is made at the start, or here");
+                (self.frame, self.saved, self.saved_xmm) = (later.frame, later.saved.clone(), later.saved_xmm.clone());
+                make_frame(self.cg, &self.saved, self.frame, &self.saved_xmm);
+            }
+            Ins::Over { .. } => unreachable!("a `Mov` once registers are chosen"),
             Ins::Params(list) => {
                 let arrived = list.iter().filter(|(v, _)| self.reg[*v] != NONE);
                 let moves = arrived.clone().filter(|(v, _)| !self.f.float[*v]).map(|(v, from)| (self.reg[*v], *from, if self.f.wide[*v] { Move::Whole } else { Move::Half })).collect();
@@ -25186,7 +25285,13 @@ impl Emit<'_, '_, '_> {
             }
         }
         // (a block reached only through calls made jumps isn't made: what returned after them)
-        let tails: Vec<bool> = (0..f.blocks.len()).map(|b| self.tail && self.tail_call(b)).collect();
+        let mut tails = vec![false; f.blocks.len()];
+        if self.tail {
+            for (b, tail) in tails.iter_mut().enumerate() {
+                self.framed(b, true);
+                *tail = self.tail_call(b);
+            }
+        }
         let mut reached = vec![false; f.blocks.len()];
         let mut todo = vec![f.order[0]];
         while let Some(b) = todo.pop() {
@@ -25259,6 +25364,7 @@ impl Emit<'_, '_, '_> {
             if let Some(label) = &labels[b] {
                 self.cg.place_label(label);
             }
+            self.framed(b, false);
             // (a call the function returns from is a jump, and the block ends there)
             let tail = tails[b];
             self.xmm0_zero = false;
@@ -26424,7 +26530,17 @@ fn finish(f: &mut Func) {
     if set_branches(f) | decided_where_set(f) {
         f.clean();
     }
+    // (what's read and written in memory each time the program says so: calls till here, so that it is)
+    if now::now(f) {
+        folded_addresses(f);
+        // (not `tidy`: what's read is read whether its value is used or not, `(void)v;`)
+        let known = counts(f);
+        for b in &f.order {
+            f.blocks[*b].ins.retain(|ins| !matches!(ins, Ins::Lea { dst, .. } if known.0[*dst] == 0));
+        }
+    }
     tables::tables(f);
+    given_back(f);
     // (in one that calls itself after `ends_last`, which goes by the order its parts have here)
     if !f.again {
         in_a_row::in_a_row(f);
@@ -26520,6 +26636,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], re
         fuse(&mut f);
         bit_tests(&mut f);
         tidy(&mut f);
+        now::now(&mut f);
         kernels_changes(cg, &mut f);
         let reg = allocate(&mut f, os).unwrap_or_else(|_| panic!("internal error: a function made without pairs of doubles has some"));
         return emitted(cg, f, reg, name, windows);
@@ -26558,6 +26675,16 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], re
     swaps::swaps(&mut f);
     addresses_not_null(&mut f);
     counts_unmasked(&mut f);
+    // (variables whose address only calls are given, and keep no longer than they run: in registers)
+    if !f.small && !f.lends.is_empty() {
+        tidy(&mut f);
+        if direct_places(&mut f) {
+            tidy(&mut f);
+        }
+        if lent::lent(&mut f) {
+            tidy(&mut f);
+        }
+    }
     hoist(&mut f);
     folded_addresses(&mut f);
     // (each value kept in a register through a loop is read before it and written after it: not
@@ -26684,6 +26811,9 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], re
         let before = (windows && !f.small).then(|| f.clone());
         finish(&mut f);
         kernels_changes(cg, &mut f);
+        if name != "main" {
+            early::early(&mut f, windows);
+        }
         match allocate(&mut f, os) {
             Ok(reg) => {
                 // (fewer registers to give back, where doubles can wait elsewhere for the slower way)
@@ -26694,6 +26824,9 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], re
                 {
                     finish(&mut other);
                     kernels_changes(cg, &mut other);
+                    if name != "main" {
+                        early::early(&mut other, windows);
+                    }
                     if let Ok(new) = allocate(&mut other, os)
                         && kept(&new) < kept(&reg)
                         && other.slots.len() <= f.slots.len()
@@ -26717,6 +26850,33 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], re
 /// A frame's places of so many bytes in all are worth sharing (see `places`): all of a smaller one's are near `rsp`.
 const SHARED_FROM: i64 = 64;
 
+/// The frame of `frame` bytes is made, below the registers `saved` for the caller, and with the vector registers `saved_xmm` in it.
+fn make_frame(cg: &mut CodeGen, saved: &[u8], frame: i64, saved_xmm: &[(u8, i64)]) {
+    for r in saved {
+        cg.emit(&format!("push {}", self::name(*r, 8)));
+    }
+    if frame == 8 {
+        cg.emit("push rax"); // (shorter than taking 8 from rsp)
+    } else if frame > 0 {
+        // (on Windows a frame bigger than a page is touched a page at a time first)
+        let label = cg.new_label();
+        let (probes, taken) = common::stack_probes_x64(cg.d.target, frame as u32, &label, |m| cg.d.dword(m));
+        for probe in probes {
+            if probe.ends_with(':') {
+                cg.place_label(probe.trim_end_matches(':'));
+            } else {
+                cg.emit(&probe);
+            }
+        }
+        if frame > i64::from(taken) {
+            cg.emit(&format!("sub rsp, {}", frame - i64::from(taken)));
+        }
+    }
+    for (r, at) in saved_xmm {
+        cg.emit(&format!("movups {}, {}", CodeGen::memory("rsp", None, *at), self::name(*r, 8)));
+    }
+}
+
 /// Write function `name`'s code `f`, its values in registers `reg`.
 fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: bool) {
     let os = cg.d.target.os;
@@ -26736,11 +26896,18 @@ fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: boo
     });
     let saved: Vec<u8> = preference(os).iter().copied().filter(|r| returns && callee_saved(os) & bit(*r) != 0 && (reg.contains(r) || fills & bit(*r) != 0)).collect();
     let tail = name != "main" && escaping_places(&f).is_empty();
+    // (what's run before the frame is made, if it can do without: see `early`)
+    let early = if f.early { early::before(&f).filter(|early| early::holds(&f, early, &reg, callee_saved(os), windows, tail)) } else { None };
+    if f.early && early.is_none() {
+        early::undone(&mut f);
+    }
+    let whole = early.as_ref().map(|_| (f.clone(), cg.out.len()));
     let mut named = slots_named(&f);
     let bare = !named.contains(&true) && saved.is_empty() && !(returns && float_preference(os).iter().any(|r| callee_saved(os) & bit(*r) != 0 && reg.contains(r)));
     // (a call made a jump needs no room: the caller's is above the return address)
     let stays = |b: &B| {
         let calls = f.blocks[*b].ins.iter().filter(|ins| matches!(ins, Ins::Call { .. })).count();
+        let bare = bare || early.as_ref().is_some_and(|early| early[*b] && !early::enters(&f.blocks[*b]));
         calls > usize::from(tail && tail_call(&f, windows, bare, *b))
     };
     let calls = f.calls && f.order.iter().any(stays);
@@ -26833,28 +27000,8 @@ fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: boo
         cg.emit("align 16");
     }
     cg.out.push_str(&cg.d.function_start(&symbol));
-    for r in &saved {
-        cg.emit(&format!("push {}", self::name(*r, 8)));
-    }
-    if frame == 8 {
-        cg.emit("push rax"); // (shorter than taking 8 from rsp)
-    } else if frame > 0 {
-        // (on Windows a frame bigger than a page is touched a page at a time first)
-        let label = cg.new_label();
-        let (probes, taken) = common::stack_probes_x64(cg.d.target, frame as u32, &label, |m| cg.d.dword(m));
-        for probe in probes {
-            if probe.ends_with(':') {
-                cg.place_label(probe.trim_end_matches(':'));
-            } else {
-                cg.emit(&probe);
-            }
-        }
-        if frame > i64::from(taken) {
-            cg.emit(&format!("sub rsp, {}", frame - i64::from(taken)));
-        }
-    }
-    for (r, at) in &saved_xmm {
-        cg.emit(&format!("movups {}, {}", CodeGen::memory("rsp", None, *at), self::name(*r, 8)));
+    if early.is_none() {
+        make_frame(cg, &saved, frame, &saved_xmm);
     }
     if cg.recursive.contains(name) {
         ends_last(&mut f);
@@ -26882,7 +27029,17 @@ fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: boo
         }
     }
     let bytes = if f.small { byte_only(&f) } else { vec![false; f.wide.len()] };
-    Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, compared: None, windows, tail, in_tail: false, xmm0_zero: false, bytes, leaving: None }.body();
+    // (its blocks put in order, it's as it was; if it ever weren't: made again, the frame at its start)
+    let mut later = None;
+    if let Some((mut alone, from)) = whole {
+        let Some(early) = early::before(&f).filter(|early| early::holds(&f, early, &reg, callee_saved(os), windows, tail)) else {
+            early::undone(&mut alone);
+            cg.out.truncate(from);
+            return emitted(cg, alone, reg, name, windows);
+        };
+        later = Some(Later { early, frame, saved: saved.clone(), saved_xmm: saved_xmm.clone() });
+    }
+    Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, compared: None, windows, tail, in_tail: false, xmm0_zero: false, bytes, leaving: None, later }.body();
     cg.range_errors();
     cg.out.push_str(&cg.d.function_end(&symbol));
 }

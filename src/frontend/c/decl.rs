@@ -80,6 +80,7 @@ impl Reader<'_> {
                             align = self.words.text(self.toks[self.i + 2].v).parse().unwrap_or(16);
                         }
                     }
+                    K::Ident if matches!(self.words.text(t.v), "noinline" | "__noinline__") => self.says_apart = true,
                     K::Ident if matches!(self.words.text(t.v), "vector_size" | "__vector_size__") && self.toks[self.i + 1].is(P::LParen) => {
                         // (`sizeof(int) * 4` too; -1: not a size)
                         self.i += 2;
@@ -511,6 +512,7 @@ impl Reader<'_> {
         if t.is_word(w::STATIC_ASSERT) {
             return self.static_assert();
         }
+        self.says_apart = false;
         let (keep, base, align) = self.specifiers()?;
         if self.eat(P::Semi) {
             return Ok(());
@@ -524,6 +526,9 @@ impl Reader<'_> {
                 return Err(self.unexpected("a name"));
             }
             self.attributes();
+            if self.says_apart && self.types.is_function(ty) {
+                self.apart.insert(name);
+            }
             if first && self.types.is_function(ty) && self.tok().is(P::LBrace) {
                 return self.function(name, ty, at);
             }
