@@ -33,6 +33,7 @@ mod beside;
 mod blocks;
 mod by_two;
 mod chains;
+mod longer;
 mod longs;
 mod abreast;
 mod ahead;
@@ -24119,10 +24120,11 @@ impl Emit<'_, '_, '_> {
             // (the comparison first: a move leaves the flags as they are)
             Ins::Adc { dst, a, cmp, wide, sub } => {
                 self.compare(*wide, cmp);
+                let size = if self.f.wide[*dst] { 8 } else { 4 };
                 if self.reg[*dst] != self.reg[*a] {
-                    self.emit(&format!("mov {}, {}", self.r(*dst, 4), self.r(*a, 4)));
+                    self.emit(&format!("mov {}, {}", self.r(*dst, size), self.r(*a, size)));
                 }
-                let d = self.r(*dst, 4);
+                let d = self.r(*dst, size);
                 self.emit(&if *sub { format!("sbb {d}, -1") } else { format!("adc {d}, 0") });
             }
             // (the comparison first: moves leave the flags as they are)
@@ -26333,6 +26335,11 @@ fn finish(f: &mut Func) {
     zeros_by_itself(f);
     if !f.small && !f.cold {
         by_two::by_two(f);
+        if longer::longer(f) {
+            copies_seen_through(f);
+            folded_addresses(f);
+            tidy(f);
+        }
     }
     // (last, as these numbers would be seen to be known again)
     if f.small {
