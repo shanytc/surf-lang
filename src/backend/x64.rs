@@ -1805,7 +1805,12 @@ impl CodeGen<'_> {
         let likely = if functions.len() < MANY && crate::fast::threads(functions.len(), 8) > 1 {
             let from = wanted.into_iter().chain(self.called.iter().chain(&self.runtime).map(|name| &**name));
             let mut likely = common::named_from(&functions, from, self.d.target);
-            likely.retain(|name| !self.inline.contains_key(*name));
+            // (and last of all the small ones that go in place of most of their calls: some of them are called too, which is
+            // known once the longest function is made)
+            let (small, others): (Vec<&str>, Vec<&str>) = likely.into_iter().partition(|name| self.inline.contains_key(*name));
+            likely = small;
+            likely.retain(|name| !self.inline[*name].1);
+            likely.extend(others);
             likely
         } else {
             Vec::new()

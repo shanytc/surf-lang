@@ -1141,8 +1141,21 @@ impl Ins {
 
     #[inline]
     fn defs(&self) -> Few {
+        let mut out = Few::new();
+        self.tell_defs(&mut out);
+        out
+    }
+
+    /// Each register written.
+    #[inline(always)]
+    fn each_def(&self, what: impl FnMut(V)) {
+        self.tell_defs(&mut Each(what));
+    }
+
+    #[inline]
+    fn tell_defs(&self, out: &mut impl Told) {
         match self {
-            Ins::Params(list) => list.iter().map(|(v, _)| *v).collect(),
+            Ins::Params(list) => list.iter().for_each(|(v, _)| out.push(*v)),
             Ins::Mov { dst, .. }
             | Ins::Lea { dst, .. }
             | Ins::Load { dst, .. }
@@ -1202,13 +1215,13 @@ impl Ins {
             | Ins::PairLoad { dst, .. }
             | Ins::Alike { dst, .. }
             | Ins::ExponentRow { dst, .. }
-            | Ins::PairSecond { dst, .. } => Few::one(*dst),
-            Ins::DivRem { quot, rem, .. } => Few::two(*quot, *rem),
-            Ins::Call { ret, .. } => ret.iter().copied().collect(),
-            Ins::Vector(k) => k.defs(),
-            Ins::Wide(w) => w.def().into_iter().collect(),
-            Ins::FourRoots { first, second, zero, .. } => [*first, *second].into_iter().chain(*zero).collect(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Soon { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Few::new(),
+            | Ins::PairSecond { dst, .. } => out.push(*dst),
+            Ins::DivRem { quot, rem, .. } => out.push_all([*quot, *rem]),
+            Ins::Call { ret, .. } => ret.iter().for_each(|v| out.push(*v)),
+            Ins::Vector(k) => out.push_all(k.defs()),
+            Ins::Wide(w) => out.push_all(w.def()),
+            Ins::FourRoots { first, second, zero, .. } => out.push_all([*first, *second].into_iter().chain(*zero)),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Soon { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => {},
         }
     }
 
@@ -4013,6 +4026,20 @@ fn bytes_put_together(e: &Expr) -> usize {
     }
 }
 
+/// Whether a function of C's with body `body` gets a block of memory whenever it's called.
+fn gets_block(body: &[IRNode]) -> bool {
+    body.iter().any(|n| match n {
+        IRNode::If { .. } | IRNode::Loop { .. } => false,
+        n => {
+            let mut gets = false;
+            each_call(std::slice::from_ref(n), &mut |called| {
+                gets |= called.strip_suffix(crate::frontend::clib::OWN).is_some_and(|name| matches!(name, "__surf_malloc" | "__surf_calloc" | "__surf_realloc"));
+            });
+            gets
+        }
+    })
+}
+
 /// A function this small is put in place of its calls: it takes about what a call does
 /// (measured: the tests' programs and Snake are smallest, all together, around here).
 const SMALL: usize = 20;
@@ -4360,6 +4387,12 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<Name, (
             if (crate::frontend::runtime::is_runtime(name) && name.ends_with("_slow") && !lone) || seldom {
                 return None;
             }
+            let loops = |body: &[IRNode]| body.iter().any(|n| matches!(n, IRNode::Loop { .. }));
+            // (nor, for the faster code, does what makes a block bigger, or gets one each time it's called and goes through it: a
+            // text or table that grows, in a loop that seldom comes there. What they do takes far longer than the call)
+            if cg.opt != Opt::Os && (name.strip_suffix(crate::frontend::clib::OWN) == Some("__surf_realloc") || callers.len() > 1 && size > SMALL && gets_block(body) && loops(body)) {
+                return None;
+            }
             // (nor is one of the runtime's that seldom run, bigger than a call, but in another
             // such that calls it only: see `runtime::cold`)
             if cg.cold(name) && size > SMALL && !(callers.len() == 1 && cg.cold(callers[0])) {
@@ -4448,7 +4481,6 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<Name, (
                 // (one of the program's own with a loop in it, called in a loop from the only two places
                 // that call it, a heap's sifting down: one copy more, for every register it needs saved and given back
                 // in every round; not in a function that calls itself, which has saved them: quicksort's `compare`)
-                let loops = |body: &[IRNode]| body.iter().any(|n| matches!(n, IRNode::Loop { .. }));
                 let twice = k == 2 && size <= HOT && loops(body) && !callers.iter().any(|c| cg.recursive.contains(*c)) && !crate::frontend::preprocess::library_code(name) && !crate::frontend::runtime::is_runtime(name);
                 return (shorter || twice).then(|| (name.clone(), (node, shorter)));
             }
@@ -14301,7 +14333,7 @@ fn count(f: &Func) -> (Vec<u32>, Vec<u32>) {
         let block = &f.blocks[b];
         for ins in &block.ins {
             ins.each_use(|u| reads[u] += 1);
-            ins.defs().into_iter().for_each(|d| writes[d] += 1);
+            ins.each_def(|d| writes[d] += 1);
         }
         block.term.each_use(|u| reads[u] += 1);
     }
@@ -20398,7 +20430,7 @@ fn live_ends(f: &Func) -> Vec<Bits> {
         let read = |v: V, reads: &mut [u64], writes: &[u64]| reads[v / 64] |= (1 << (v % 64)) & !writes[v / 64];
         for ins in &block.ins {
             ins.each_use(|v| read(v, reads, writes));
-            ins.defs().iter().for_each(|v| writes[v / 64] |= 1 << (v % 64));
+            ins.each_def(|v| writes[v / 64] |= 1 << (v % 64));
         }
         block.term.each_use(|v| read(v, reads, writes));
     }
@@ -20421,11 +20453,11 @@ fn faint_ends(f: &Func) -> Vec<Bits> {
         let block = &f.blocks[b];
         block.term.each_use(|v| put(live, v));
         for ins in block.ins.iter().rev() {
-            let defs = ins.defs();
-            let kept = !ins.pure() || defs.iter().any(|d| has(live, *d));
-            for d in defs {
+            let mut kept = !ins.pure();
+            ins.each_def(|d| {
+                kept |= has(live, d);
                 take(live, d);
-            }
+            });
             if kept {
                 ins.each_use(|u| put(live, u));
             }
@@ -21737,9 +21769,9 @@ fn rare(b: &Block) -> bool {
 }
 
 /// The runtime's functions that a loop hardly ever calls: a list's index from its end or out of
-/// range, a list that grows, a block of memory of a size that none was given back of.
+/// range, a list that grows, a block of memory of a size that none was given back of, or that's made bigger.
 fn hardly_ever(symbol: &str) -> bool {
-    ["__sf_list_back_slow", "__grow_slow", "__full_slow", "__push_slow", "__put_last_slow", "__put_first_slow", "__sf_list_grow", "__surf_more_slow", "__surf_back_slow"]
+    ["__sf_list_back_slow", "__grow_slow", "__full_slow", "__push_slow", "__put_last_slow", "__put_first_slow", "__sf_list_grow", "__surf_more_slow", "__surf_back_slow", "__surf_realloc"]
         .iter()
         .any(|name| symbol.ends_with(name))
 }

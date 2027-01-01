@@ -167,10 +167,10 @@ impl Blocks {
             block.term.each_use(|v| put(&mut needed, v));
             let mut taken = graph.changed[b] | ones(&needed).fold(0, |m, v| m | of(v));
             for ins in block.ins.iter().rev() {
-                for d in ins.defs() {
+                ins.each_def(|d| {
                     taken |= of(d);
                     take(&mut needed, d);
-                }
+                });
                 ins.each_use(|v| {
                     taken |= of(v);
                     put(&mut needed, v);
@@ -201,7 +201,8 @@ pub(super) fn refilled(f: &mut Func, reg: &mut Vec<u8>, (graph, live): (&Graph, 
     if places.is_empty() {
         return false;
     }
-    let before = (f.clone(), reg.clone());
+    // (as it was, should what's found not hold)
+    let mut before = None;
     let mut blocks = Blocks::of(f, reg, graph, live);
     let mut used = reg.iter().filter(|r| **r != NONE).fold(0, |m, r| m | bit(*r));
     let mut new = Vec::new();
@@ -218,6 +219,9 @@ pub(super) fn refilled(f: &mut Func, reg: &mut Vec<u8>, (graph, live): (&Graph, 
             let kind = kind_of(f, places[&slot]);
             let needed = needed(f, &uses, &blocks);
             if let Some((r, inside)) = best(f, &uses, &needed, &blocks, kind, used, os) {
+                if before.is_none() {
+                    before = Some((f.clone(), reg.clone()));
+                }
                 let v = f.fresh_as(places[&slot], false);
                 reg.push(r);
                 used |= bit(r);
@@ -230,9 +234,7 @@ pub(super) fn refilled(f: &mut Func, reg: &mut Vec<u8>, (graph, live): (&Graph, 
             break;
         }
     }
-    if new.is_empty() {
-        return false;
-    }
+    let Some(before) = before else { return false };
     let live = liveness(f);
     let graph = Graph::build(f, &live, os);
     if !fits(f, reg, &graph) {
@@ -306,17 +308,21 @@ fn best(f: &Func, uses: &[Use], needed: &[bool], blocks: &Blocks, kind: Kind, us
     // and costs no less is no better)
     let mut looked: Vec<(u64, u64)> = Vec::new();
     for &r in registers.iter().filter(|r| allowed & bit(**r) != 0) {
-        let mut inside = vec![false; n];
-        let (mut most, mut which) = (0, 0u64);
-        for &b in around.iter().filter(|b| blocks.taken[**b] & bit(r) == 0) {
-            inside[b] = true;
-            most += saves[b];
-            which = (which.rotate_left(5) ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
         // (one the function has to give back as it was: written and read once each time it's called)
         let price = if callee_saved(os) & bit(r) != 0 && used & bit(r) == 0 { 6 * blocks.often[f.order[0]] } else { 0 };
         let than = best.as_ref().map_or(0, |(saved, ..)| *saved);
-        if most <= than + price || looked.iter().any(|(other, cost)| *other == which && *cost <= price) {
+        // (the most it can save, where it's free: most of them are ruled out by that)
+        let most: u64 = uses.iter().filter(|u| !u.only_there && blocks.taken[u.block] & bit(r) == 0).map(|u| saves[u.block]).sum();
+        if most <= than + price {
+            continue;
+        }
+        let mut inside = vec![false; n];
+        let mut which = 0u64;
+        for &b in around.iter().filter(|b| blocks.taken[**b] & bit(r) == 0) {
+            inside[b] = true;
+            which = (which.rotate_left(5) ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        if looked.iter().any(|(other, cost)| *other == which && *cost <= price) {
             continue;
         }
         looked.push((which, price));
@@ -346,20 +352,37 @@ fn changed_in(uses: &[Use], inside: &[bool], blocks: &Blocks) -> Vec<bool> {
     changed
 }
 
-/// What the ways into block `b` and out of it cost, if it's `within` the stretch or not: a read on each way in, and a write on
-/// each way out on which what's in the register is needed and may have changed.
-fn ways_of(b: B, within: bool, inside: &[bool], (needed, changed): (&[bool], &[bool]), blocks: &Blocks) -> u64 {
-    let way = |from: B, from_in: bool, to: B, to_in: bool| {
-        if !needed[to] || from_in == to_in || from_in && !changed[from] { 0 } else { 2 * blocks.way(from, to) }
-    };
-    let ins: u64 = blocks.from[b].iter().filter(|from| **from != b).map(|from| way(*from, inside[*from], b, within)).sum();
-    let outs: u64 = blocks.to[b].iter().filter(|to| **to != b).map(|to| way(b, within, *to, inside[*to])).sum();
-    ins + outs
+/// What the ways into block `b` of the stretch `inside` and out of it cost if it isn't in it, and if it is: a read on each way in,
+/// and a write on each way out on which what's in the register is needed and may have changed.
+fn ways_of(b: B, inside: &[bool], (needed, changed): (&[bool], &[bool]), blocks: &Blocks) -> (u64, u64) {
+    let (mut without, mut with) = (0, 0);
+    if needed[b] {
+        for &from in blocks.from[b].iter().filter(|from| **from != b) {
+            if !inside[from] {
+                with += 2 * blocks.way(from, b);
+            } else if changed[from] {
+                without += 2 * blocks.way(from, b);
+            }
+        }
+    }
+    for &to in blocks.to[b].iter().filter(|to| **to != b && needed[**to]) {
+        if inside[to] {
+            without += 2 * blocks.way(b, to);
+        } else if changed[b] {
+            with += 2 * blocks.way(b, to);
+        }
+    }
+    (without, with)
 }
 
 /// The blocks of `inside` that cost more than they save are taken out, from the ends of the stretch inwards.
 fn trimmed(inside: &mut [bool], (around, saves): (&[B], &[u64]), known: (&[bool], &[bool]), blocks: &Blocks) {
-    let out = |b: B, inside: &[bool]| inside[b] && ways_of(b, false, inside, known, blocks) + saves[b] <= ways_of(b, true, inside, known, blocks);
+    let out = |b: B, inside: &[bool]| {
+        inside[b] && {
+            let (without, with) = ways_of(b, inside, known, blocks);
+            without + saves[b] <= with
+        }
+    };
     let mut todo: Vec<B> = Vec::new();
     for &b in around {
         if out(b, inside) {
