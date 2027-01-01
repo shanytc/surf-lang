@@ -1006,6 +1006,15 @@ impl Reader<'_> {
             if let Some(e) = self.print_call(words.text(word), &mut args, &mut rest, at)? {
                 return Ok(e);
             }
+            if self.sorts
+                && words.text(word) == "qsort"
+                && let Some((size, by)) = super::sorts::known(&args)
+            {
+                self.sorted.insert((size, by));
+                args.truncate(2);
+                self.put(IRNode::Call { name: super::sorts::sorter(size, &by), args });
+                return Ok(self.e(V::Nothing, VOID, at));
+            }
         }
         // (one whose address is known only: as C's rules have it for all, see `Reader::function_address`)
         if variadic && own && !(self.windows && known.is_none()) {

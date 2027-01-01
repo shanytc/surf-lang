@@ -14,6 +14,7 @@ mod lex;
 mod pp;
 mod prints;
 mod shared;
+mod sorts;
 mod stmt;
 mod types;
 mod value;
@@ -148,6 +149,9 @@ struct Reader<'a> {
     formatter: u8,
     /// `malloc` and its kin are Surf's own
     heap: bool,
+    /// `qsort` is a function made for its comparison, and those there are to be
+    sorts: bool,
+    sorted: std::collections::BTreeSet<(i64, Name)>,
     /// the entries of functions that take `...` whose addresses are taken (see `common::entry`)
     entries: HashSet<Name>,
     /// where what `library.c` has starts
@@ -212,6 +216,8 @@ impl<'a> Reader<'a> {
             windows,
             small: file.is_some_and(|f| f.small),
             heap: file.is_some_and(|f| f.heap),
+            sorts: file.is_some_and(|f| f.sorts),
+            sorted: Default::default(),
             wchar,
             size_type,
             difference,
@@ -649,6 +655,8 @@ pub struct Program {
     pub outside: Vec<(Name, Type)>,
     /// whether it asks for what it was started with (`int main(int argc, char **argv)`)
     pub arguments: bool,
+    /// the sizes and comparisons it sorts by (see `sorts`)
+    sorts: Vec<(i64, Name)>,
 }
 
 /// What a program is read with.
@@ -661,6 +669,10 @@ pub struct Options<'o> {
     pub folders: &'o [PathBuf],
     /// `malloc` and its kin are Surf's (`include/heap.c`), not the system's
     pub heap: bool,
+    /// `qsort` by a comparison that's known is a function made for it
+    pub sorts: bool,
+    /// functions that are the program's, though they aren't in this file
+    pub own: &'o [String],
 }
 
 /// What a file has in reading errors: its files, and what's wrong in them.
@@ -725,6 +737,17 @@ const MOST_PROBLEMS: usize = 20;
 /// Reads the program `text`, file `name`.
 pub fn read(name: &str, path: &Path, text: &str, o: &Options) -> Result<Program, CompileError> {
     let (mut program, formatter) = read_file(name, path, text, o)?;
+    // (sorts by a comparison that's known: see `sorts`)
+    for (size, by) in std::mem::take(&mut program.sorts) {
+        let (text, own, functions) = sorts::made(size, &by, &program.nodes);
+        for f in functions {
+            let IRNode::Function { name, params, return_type, .. } = &f else { continue };
+            program.functions.push((*name, params.clone(), return_type.clone()));
+            program.nodes.push(f);
+        }
+        let options = Options { defines: &[], folders: &[], heap: false, sorts: false, own: &own, ..*o };
+        program.add(read_file("Surf's sort.c", Path::new("sort.c"), &text, &options)?.0);
+    }
     // (a program that starts threads and never asks for memory has nothing to share)
     let heap = if formatter & heap::USED != 0 { heap::HEAP } else { heap::NONE };
     for (which, name, text) in [
@@ -733,7 +756,7 @@ pub fn read(name: &str, path: &Path, text: &str, o: &Options) -> Result<Program,
         (heap::USED | heap::SHARED, "heap.c", heap),
     ] {
         if formatter & which != 0 {
-            let (own, _) = read_file(&format!("Surf's {name}"), Path::new(name), text, &Options { defines: &[], folders: &[], heap: false, ..*o })?;
+            let (own, _) = read_file(&format!("Surf's {name}"), Path::new(name), text, &Options { defines: &[], folders: &[], heap: false, sorts: false, ..*o })?;
             program.add(own);
         }
     }
@@ -805,7 +828,10 @@ fn named_bodies(pp: &Preprocessor, bodies: Vec<Body>) -> Vec<Body> {
 fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, u8), Vec<Problem>> {
     let mut problems: Vec<Problem> = Vec::new();
     let mut file = Reader::new(&pp.words, &pp.out, o.target);
-    (file.small, file.heap) = (o.small, o.heap && file.windows);
+    (file.small, file.heap, file.sorts) = (o.small, o.heap && file.windows, o.sorts && file.windows);
+    if !o.own.is_empty() {
+        file.own.extend(pp.out.iter().filter(|t| t.k == K::Ident && o.own.iter().any(|name| name == pp.words.text(t.v))).map(|t| t.v));
+    }
     file.library = library;
     while file.tok().k != K::End && problems.len() < MOST_PROBLEMS {
         let start = file.i;
@@ -851,13 +877,14 @@ fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, u8)
             let (at, elsewhere) = (g.at, g.elsewhere);
             found.push((r.finished(g), elsewhere, at));
         }
-        (made, wrong, found, std::mem::take(&mut r.texts), std::mem::take(&mut r.outside), std::mem::take(&mut r.doubles), r.formatter, std::mem::take(&mut r.entries))
+        (made, wrong, found, std::mem::take(&mut r.texts), std::mem::take(&mut r.outside), std::mem::take(&mut r.doubles), r.formatter, std::mem::take(&mut r.entries), std::mem::take(&mut r.sorted))
     });
     crate::fast::done("C: functions read");
     let mut file = file;
     let mut made: Vec<Option<Made>> = bodies.iter().map(|_| None).collect();
     let mut globals: Vec<(Local, bool, u32)> = Vec::new();
-    for (functions, wrong, found, texts, outside, doubles, formatter, entries) in read {
+    for (functions, wrong, found, texts, outside, doubles, formatter, entries, sorted) in read {
+        file.sorted.extend(sorted);
         file.formatter |= formatter;
         file.entries.extend(entries);
         file.doubles.extend(doubles);
@@ -954,7 +981,7 @@ fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, u8)
         }
     }
     crate::fast::done("C: put together");
-    Ok((Program { nodes, functions, outside: called, arguments }, file.formatter))
+    Ok((Program { nodes, functions, outside: called, arguments, sorts: std::mem::take(&mut file.sorted).into_iter().collect() }, file.formatter))
 }
 
 /// What the name of the entry of a function that takes `...` starts with, for calls by its address: then how many

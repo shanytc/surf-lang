@@ -743,7 +743,7 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
         if !target.is_64_bit() {
             return Err(BuildError::Message(format!("programs of C are built for 64-bit targets, not {target}")));
         }
-        let program = c::read(file, path, source, &c::Options { defines, target, small: opt == Opt::Os, folders: &[], heap: !matches!(math, MathFrom::CLibrary) }).map_err(|errors| BuildError::Compile(errors.render(file)))?;
+        let program = c::read(file, path, source, &c::Options { defines, target, small: opt == Opt::Os, folders: &[], heap: !matches!(math, MathFrom::CLibrary), sorts: opt != Opt::O0 && !matches!(math, MathFrom::CLibrary), own: &[] }).map_err(|errors| BuildError::Compile(errors.render(file)))?;
         let parser = Parser::from_source(file, &program.start(), None, &options(true)).named(file);
         // (without the checks of Surf's programs: C has none)
         return compile_read(parser, Some(program), file, target, backend, format, opt, cpu, false, math, need_main, dump).map(|made| made.expect("a program read whole"));
