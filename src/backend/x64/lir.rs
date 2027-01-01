@@ -15087,7 +15087,9 @@ const DIRECT: u32 = 6;
 /// by a `lea`), and is only used as the base of a few memory operands: those name the place
 /// itself (`[rsp+2348]` for `[rbx+2308]` after `lea rbx, [rsp+40]`), and the address is never
 /// made. A function's code put in place of a call given `&s` reads `s`'s fields that way.
-fn direct_places(f: &mut Func) {
+/// Returns whether any does.
+fn direct_places(f: &mut Func) -> bool {
+    let mut any = false;
     for _ in 0..8 {
         let counted = counts(f);
         let (reads, writes) = &*counted;
@@ -15157,7 +15159,7 @@ fn direct_places(f: &mut Func) {
             }
         }
         if places.is_empty() {
-            return;
+            return any;
         }
         let direct = |addr: &mut Addr| {
             if let Base::Reg(v) = addr.base
@@ -15173,7 +15175,9 @@ fn direct_places(f: &mut Func) {
             }
             block.ins.iter_mut().flat_map(Ins::addrs_mut).for_each(direct);
         }
+        any = true;
     }
+    any
 }
 
 /// A place past the start of what a pointer points to (`p + 24`, `p` read or written through
@@ -26441,8 +26445,11 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], re
     // for the shorter code)
     if !f.small {
         // (a copy of a place's address that nothing reads would keep the place in memory)
+        // (and so would the address of one that's now named itself, made in a loop for nothing)
         tidy(&mut f);
-        direct_places(&mut f);
+        if direct_places(&mut f) {
+            tidy(&mut f);
+        }
         promote(&mut f, &cg.private_globals, &cg.touched_globals, None);
         own::own_fields(&mut f);
     } else {
