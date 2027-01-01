@@ -54,6 +54,7 @@ mod places;
 mod reals;
 mod rooms;
 mod singles;
+mod sizes;
 mod smalls;
 mod scout;
 mod tested;
@@ -2817,6 +2818,13 @@ impl Func {
                 other => other,
             };
             self.blocks[b].term = term;
+        }
+        // (a loop whose first block was one of those starts with the one it led to: `while (i < n && a[i])`)
+        for i in 0..self.heads.len() {
+            let first = through(&self.blocks, self.heads[i]);
+            if !self.heads.contains(&first) {
+                self.heads[i] = first;
+            }
         }
         // (a block that jumps to one it's the only way into takes that one's code: what's worked
         // out in one block is seen there; not a loop's first block, which `hoist` knows)
@@ -16436,8 +16444,8 @@ fn still_read(f: &Func, places: &[(usize, i64, i64)]) -> Vec<Vec<bool>> {
 /// writes it, and written back only where it may be read after (see `still_read`): a variable of
 /// the loop's body is neither. Loops inside others first, so the reads and writes before and after them can go on
 /// out. With `only`, only those places in the frame (and no global), each with the value kept there, whose kind its register
-/// is of (an `f32` as it is: see `singles`). The registers it makes.
-fn promote(f: &mut Func, private: &HashSet<Name>, touched: &globals::Touched, only: Option<&ByNumber<V>>) -> Vec<V> {
+/// is of (an `f32` as it is: see `singles`). `calm`: only in loops that call nothing. The registers it makes.
+fn promote(f: &mut Func, private: &HashSet<Name>, touched: &globals::Touched, only: Option<&ByNumber<V>>, calm: bool) -> Vec<V> {
     // (no pointer is to a place made for a value there was no register for)
     let escaping = if only.is_some() { NumberSet::default() } else { escaping_places(f) };
     // (the blocks that read or write one of `only`)
@@ -16567,7 +16575,7 @@ fn promote(f: &mut Func, private: &HashSet<Name>, touched: &globals::Touched, on
                 touch_other(addr, &mut note);
             }
         }
-        if vector {
+        if vector || calm && calls {
             continue;
         }
         let mut kept: Vec<(Kept, u8, bool)> = kept.into_iter().filter_map(|(k, how)| how.map(|(size, float)| (k, size, float))).collect();
@@ -20844,6 +20852,12 @@ impl Graph {
         self.hint(b, Hint::Same(a));
     }
 
+    /// Whether `v` is needed after a call, which leaves nothing in the registers that aren't saved.
+    fn after_calls(&self, f: &Func, v: V, os: Os) -> bool {
+        let any = if f.float[v] { float_allocatable(f) } else { ALLOCATABLE } & !callee_saved(os);
+        self.forbidden[v] & any == any
+    }
+
     /// A register for each virtual one, or the ones that can't get any.
     fn color(&self, f: &Func, os: Os) -> Result<Vec<u8>, Vec<V>> {
         let floats = float_allocatable(f);
@@ -21550,16 +21564,19 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, NumberSet> {
     }
     // (the registers `promote` made: one kept in the frame after all stays there)
     let mut made: NumberSet = Default::default();
+    // (and those of its second try, in the loops inside that call nothing)
+    let mut made_again: NumberSet = Default::default();
     // (the places in the frame values are kept in: nothing else is there, and no pointer is to one)
     let mut places: NumberSet = Default::default();
     tidy(f);
     f.renumber();
-    for _ in 0..64 {
+    for round in 0..64 {
         let live = liveness(f);
         if remove_dead(f, &live) {
             continue;
         }
-        match Graph::build(f, &live, os).color(f, os) {
+        let graph = Graph::build(f, &live, os);
+        match graph.color(f, os) {
             Ok(reg) => {
                 saved_for_nothing(f, &reg, &around, os);
                 held_already(f, &reg, &places);
@@ -21585,9 +21602,23 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, NumberSet> {
                 // (a value kept in the frame for want of registers somewhere in the function is
                 // still kept in a register in each loop that uses it, read before the loop and
                 // written back after: it's in the frame only where registers run short)
-                let fresh: ByNumber<V> = kept_at.into_iter().filter(|(_, v)| !made.contains(v)).collect();
+                let fresh: ByNumber<V> = kept_at.iter().filter(|(_, v)| !made.contains(v)).copied().collect();
+                // (one that had a register through a loop, and lost it as the loop calls something that it's needed after: it has
+                // one in the loops inside that call nothing, where those a call leaves nothing in are free)
+                let again: ByNumber<V> = if f.small || round > 16 { Default::default() } else { kept_at.iter().filter(|(_, v)| made.contains(v) && !made_again.contains(v) && graph.after_calls(f, *v, os)).copied().collect() };
+                // (a loop turned round, with its test last, starts with another block than it did)
+                if !(fresh.is_empty() && again.is_empty()) {
+                    f.heads = ways::loops(f).0;
+                }
                 if !fresh.is_empty() {
-                    made.extend(promote(f, &HashSet::default(), &Default::default(), Some(&fresh)));
+                    made.extend(promote(f, &HashSet::default(), &Default::default(), Some(&fresh), false));
+                }
+                if !again.is_empty() {
+                    let new = promote(f, &HashSet::default(), &Default::default(), Some(&again), true);
+                    made.extend(new.iter().copied());
+                    made_again.extend(new);
+                }
+                if !fresh.is_empty() || !again.is_empty() {
                     merge_copies(f);
                 }
                 // (what's read from the frame for one instruction is read by that instruction)
@@ -26427,6 +26458,8 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], re
         }
         f.clean();
     }
+    // (copies of a few bytes, now that the number's known)
+    sizes::known(&mut f);
     // (strings let go on a way that never held any)
     held::never_held(&mut f, &["__sf_str_release_all", "__sf_str_release_all_mt"].map(|name| cg.d.function_symbol(name)));
     if new_and_empty(&mut f) {
@@ -26451,10 +26484,16 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], re
         if direct_places(&mut f) {
             tidy(&mut f);
         }
-        promote(&mut f, &cg.private_globals, &cg.touched_globals, None);
+        promote(&mut f, &cg.private_globals, &cg.touched_globals, None, false);
         own::own_fields(&mut f);
     } else {
         own::own_fields(&mut f);
+    }
+    // (a number of bytes that was kept in the frame till now: a 64-bit one is given by its address)
+    if sizes::any(&f) {
+        tidy(&mut f);
+        constants(&mut f, &cg.tables);
+        sizes::known(&mut f);
     }
     differences(&mut f);
     known_tests(&mut f);

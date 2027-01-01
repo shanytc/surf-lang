@@ -6,6 +6,9 @@
 // gives back to back being neighbours, and has the processor fetch the whole page as it comes to it. Bigger blocks are the
 // system's, as are those Windows' own functions give (`_strdup`): told by their address, and given back to it.
 //
+// One made bigger than 1 MB (`realloc`: a text, a list that grows) gets 32 GB of addresses to itself, of which as much is memory
+// as it has asked for: from then on it grows where it is, nothing is copied, and it's never there twice.
+//
 // Until the program starts a thread (see `__surf_heap_share`) nothing is locked. From then on there are sixteen heaps, each
 // with a lock; a thread has the one its number says, and a block goes back to the one it's from.
 typedef unsigned long long size_t;
@@ -18,6 +21,7 @@ _Noreturn void abort(void);
 void *memcpy(void *to, const void *from, size_t n);
 void *memset(void *to, int c, size_t n);
 void *VirtualAlloc(void *at, size_t size, unsigned how, unsigned may);
+int VirtualFree(void *at, size_t size, unsigned how);
 unsigned GetCurrentThreadId(void);
 int SwitchToThread(void);
 // (the processor is asked for what's there: see `strings.sf`)
@@ -46,6 +50,15 @@ static struct {
 // (`kept` is that with threads; `back` the pages with blocks given back; `at` where the next block is cut)
 static struct Heap { Kept *kept[SIZES]; char *at[SIZES]; unsigned back[SIZES]; int lock; } __surf_heaps[HEAPS];
 static struct { size_t next, made, table; int lock, threads, none; } __surf_spans;
+
+#define ALONE 0x800000000ull
+#define ALL_ALONE 32
+#define LARGE 1048576
+// The blocks that have addresses to themselves: where the first one's are, and of each how many bytes the program asked for
+// (0: none there) and how many are memory. They don't all start at the same place in a page: arrays gone through side by side
+// would be in each other's way.
+static struct { char *range; int none; struct { size_t n, made; } of[ALL_ALONE]; } __surf_alone;
+#define BEFORE(i) ((size_t)((i) & 15) * 4352)
 
 // The sizes: 16, 16, 32, 48, ... 1024, then eight to each power of two.
 static unsigned __surf_which(size_t n) {
@@ -169,13 +182,92 @@ static void *__surf_more_slow(size_t n) {
     return p;
 }
 
+// Which of those block `p` is, or ALL_ALONE.
+static size_t __surf_alone_slow(void *p) {
+    size_t at = (char *)p - __surf_alone.range;
+    return __surf_alone.range && at < ALONE * ALL_ALONE ? at / ALONE : ALL_ALONE;
+}
+
+static void __surf_let_go_slow(size_t i) {
+    // (given back twice; and with no bytes `VirtualFree` takes all of them)
+    if (!__surf_alone.of[i].made) abort();
+    VirtualFree(__surf_alone.range + i * ALONE, __surf_alone.of[i].made, 0x4000);
+    __surf_alone.of[i].made = 0;
+    __atomic_store_n(&__surf_alone.of[i].n, 0, 3);
+}
+
+// Memory for `n` bytes of block `i` (an eighth more, 16 MB at most: one that grows a little at a time asks less often).
+static int __surf_grown_slow(size_t i, size_t n) {
+    size_t made = __surf_alone.of[i].made, all = BEFORE(i) + n;
+    if (n > ALONE - LARGE) return 0;
+    if (all > made) {
+        size_t more = n >> 3;
+        if (more > 16777216) more = 16777216;
+        size_t to = all + more + 65535 & -65536;
+        char *at = __surf_alone.range + i * ALONE + made;
+        if (to > ALONE || !VirtualAlloc(at, to - made, 0x1000, 4)) {
+            to = all + 4095 & -4096;
+            if (!VirtualAlloc(at, to - made, 0x1000, 4)) return 0;
+        }
+        __surf_alone.of[i].made = to;
+    }
+    return 1;
+}
+
+// A block of the system's, or one of those alone, as `n` bytes.
+static void *__surf_regrow_slow(void *p, size_t n) {
+    size_t i = __surf_alone_slow(p);
+    if (i < ALL_ALONE) {
+        if (!n) {
+            __surf_let_go_slow(i);
+            return 0;
+        }
+        size_t had = __surf_alone.of[i].n;
+        if (__surf_grown_slow(i, n)) {
+            size_t need = BEFORE(i) + n + 65535 & -65536, made = __surf_alone.of[i].made;
+            // (made much smaller: the rest goes back)
+            if (need < made >> 1 && VirtualFree(__surf_alone.range + i * ALONE + need, made - need, 0x4000)) __surf_alone.of[i].made = need;
+            __surf_alone.of[i].n = n;
+            return p;
+        }
+        void *to = malloc(n);
+        if (!to) return 0;
+        memcpy(to, p, n < had ? n : had);
+        __surf_let_go_slow(i);
+        return to;
+    }
+    if (n <= LARGE || n > ALONE - LARGE || __surf_alone.none) return realloc(p, n);
+    size_t had = _msize(p);
+    if (n <= had) return realloc(p, n);
+    if (__surf_spans.threads) __surf_lock_slow(&__surf_spans.lock);
+    if (!__surf_alone.range) {
+        __surf_alone.range = VirtualAlloc(0, ALONE * ALL_ALONE, 0x2000, 4);
+        __surf_alone.none = !__surf_alone.range;
+    }
+    for (i = 0; i < ALL_ALONE && __atomic_load_n(&__surf_alone.of[i].n, 2); i++) {}
+    if (__surf_alone.none) i = ALL_ALONE;
+    if (i < ALL_ALONE) __surf_alone.of[i].n = n;
+    if (__surf_spans.threads) __surf_unlock(&__surf_spans.lock);
+    if (i == ALL_ALONE) return realloc(p, n);
+    if (!__surf_grown_slow(i, n)) {
+        __atomic_store_n(&__surf_alone.of[i].n, 0, 3);
+        return realloc(p, n);
+    }
+    char *to = __surf_alone.range + i * ALONE + BEFORE(i);
+    memcpy(to, p, had);
+    free(p);
+    return to;
+}
+
 // A block that isn't given back in the quick way: none, the system's, the first of its page, with threads, or one that was
 // given back just now.
 static void __surf_back_slow(void *p) {
     if (!p) return;
     size_t at = (char *)p - __surf_heap.range;
     if (!__surf_heap.range || at >= RANGE) {
-        free(p);
+        size_t i = __surf_alone_slow(p);
+        if (i < ALL_ALONE) __surf_let_go_slow(i);
+        else free(p);
         return;
     }
     Page *page = (Page *)__surf_heap.range + (at >> 12);
@@ -237,7 +329,7 @@ static size_t __surf_held(void *p) {
 void *__surf_realloc(void *p, size_t n) {
     if (!p) return __surf_malloc(n);
     size_t held = __surf_held(p);
-    if (!held) return realloc(p, n);
+    if (!held) return __surf_regrow_slow(p, n);
     if (!n) {
         __surf_free(p);
         return 0;
@@ -253,12 +345,15 @@ void *__surf_realloc(void *p, size_t n) {
 
 size_t __surf__msize(void *p) {
     size_t held = __surf_held(p);
-    return held ? held : _msize(p);
+    size_t i = __surf_alone_slow(p);
+    return held ? held : i < ALL_ALONE ? __surf_alone.of[i].n : _msize(p);
 }
 
 void *__surf__expand(void *p, size_t n) {
     void *_expand(void *, size_t);
     size_t held = __surf_held(p);
+    size_t i = __surf_alone_slow(p);
+    if (i < ALL_ALONE) return n && __surf_grown_slow(i, n) ? (__surf_alone.of[i].n = n, p) : 0;
     return !held ? _expand(p, n) : n <= held ? p : 0;
 }
 

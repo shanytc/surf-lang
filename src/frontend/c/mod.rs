@@ -151,6 +151,7 @@ struct Reader<'a> {
     heap: bool,
     /// `qsort` is a function made for its comparison, and those there are to be
     sorts: bool,
+    copies: bool,
     sorted: std::collections::BTreeSet<(i64, Name)>,
     /// the entries of functions that take `...` whose addresses are taken (see `common::entry`)
     entries: HashSet<Name>,
@@ -217,6 +218,7 @@ impl<'a> Reader<'a> {
             small: file.is_some_and(|f| f.small),
             heap: file.is_some_and(|f| f.heap),
             sorts: file.is_some_and(|f| f.sorts),
+            copies: file.is_some_and(|f| f.copies),
             sorted: Default::default(),
             wchar,
             size_type,
@@ -671,6 +673,8 @@ pub struct Options<'o> {
     pub heap: bool,
     /// `qsort` by a comparison that's known is a function made for it
     pub sorts: bool,
+    /// `memcpy` and `memcmp` of a number of bytes that isn't known are Surf's (`include/copies.c`)
+    pub copies: bool,
     /// functions that are the program's, though they aren't in this file
     pub own: &'o [String],
 }
@@ -745,7 +749,7 @@ pub fn read(name: &str, path: &Path, text: &str, o: &Options) -> Result<Program,
             program.functions.push((*name, params.clone(), return_type.clone()));
             program.nodes.push(f);
         }
-        let options = Options { defines: &[], folders: &[], heap: false, sorts: false, own: &own, ..*o };
+        let options = Options { defines: &[], folders: &[], heap: false, sorts: false, copies: false, own: &own, ..*o };
         program.add(read_file("Surf's sort.c", Path::new("sort.c"), &text, &options)?.0);
     }
     // (a program that starts threads and never asks for memory has nothing to share)
@@ -754,9 +758,10 @@ pub fn read(name: &str, path: &Path, text: &str, o: &Options) -> Result<Program,
         (prints::WHOLE, "printf.c", prints::FORMATTER),
         (prints::IN_PIECES, "pieces.c", prints::PIECES),
         (heap::USED | heap::SHARED, "heap.c", heap),
+        (bytes::USED, "copies.c", bytes::COPIES),
     ] {
         if formatter & which != 0 {
-            let (own, _) = read_file(&format!("Surf's {name}"), Path::new(name), text, &Options { defines: &[], folders: &[], heap: false, sorts: false, ..*o })?;
+            let (own, _) = read_file(&format!("Surf's {name}"), Path::new(name), text, &Options { defines: &[], folders: &[], heap: false, sorts: false, copies: false, ..*o })?;
             program.add(own);
         }
     }
@@ -828,7 +833,7 @@ fn named_bodies(pp: &Preprocessor, bodies: Vec<Body>) -> Vec<Body> {
 fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, u8), Vec<Problem>> {
     let mut problems: Vec<Problem> = Vec::new();
     let mut file = Reader::new(&pp.words, &pp.out, o.target);
-    (file.small, file.heap, file.sorts) = (o.small, o.heap && file.windows, o.sorts && file.windows);
+    (file.small, file.heap, file.sorts, file.copies) = (o.small, o.heap && file.windows, o.sorts && file.windows, o.copies && file.windows);
     if !o.own.is_empty() {
         file.own.extend(pp.out.iter().filter(|t| t.k == K::Ident && o.own.iter().any(|name| name == pp.words.text(t.v))).map(|t| t.v));
     }
@@ -1012,14 +1017,18 @@ impl Program {
     /// Puts the functions and variables of `other` with this one's.
     fn add(&mut self, other: Program) {
         let mut named: HashSet<Name> = self.nodes.iter().filter_map(|n| if let IRNode::VarDecl(vars) = n { Some(vars.iter().map(|v| v.name)) } else { None }).flatten().collect();
+        // (and so is a function of C's library that both call: `include/library.c`'s `div`)
+        let there: HashSet<Name> = self.nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(*name) } else { None }).collect();
         for mut n in other.nodes {
             // (the same text in both is one)
             if let IRNode::VarDecl(vars) = &mut n {
                 vars.retain(|v| named.insert(v.name));
             }
-            self.nodes.push(n);
+            if !matches!(&n, IRNode::Function { name, .. } if there.contains(name)) {
+                self.nodes.push(n);
+            }
         }
-        self.functions.extend(other.functions);
+        self.functions.extend(other.functions.into_iter().filter(|(name, ..)| !there.contains(name)));
         for (name, gives) in other.outside {
             if !self.outside.iter().any(|(n, _)| *n == name) {
                 self.outside.push((name, gives));

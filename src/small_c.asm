@@ -78,6 +78,14 @@ __sf_c_none:
     ret
 realloc endp
 
+;; _msize: state
+_msize proc
+    mov r8, rcx
+    xor edx, edx
+    mov rcx, qword ptr [__sf_c_heap]
+    jmp HeapSize
+_msize endp
+
 ;; free: state
 free proc
     test rcx, rcx

@@ -13,6 +13,10 @@ use crate::frontend::{IRNode, Type};
 /// The most bytes made this way.
 const MOST: i64 = 64;
 
+/// `memcpy` and `memcmp` for a number of bytes that isn't known here (`include/copies.c`), and whether a program uses it (`Reader::formatter`).
+pub const COPIES: &str = include_str!("include/copies.c");
+pub const USED: u8 = 16;
+
 /// Whether function `name` is one of these.
 pub fn is_one(name: &str) -> bool {
     matches!(name, "memcpy" | "memmove" | "memset")

@@ -5,7 +5,7 @@
 //! (`small_c_linux.asm`), which asks the system itself: nothing is loaded beside them.
 
 /// The functions written in `small_c.asm`.
-const OWN: [&str; 10] = ["malloc", "calloc", "realloc", "free", "atexit", "exit", "fflush", "puts", "printf", "time"];
+const OWN: [&str; 11] = ["malloc", "calloc", "realloc", "free", "_msize", "atexit", "exit", "fflush", "puts", "printf", "time"];
 
 /// The functions that `ntdll.dll` has as `msvcrt.dll` does. (Its `sprintf` knows no floats: see `WHOLE`.)
 const SYSTEM: [&str; 16] = [
@@ -13,8 +13,8 @@ const SYSTEM: [&str; 16] = [
 ];
 
 /// Windows' functions that `small_c.asm` calls (`_vsnprintf` is `ntdll.dll`'s, as `SYSTEM`'s are).
-const CALLED: [&str; 12] = [
-    "GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapFree", "GetStdHandle", "GetConsoleMode", "WriteFile", "ExitProcess", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
+const CALLED: [&str; 13] = [
+    "GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapFree", "HeapSize", "GetStdHandle", "GetConsoleMode", "WriteFile", "ExitProcess", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
     "GetSystemTimeAsFileTime", "_vsnprintf",
 ];
 

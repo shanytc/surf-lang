@@ -146,6 +146,18 @@ fn ways_of(f: &mut Func, v: V) -> bool {
 /// The loops of a function whose ways were changed, known again: what starts each, one around others before them, and how much
 /// what's in each block counts.
 pub(super) fn loops_again(f: &mut Func) {
+    let (heads, deep) = loops(f);
+    for (b, depth) in deep {
+        // (one that a call that doesn't return ends counts least: see `Lower`)
+        if !matches!(f.blocks[b].term, Term::Never) {
+            f.blocks[b].weight = 8u64.pow(depth.min(4));
+        }
+    }
+    f.heads = heads;
+}
+
+/// What starts each loop of `f`, one around others before them, and how many loops each block is in.
+pub(super) fn loops(f: &Func) -> (Vec<B>, Vec<(B, u32)>) {
     // the blocks in an order where each comes before what it leads to, but for the ways back
     let mut after: Vec<B> = Vec::with_capacity(f.order.len());
     let mut seen = vec![false; f.blocks.len()];
@@ -221,11 +233,5 @@ pub(super) fn loops_again(f: &mut Func) {
         }
         inside.iter().for_each(|b| depth[*b] += 1);
     }
-    for (i, b) in after.iter().enumerate() {
-        // (one that a call that doesn't return ends counts least: see `Lower`)
-        if !matches!(f.blocks[*b].term, Term::Never) {
-            f.blocks[*b].weight = 8u64.pow(depth[i].min(4));
-        }
-    }
-    f.heads = heads;
+    (heads, after.into_iter().zip(depth).collect())
 }

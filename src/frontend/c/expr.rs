@@ -1023,8 +1023,16 @@ impl Reader<'_> {
         } else {
             args.extend(rest.iter().map(|e| self.passed(e)));
         }
+        // (few bytes, or as many as the program finds out: Surf's own, see `include/copies.c`)
+        let of_number = |e: &Expr| if let Expr::Cast { expr, ty: Type::I64 | Type::U64 } = e && let Expr::Literal(Literal::Int(n)) = **expr { Some(n) } else { None };
+        let few = known.map(|word| self.words.text(word)).filter(|name| match *name {
+            "memcpy" => args.last().is_some_and(|n| of_number(n).is_none()),
+            "memcmp" => args.last().is_some_and(|n| of_number(n).is_none_or(|n| (0..=32).contains(&n))),
+            _ => false,
+        });
+        let few = few.filter(|_| self.copies && !own);
         // (to a function of Windows' or C's, a number of 64 bits known now goes as an address does: whole, in a register)
-        if known.is_some_and(|word| !own && !self.words.text(word).starts_with("__sf_")) {
+        if known.is_some_and(|word| !own && few.is_none() && !self.words.text(word).starts_with("__sf_")) {
             for arg in &mut args {
                 if let Expr::Cast { expr, ty: Type::I64 | Type::U64 } = &*arg
                     && let Expr::Literal(Literal::Int(n @ 0..=0x7fff_ffff)) = **expr
@@ -1069,6 +1077,10 @@ impl Reader<'_> {
                 args = args.into_iter().map(|a| if name == "strtod" { a } else { cast(a, Type::Float) }).collect();
                 self.doubles.insert(name);
                 (name.into(), false)
+            }
+            (Some(_), None) if few.is_some() => {
+                self.formatter |= super::bytes::USED;
+                (format!("__surf_{}{}", few.unwrap_or_default(), clib::OWN).into(), false)
             }
             (Some(word), None) => (self.function_name(word, at)?, false),
             (None, _) => (CALL_CODE.into(), true),

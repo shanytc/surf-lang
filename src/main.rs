@@ -743,7 +743,7 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
         if !target.is_64_bit() {
             return Err(BuildError::Message(format!("programs of C are built for 64-bit targets, not {target}")));
         }
-        let program = c::read(file, path, source, &c::Options { defines, target, small: opt == Opt::Os, folders: &[], heap: !matches!(math, MathFrom::CLibrary), sorts: opt != Opt::O0 && !matches!(math, MathFrom::CLibrary), own: &[] }).map_err(|errors| BuildError::Compile(errors.render(file)))?;
+        let program = c::read(file, path, source, &c::Options { defines, target, small: opt == Opt::Os, folders: &[], heap: !matches!(math, MathFrom::CLibrary), sorts: opt != Opt::O0 && !matches!(math, MathFrom::CLibrary), copies: !matches!(opt, Opt::O0 | Opt::Os) && target.os == surf_lang::backend::Os::Windows && !matches!(math, MathFrom::CLibrary), own: &[] }).map_err(|errors| BuildError::Compile(errors.render(file)))?;
         let parser = Parser::from_source(file, &program.start(), None, &options(true)).named(file);
         // (without the checks of Surf's programs: C has none)
         return compile_read(parser, Some(program), file, target, backend, format, opt, cpu, false, math, need_main, dump).map(|made| made.expect("a program read whole"));
@@ -790,7 +790,14 @@ fn compile_read(mut parser: Parser, program: Option<c::Program>, file: &str, tar
 
     // the program is valid, so a panic in code generation is a compiler bug (or an unsupported feature)
     let previous_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
+    // (the message is reported below, with where in the compiler it was: the first place, if more than one thread stopped)
+    static STOPPED_AT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    std::panic::set_hook(Box::new(|info| {
+        if let Some(place) = info.location() {
+            let file = place.file().replace('\\', "/");
+            let _ = STOPPED_AT.set(format!(" ({}:{})", file.rsplit_once("src/").map_or(&*file, |(_, rest)| rest), place.line()));
+        }
+    }));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // (nothing's done with the libraries' methods nothing calls)
         parser.leave_unreached(&mut ir);
@@ -844,7 +851,8 @@ fn compile_read(mut parser: Parser, program: Option<c::Program>, file: &str, tar
             .map(|s| s.to_string())
             .or_else(|| payload.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "code generation failed".to_string());
-        BuildError::Message(format!("internal compiler error: {message}
+        let at = STOPPED_AT.get().map_or("", String::as_str);
+        BuildError::Message(format!("internal compiler error: {message}{at}
   = note: this is a bug in surf, or something it doesn't support yet"))
     })?;
     // (what's left of the program goes when the compiler ends, all at once, not piece by piece)
