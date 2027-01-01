@@ -1,0 +1,105 @@
+// A loop done several elements at a time, and its counter read after it: it's where the loop got to, whatever the last step
+// left out of writing it. (From the function's result, a later loop, an index, a sum; over each size of element.)
+fn ints(a: list[int], b: list[int], c: list[int], n: int) -> int {
+    let i = 0;
+    while i < n { c[i] = a[i] * 3 - b[i]; i += 1; }
+    return i;
+}
+
+fn bytes(a: list[u8], b: list[u8], n: int) -> int {
+    let i = 0;
+    while i < n { b[i] = a[i] ^ 85; i += 1; }
+    return i;
+}
+
+fn shorts(a: list[i16], b: list[i16], n: int) -> int {
+    let i = 0;
+    while i < n { b[i] = a[i] + b[i]; i += 1; }
+    return i * 2 + 1;
+}
+
+fn longs(a: list[i64], b: list[i64], n: int) -> int {
+    let i = 0;
+    while i < n { b[i] = a[i] - b[i]; i += 1; }
+    return i;
+}
+
+fn floats(x: list[f64], y: list[f64], n: int) -> int {
+    let i = 0;
+    while i < n { y[i] = x[i] * 2.0 + y[i]; i += 1; }
+    return i;
+}
+
+fn singles(x: list[f32], y: list[f32], n: int) -> int {
+    let i = 0;
+    while i < n { y[i] = x[i] + y[i]; i += 1; }
+    return i;
+}
+
+// (it goes on from there with another loop)
+fn goes_on(a: list[int], c: list[int], n: int, all: int) -> int {
+    let i = 0;
+    while i < n { c[i] = a[i] + 1; i += 1; }
+    while i < all { c[i] = 7; i += 1; }
+    let t = 0;
+    for v in c { t = t * 3 + v; }
+    return t;
+}
+
+// (it says where the next one is)
+fn ended(a: list[int], c: list[int], n: int) -> int {
+    let i = 0;
+    while i < n { c[i] = a[i] & 15; i += 1; }
+    c[i] = -1;
+    return c[n] * 1000 + i;
+}
+
+// (from another start, and only if there's something to do)
+fn from_there(a: list[int], c: list[int], start: int, n: int) -> int {
+    let i = start;
+    if n > start {
+        for (; i < n; i++) { c[i] = a[i] - 5; }
+    }
+    return i;
+}
+
+fn add_up(a: list[int], n: int) -> int {
+    let i = 0;
+    let t = 0;
+    while i < n { t += a[i]; i += 1; }
+    return t * 100 + i;
+}
+
+fn main() {
+    let a: list[int] = [];
+    let b: list[int] = [];
+    let c: list[int] = [];
+    let u: list[u8] = [];
+    let v: list[u8] = [];
+    let s: list[i16] = [];
+    let t: list[i16] = [];
+    let p: list[i64] = [];
+    let q: list[i64] = [];
+    let x: list[f64] = [];
+    let y: list[f64] = [];
+    let f: list[f32] = [];
+    let g: list[f32] = [];
+    for i in 0..80 {
+        a.push(i * 7 - 90); b.push(i * i); c.push(0);
+        u.push((i * 3) as u8); v.push(0);
+        s.push(i as i16); t.push((i * 5) as i16);
+        p.push(i as i64 * 1000000007); q.push(i as i64);
+        x.push(i as f64 * 0.5); y.push(1.0);
+        f.push((i as f64 * 0.25) as f32); g.push(2.0 as f32);
+    }
+    for n in 0..70 {
+        printf("%d: %d %d %d %d %d %d", n, ints(a, b, c, n), bytes(u, v, n), shorts(s, t, n), longs(p, q, n), floats(x, y, n), singles(f, g, n));
+        printf(" %d %d %d %d\n", goes_on(a, c, n, 80), ended(a, c, n), from_there(a, c, 3, n), add_up(a, n));
+    }
+    // (and where it isn't a function's)
+    for n in 0..40 {
+        let i = 0;
+        while i < n { c[i] = a[i] * 2 + b[i]; i += 1; }
+        printf("%d %d\n", i, c[20]);
+    }
+}

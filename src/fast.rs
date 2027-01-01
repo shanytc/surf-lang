@@ -64,7 +64,8 @@ impl Hasher for Fast {
 
 /// Pieces up to `LARGEST` bytes, in sizes of 16 to 1,024 by 16 and then the powers of two, from blocks of a
 /// thread's own; one given back goes to the front of its size's list. Larger ones are the system's, and kept
-/// for any thread to use again: each page the system gives anew is one it stops the thread to clear.
+/// for any thread to use again: each page the system gives anew is one it stops the thread to clear. Not more than `KEPT`
+/// of them at a time, though: a table that grows leaves one of each size it had.
 pub struct Blocks;
 
 const BLOCK: usize = 1 << 20;
@@ -97,6 +98,9 @@ fn size_class(size: usize) -> (usize, usize) {
 /// The lists of the larger pieces given back: four sizes to each power of two.
 static LARGE: [Mutex<usize>; LARGES] = [const { Mutex::new(0) }; LARGES];
 const LARGES: usize = 4 * 16;
+/// The most bytes on those lists, and how many there are.
+const KEPT: usize = 128 << 20;
+static ON_LISTS: AtomicUsize = AtomicUsize::new(0);
 
 /// The number of a larger size's list, and the bytes of its pieces (none: too large to keep).
 fn large_class(size: usize) -> Option<(usize, usize)> {
@@ -119,13 +123,19 @@ unsafe fn alloc_large(size: usize) -> *mut u8 {
         return unsafe { System.alloc(Layout::from_size_align_unchecked(bytes, 16)) };
     }
     *first = unsafe { *at.cast::<usize>() };
+    ON_LISTS.fetch_sub(bytes, Ordering::Relaxed);
     at
 }
 
 unsafe fn dealloc_large(at: *mut u8, size: usize) {
-    let Some((class, _)) = large_class(size) else {
+    let Some((class, bytes)) = large_class(size) else {
         return unsafe { System.dealloc(at, Layout::from_size_align_unchecked(size, 16)) };
     };
+    if ON_LISTS.fetch_add(bytes, Ordering::Relaxed) + bytes > KEPT {
+        ON_LISTS.fetch_sub(bytes, Ordering::Relaxed);
+        TAKEN.fetch_sub(bytes, Ordering::Relaxed);
+        return unsafe { System.dealloc(at, Layout::from_size_align_unchecked(bytes, 16)) };
+    }
     let mut first = LARGE[class].lock().unwrap();
     unsafe { *at.cast::<usize>() = *first };
     *first = at as usize;

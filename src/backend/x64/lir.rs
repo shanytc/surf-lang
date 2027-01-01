@@ -317,12 +317,14 @@ fn kernels_changes(cg: &mut CodeGen, f: &mut Func) {
     }
 }
 
-/// Finds the vector loops of `f` after which nothing reads where the counter got to: it isn't written then.
-fn counters_unread(f: &mut Func) {
+/// Finds the vector loops of `f` after which nothing reads where the counter got to: it isn't written then. (By the register it's in,
+/// `reg`: a copy of it there is no instruction, and may be passed by, see `straight_on`.)
+fn counters_unread(f: &mut Func, reg: &[u8]) {
     if !f.order.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| matches!(ins, Ins::Vector(_)))) {
         return;
     }
     let ends = liveness(f);
+    let read = |live: &Bits, counter: V| has(live, counter) || reg[counter] != NONE && (0..reg.len()).any(|v| reg[v] == reg[counter] && has(live, v));
     for b in f.order.clone() {
         let mut live = ends[b].clone();
         let mut leaves = None;
@@ -346,7 +348,7 @@ fn counters_unread(f: &mut Func) {
                     ins.defs().iter().for_each(|d| take(&mut live, *d));
                     ins.each_use(|v| put(&mut live, v));
                 }
-                !has(&live, k.counter_out)
+                !read(&live, k.counter_out)
             });
         }
         let block = &mut f.blocks[b];
@@ -356,7 +358,7 @@ fn counters_unread(f: &mut Func) {
         block.term.each_use(|v| put(&mut live, v));
         for ins in block.ins.iter_mut().rev() {
             if let Ins::Vector(k) = ins {
-                k.unread = !has(&live, k.counter_out);
+                k.unread = !read(&live, k.counter_out);
             }
             for d in ins.defs() {
                 take(&mut live, d);
@@ -4187,8 +4189,8 @@ const BUDGET: usize = 6000;
 /// jump.
 const UNFORESEEN: i64 = 256;
 
-/// The size (see `size`) above which a function is made the first way.
-const LARGE: usize = 100_000;
+/// The size (see `size`) above which a function is made the first way. (SQLite's interpreter has 24,000.)
+const LARGE: usize = 30_000;
 
 /// At `-Os`, the most a list's, a queue's or a map's method may be, with what it calls that goes with it (see `size`),
 /// the most places it's called from, and the most one is times the other, for its code to go in the loops that call it.
@@ -26861,7 +26863,7 @@ fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: boo
     rare_last(&mut f);
     let unclean = unclean(&f);
     straight_on(&mut f, &reg);
-    counters_unread(&mut f);
+    counters_unread(&mut f, &reg);
     let natural = not_negative(&f);
     // (the tables jumped through get their labels)
     for b in f.order.clone() {
