@@ -196,7 +196,7 @@ fn __sf_atomic_cas_small(at: *u8, mask: int, expected: int, new: int) -> int {
     let was = __sf_atomic_load(whole);
     while true {
         let part = (was >> (far * 8)) & mask;
-        if part != expected & mask {
+        if part != (expected & mask) {
             return part;
         }
         let seen = __sf_atomic_cas(whole, was, (was & ~(mask << (far * 8))) | ((new & mask) << (far * 8)));
