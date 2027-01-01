@@ -57,6 +57,7 @@ mod singles;
 mod smalls;
 mod scout;
 mod tested;
+mod strides;
 mod walks;
 mod ways;
 mod threes;
@@ -26544,6 +26545,10 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(Name, Type)], re
         }
         if !f.small {
             exponents(&mut f);
+        }
+        // (not for the shorter code: a product is one instruction there, a number that moves two)
+        if !f.small && strides::products(&mut f) {
+            walks::walks(&mut f);
         }
         walks::sums_without_jumps(&mut f);
         walks::walks(&mut f);

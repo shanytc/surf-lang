@@ -248,11 +248,14 @@ pub(super) fn sums_without_jumps(f: &mut Func) {
     let counted = counts(f);
     let (reads, writes) = &*counted;
     let mut inside: NumberSet = Default::default();
+    // (the loop each is the head of)
+    let mut loops: ByNumber<(NumberSet, Vec<B>)> = Default::default();
     for head in f.heads.clone() {
         if f.order.contains(&head) && head != f.order[0] {
             let (body, outside) = loop_at(f, head);
             if !outside.is_empty() && body.iter().any(|b| f.blocks[*b].term.targets().contains(&head)) {
-                inside.extend(body);
+                inside.extend(body.iter().copied());
+                loops.insert(head, (body, outside));
             }
         }
     }
@@ -263,6 +266,8 @@ pub(super) fn sums_without_jumps(f: &mut Func) {
         }
     }
     let mut changed = false;
+    // (the blocks of loops whose first round was written out: nothing that's known of one of those is so any more)
+    let mut first_rounds: NumberSet = Default::default();
     for b in f.order.clone() {
         let Term::Br { cc, wide, cmp: Cmp::Regs(l, r), yes, no } = f.blocks[b].term.clone() else { continue };
         if !inside.contains(&b) || yes == no {
@@ -274,15 +279,30 @@ pub(super) fn sums_without_jumps(f: &mut Func) {
         let Some((Ins::Bin { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor), wide: long, dst: sum, a, b: Op::R(x) }, first)) = ins.split_last() else { continue };
         let (op, long, sum, x) = (*op, *long, *sum, *x);
         let of_its_own = |v: V| writes[v] == 1 && first.iter().any(|ins| ins.writes(v)) && reads[v] as usize == ins.iter().map(|ins| ins.times(v)).sum::<usize>();
+        // (what's read from memory where the test says yes, if it's there in any case: see `strides`)
+        let mut reads_ahead = false;
+        let mut there = |ins: &Ins| match ins {
+            Ins::Load { addr, size, .. } if !f.small => {
+                let fine = loops.get(&b).is_some_and(|(body, _)| body.iter().all(|x| !first_rounds.contains(x)) && strides::is_there(f, b, body, addr, *size));
+                reads_ahead |= fine;
+                fine
+            }
+            _ => false,
+        };
         let fine = *a == sum
             && x != sum
             && f.wide[x] == long
             && first.len() <= FEW
-            && first.iter().all(|ins| matches!(ins, Ins::Mov { .. } | Ins::Bin { .. } | Ins::Shift { .. } | Ins::Ext { .. } | Ins::Lea { .. } | Ins::Range { checked: false, .. }) && ins.pure() && ins.defs().iter().all(|d| of_its_own(*d) && !f.float[*d]) && !ins.reads(sum));
+            && first.iter().all(|ins| (matches!(ins, Ins::Mov { .. } | Ins::Bin { .. } | Ins::Shift { .. } | Ins::Ext { .. } | Ins::Lea { .. } | Ins::Range { checked: false, .. }) && ins.pure() || there(ins)) && ins.defs().iter().all(|d| of_its_own(*d) && !f.float[*d]) && !ins.reads(sum));
         if !fine {
             continue;
         }
         let mut moved = first.to_vec();
+        if reads_ahead {
+            let (body, outside) = &loops[&b];
+            strides::first_round(f, b, body, outside);
+            first_rounds.extend(body.iter().copied());
+        }
         let (none, added) = (f.fresh(long, false), f.fresh(long, false));
         moved.push(Ins::Mov { dst: none, src: Op::I(0) });
         let (yes, no) = if holds { (x, none) } else { (none, x) };
