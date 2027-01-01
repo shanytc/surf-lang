@@ -816,9 +816,11 @@ fn offset(operand: &str, by: i64) -> Option<String> {
         None => (inside, 0),
     };
     if !register(base) {
-        return (!inside.contains('*')).then(|| format!("[{inside}{by:+}]"));
+        return (!inside.contains('*') && by.unsigned_abs() < 1 << 30).then(|| format!("[{inside}{by:+}]"));
     }
+    // (32 bits are what an instruction has for it)
     let total = n + by;
+    i32::try_from(total).ok()?;
     Some(if total == 0 { format!("[{base}]") } else { format!("[{base}{total:+}]") })
 }
 

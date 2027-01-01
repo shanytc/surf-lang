@@ -133,6 +133,26 @@ pub fn written(text: &[u8]) -> Option<Name> {
     Some(out.into())
 }
 
+/// The bytes `text` stands for, which `written` made.
+pub fn read_back(text: &str) -> Vec<u8> {
+    let (text, mut out) = (text.as_bytes(), Vec::with_capacity(text.len()));
+    let mut i = 0;
+    while i < text.len() {
+        let (byte, size) = match text[i..] {
+            [b'\\', b'x', high, low, ..] => {
+                let digit = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+                (digit(high) << 4 | digit(low), 4)
+            }
+            [b'\\', c, ..] => (if c == b'n' { b'\n' } else if c == b't' { b'\t' } else if c == b'r' { b'\r' } else { c }, 2),
+            [c, ..] => (c, 1),
+            [] => break,
+        };
+        out.push(byte);
+        i += size;
+    }
+    out
+}
+
 impl Reader<'_> {
     pub fn e(&self, v: V, ty: Ty, at: u32) -> E {
         E { v, ty, at }

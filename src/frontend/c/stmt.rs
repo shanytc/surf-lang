@@ -601,6 +601,7 @@ impl Reader<'_> {
     /// The name of a new hidden variable of this function.
     pub fn hidden(&mut self, what: &str) -> Name {
         self.temps += 1;
-        format!("{}_.{what}{}_var", self.function_name, self.temps).into()
+        // (`lower` has names like these for its own: `_.t1`)
+        format!("{}_.c_{what}{}_var", self.function_name, self.temps).into()
     }
 }

@@ -16,8 +16,9 @@ static inline int __builtin_popcount(unsigned x) {
     return (int)(x * 0x01010101u >> 24);
 }
 static inline int __builtin_popcountl(unsigned long x) { return __builtin_popcountll(x); }
-static inline int __builtin_ctz(unsigned x) { return __builtin_popcount((x & 0u - x) - 1); }
-static inline int __builtin_ctzll(unsigned long long x) { return __builtin_popcountll((x & 0ull - x) - 1); }
+int __sf_low_zeros(unsigned long long x);
+static inline int __builtin_ctz(unsigned x) { return __sf_low_zeros(x); }
+static inline int __builtin_ctzll(unsigned long long x) { return __sf_low_zeros(x); }
 static inline int __builtin_ctzl(unsigned long x) { return __builtin_ctzll(x); }
 static inline int __builtin_clzll(unsigned long long x) {
     int n = 0;

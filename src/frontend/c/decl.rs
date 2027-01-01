@@ -705,6 +705,14 @@ impl Reader<'_> {
                 self.write(&place, &e);
             }
             self.flush();
+        } else if !self.types.in_memory(ty) && self.types.shares(ty).is_none() && self.types.size(ty).is_some_and(|size| size <= 8) && !self.addressed.contains(&name) {
+            // (it's anything, by C's rules, and here 0: from here on, not from the function's start, so in a loop nothing of it
+            // is kept from round to round; where it's always given a value first, that's all that's done)
+            let zero = self.e(V::Int(0), INT, at);
+            let zero = self.given(zero, ty, "given")?;
+            let place = self.e(V::Var(ir), self.types.plain(ty), at);
+            self.write(&place, &zero);
+            self.flush();
         }
         if self.types.size(ty).is_none() {
             return Err(self.wrong(at, format!("how big `{}` is isn't known: it's a `{}`", self.words.text(name), self.type_name(ty))));

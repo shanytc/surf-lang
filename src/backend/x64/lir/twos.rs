@@ -77,7 +77,7 @@ impl Graph2 {
                 disp += more;
                 base = start.clone();
             }
-            fits(disp).then_some((base, disp))
+            near(disp).then_some((base, disp))
         };
         for ins in ins {
             let read = |g: &mut Graph2, held: &ByNumber<N>, v: V| held.get(&v).copied().unwrap_or_else(|| g.add(numbers.get(&v).map_or(Node::In(v), |bits| Node::Number(*bits))));

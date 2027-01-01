@@ -120,6 +120,8 @@ struct Reader<'a> {
     blocks: Vec<usize>,
 
     windows: bool,
+    /// the shortest code is asked for
+    small: bool,
     wchar: Ty,
     size_type: Ty,
     difference: Ty,
@@ -142,7 +144,7 @@ struct Reader<'a> {
     /// C's functions of doubles called for those of floats (`sinf`)
     doubles: std::collections::BTreeSet<&'static str>,
     /// it prints what's left to functions of Surf's own (see `prints`)
-    formatter: bool,
+    formatter: u8,
     /// the entries of functions that take `...` whose addresses are taken (see `common::entry`)
     entries: HashSet<Name>,
     /// where what `library.c` has starts
@@ -205,6 +207,7 @@ impl<'a> Reader<'a> {
             before: Vec::new(),
             blocks: Vec::new(),
             windows,
+            small: file.is_some_and(|f| f.small),
             wchar,
             size_type,
             difference,
@@ -218,7 +221,7 @@ impl<'a> Reader<'a> {
             texts: HashMap::default(),
             outside: HashMap::default(),
             doubles: Default::default(),
-            formatter: false,
+            formatter: 0,
             entries: HashSet::default(),
             library: u32::MAX,
             in_params: false,
@@ -407,7 +410,7 @@ impl<'a> Reader<'a> {
             return entry(own);
         }
         if self.windows && let Some(kin) = prints::own_kin(name) {
-            self.formatter = true;
+            self.formatter |= prints::WHOLE;
             let kin = Name::from(format!("{kin}{}", clib::OWN));
             if taken.is_none() {
                 return kin;
@@ -625,6 +628,8 @@ pub struct Program {
 pub struct Options<'o> {
     pub defines: &'o [(String, String)],
     pub target: System,
+    /// the shortest code is asked for
+    pub small: bool,
     /// where headers are looked for, besides next to the file and among Surf's own
     pub folders: &'o [PathBuf],
 }
@@ -691,15 +696,17 @@ const MOST_PROBLEMS: usize = 20;
 /// Reads the program `text`, file `name`.
 pub fn read(name: &str, path: &Path, text: &str, o: &Options) -> Result<Program, CompileError> {
     let (mut program, formatter) = read_file(name, path, text, o)?;
-    if formatter {
-        let (own, _) = read_file("Surf's printf.c", Path::new("printf.c"), prints::FORMATTER, &Options { defines: &[], folders: &[], ..*o })?;
-        program.add(own);
+    for (which, name, text) in [(prints::WHOLE, "printf.c", prints::FORMATTER), (prints::IN_PIECES, "pieces.c", prints::PIECES)] {
+        if formatter & which != 0 {
+            let (own, _) = read_file(&format!("Surf's {name}"), Path::new(name), text, &Options { defines: &[], folders: &[], ..*o })?;
+            program.add(own);
+        }
     }
     program.leave_unreached();
     Ok(program)
 }
 
-fn read_file(name: &str, path: &Path, text: &str, o: &Options) -> Result<(Program, bool), CompileError> {
+fn read_file(name: &str, path: &Path, text: &str, o: &Options) -> Result<(Program, u8), CompileError> {
     let mut pp = Preprocessor::new(o.folders);
     pp.text("<defined>", None, Box::leak(defined(o).into_boxed_str()).as_bytes());
     pp.text(name, Some(path.to_path_buf()), Box::leak(text.to_string().into_boxed_str()).as_bytes());
@@ -760,9 +767,10 @@ fn named_bodies(pp: &Preprocessor, bodies: Vec<Body>) -> Vec<Body> {
 }
 
 /// The program the tokens of `pp` are, and whether it needs `prints`' functions.
-fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, bool), Vec<Problem>> {
+fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, u8), Vec<Problem>> {
     let mut problems: Vec<Problem> = Vec::new();
     let mut file = Reader::new(&pp.words, &pp.out, o.target);
+    file.small = o.small;
     file.library = library;
     while file.tok().k != K::End && problems.len() < MOST_PROBLEMS {
         let start = file.i;
