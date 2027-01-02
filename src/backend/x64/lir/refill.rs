@@ -154,16 +154,22 @@ struct Blocks {
     to: Vec<Vec<B>>,
     /// how often it runs, 4 for once, and 1 if it's hardly ever reached
     often: Vec<u64>,
+    /// (room for `Around::of`: where each block is among some)
+    place: Vec<u32>,
 }
 
+/// (in `Blocks::place`)
+const NOT_THERE: u32 = u32::MAX;
+
 impl Blocks {
-    fn of(f: &Func, reg: &[u8], graph: &Graph, live: &[Bits]) -> Blocks {
+    fn of(f: &Func, reg: &[u8], graph: &Graph, live: &Live) -> Blocks {
         let n = f.blocks.len();
-        let mut all = Blocks { at_start: vec![0; n], taken: vec![!0; n], from: vec![Vec::new(); n], to: vec![Vec::new(); n], often: vec![0; n] };
+        let mut all = Blocks { at_start: vec![0; n], taken: vec![!0; n], from: vec![Vec::new(); n], to: vec![Vec::new(); n], often: vec![0; n], place: Vec::new() };
         let of = |v: V| if reg[v] == NONE { 0 } else { bit(reg[v]) };
+        let mut needed = Vec::new();
         for &b in &f.order {
             let block = &f.blocks[b];
-            let mut needed = live[b].clone();
+            live.put_in(b, &mut needed);
             block.term.each_use(|v| put(&mut needed, v));
             let mut taken = graph.changed[b] | ones(&needed).fold(0, |m, v| m | of(v));
             for ins in block.ins.iter().rev() {
@@ -197,7 +203,7 @@ impl Blocks {
 
 /// Give what's read from the frame (`places`, each with the value it's kept for; see `spill`) the registers that are free where
 /// it's used most, `reg` being those of all the others. Returns whether any got one.
-pub(super) fn refilled(f: &mut Func, reg: &mut Vec<u8>, (graph, live): (&Graph, &[Bits]), places: &ByNumber<V>, os: Os) -> bool {
+pub(super) fn refilled(f: &mut Func, reg: &mut Vec<u8>, (graph, live): (&Graph, &Live), places: &ByNumber<V>, os: Os) -> bool {
     if places.is_empty() {
         return false;
     }
@@ -217,8 +223,17 @@ pub(super) fn refilled(f: &mut Func, reg: &mut Vec<u8>, (graph, live): (&Graph, 
         all.sort_by_key(|(slot, uses)| (std::cmp::Reverse(uses.iter().map(|u| u.times * blocks.often[u.block]).sum::<u64>()), *slot));
         for (slot, uses) in all {
             let kind = kind_of(f, places[&slot]);
+            // (most have no register free anywhere they're used: seen before anything else is worked out)
+            let ways = ways(f, &uses, &blocks, kind, used, os);
+            if ways.is_empty() {
+                continue;
+            }
             let needed = needed(f, &uses, &blocks);
-            if let Some((r, inside)) = best(f, &uses, &needed, &blocks, kind, used, os) {
+            let ways = at_most(ways, &uses, &needed, &blocks);
+            if ways.is_empty() {
+                continue;
+            }
+            if let Some((r, inside)) = best(f, &uses, &needed, &mut blocks, ways) {
                 if before.is_none() {
                     before = Some((f.clone(), reg.clone()));
                 }
@@ -292,48 +307,286 @@ fn needed(f: &Func, uses: &[Use], blocks: &Blocks) -> Vec<bool> {
     needed
 }
 
-/// The register to keep a place's value in, and the blocks it's kept in through, where that saves most.
-fn best(f: &Func, uses: &[Use], needed: &[bool], blocks: &Blocks, kind: Kind, used: u32, os: Os) -> Option<(u8, Vec<bool>)> {
-    let n = f.blocks.len();
-    let mut saves = vec![0u64; n];
-    let mut there = vec![false; n];
-    for u in uses {
-        saves[u.block] = 2 * u.times * blocks.often[u.block];
-        there[u.block] = u.only_there;
-    }
-    let around: Vec<B> = f.order.iter().copied().filter(|b| !there[*b] && (needed[*b] || saves[*b] != 0)).collect();
+/// What naming a place in memory where `u` does costs more than a register would.
+fn saved_by(u: &Use, blocks: &Blocks) -> u64 {
+    2 * u.times * blocks.often[u.block]
+}
+
+/// A register a place's value may be kept in: the most that can save, where it's free, less what having the register costs; its place
+/// among those to choose from; the register; what having it costs.
+type Way = (u64, usize, u8, u64);
+
+/// The registers the value of a place these `uses` are of may be kept in, those that can save most first.
+fn ways(f: &Func, uses: &[Use], blocks: &Blocks, kind: Kind, used: u32, os: Os) -> Vec<Way> {
     let (registers, allowed) = if kind.float { (float_preference(os), float_allocatable(f)) } else { (preference(os), ALLOCATABLE) };
-    let mut best: Option<(u64, u8, Vec<bool>)> = None;
-    // (the stretches looked at, by what tells them apart, each with what the register costs: another that's free in the same one
-    // and costs no less is no better)
-    let mut looked: Vec<(u64, u64)> = Vec::new();
-    for &r in registers.iter().filter(|r| allowed & bit(**r) != 0) {
+    let most = |(at, r): (usize, &u8)| {
         // (one the function has to give back as it was: written and read once each time it's called)
-        let price = if callee_saved(os) & bit(r) != 0 && used & bit(r) == 0 { 6 * blocks.often[f.order[0]] } else { 0 };
-        let than = best.as_ref().map_or(0, |(saved, ..)| *saved);
-        // (the most it can save, where it's free: most of them are ruled out by that)
-        let most: u64 = uses.iter().filter(|u| !u.only_there && blocks.taken[u.block] & bit(r) == 0).map(|u| saves[u.block]).sum();
-        if most <= than + price {
+        let price = if callee_saved(os) & bit(*r) != 0 && used & bit(*r) == 0 { 6 * blocks.often[f.order[0]] } else { 0 };
+        let most: u64 = uses.iter().filter(|u| !u.only_there && blocks.taken[u.block] & bit(*r) == 0).map(|u| saved_by(u, blocks)).sum();
+        (most > price).then(|| (most - price, at, *r, price))
+    };
+    let mut ways: Vec<Way> = registers.iter().filter(|r| allowed & bit(**r) != 0).enumerate().filter_map(most).collect();
+    ways.sort_by_key(|(most, at, ..)| (std::cmp::Reverse(*most), *at));
+    ways
+}
+
+/// `ways`, each with less it can save at most: a block that starts with the value needed is come to with a read from each block the
+/// register isn't free in. That's seen at the few blocks that name the place, where what's saved by each way exactly takes going
+/// through all those the value is there in; most can't be the best one by this.
+fn at_most(ways: Vec<Way>, uses: &[Use], needed: &[bool], blocks: &Blocks) -> Vec<Way> {
+    let most = |(_, at, r, price): Way| {
+        let taken = |b: B| blocks.taken[b] & bit(r) != 0;
+        let saved = |u: &Use| {
+            let reads = |from: &&B| **from != u.block && taken(**from);
+            let mut cost: u64 = if needed[u.block] { blocks.from[u.block].iter().filter(reads).map(|from| 2 * blocks.way(*from, u.block)).sum() } else { 0 };
+            // (and one that's written there is written back on each way to one that needs it, and the register isn't free in)
+            if u.writes {
+                let writes = |to: &&B| **to != u.block && needed[**to] && taken(**to);
+                cost += blocks.to[u.block].iter().filter(writes).map(|to| 2 * blocks.way(u.block, *to)).sum::<u64>();
+            }
+            saved_by(u, blocks).saturating_sub(cost)
+        };
+        let most: u64 = uses.iter().filter(|u| !u.only_there && !taken(u.block)).map(saved).sum();
+        (most > price).then(|| (most - price, at, r, price))
+    };
+    let mut ways: Vec<Way> = ways.into_iter().filter_map(most).collect();
+    ways.sort_by_key(|(most, at, ..)| (std::cmp::Reverse(*most), *at));
+    ways
+}
+
+/// The register of `ways` to keep a place's value in, and the blocks it's kept in through, where that saves most.
+fn best(f: &Func, uses: &[Use], needed: &[bool], blocks: &mut Blocks, ways: Vec<Way>) -> Option<(u8, Vec<bool>)> {
+    let around = Around::of(f, uses, needed, blocks);
+    // (the one that can save most is looked at first: most of the others can't save what it does, and need no look. Of two that
+    // save the same, it's the one that's preferred)
+    let mut best: Option<(u64, usize, u8, usize)> = None;
+    // (the stretches looked at: the blocks each started with, what it saves, or at most would, and those left of it, if it was
+    // looked at to the end)
+    let mut looked: Vec<(Vec<u8>, u64, Option<Vec<u8>>)> = Vec::new();
+    for (most, at, r, price) in ways {
+        let better = |saved: u64| best.is_none_or(|(than, first, ..)| saved > than || saved == than && at < first);
+        if !better(most) {
             continue;
         }
-        let mut inside = vec![false; n];
-        let mut which = 0u64;
-        for &b in around.iter().filter(|b| blocks.taken[**b] & bit(r) == 0) {
-            inside[b] = true;
-            which = (which.rotate_left(5) ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-        if looked.iter().any(|(other, cost)| *other == which && *cost <= price) {
-            continue;
-        }
-        looked.push((which, price));
-        let changed = changed_in(uses, &inside, blocks);
-        trimmed(&mut inside, (&around, &saves), (needed, &changed), blocks);
-        let saved = worth(&inside, (&around, &saves), (needed, &changed), blocks);
-        if saved > than + price {
-            best = Some((saved - price, r, inside));
+        let inside: Vec<u8> = around.taken.iter().map(|taken| ((taken >> r) as u8 & 1) ^ INSIDE).collect();
+        let enough = |saved: u64| saved > price && better(saved - price);
+        let i = match looked.iter().rposition(|(other, ..)| *other == inside) {
+            Some(i) if looked[i].2.is_some() || !enough(looked[i].1) => i,
+            _ => {
+                let mut state = inside.clone();
+                let (saved, whole) = around.saved(&mut state, enough);
+                looked.push((inside, saved, whole.then_some(state)));
+                looked.len() - 1
+            }
+        };
+        if looked[i].2.is_some() && enough(looked[i].1) {
+            best = Some((looked[i].1 - price, at, r, i));
         }
     }
-    best.map(|(_, r, inside)| (r, inside))
+    best.map(|(_, _, r, i)| {
+        let mut inside = vec![false; f.blocks.len()];
+        let state = looked[i].2.as_ref().expect("looked at to the end");
+        around.blocks.iter().zip(state).for_each(|(b, state)| inside[*b] = state & INSIDE != 0);
+        (r, inside)
+    })
+}
+
+/// What a block is while a stretch is looked at: in it, and one at whose end the register may hold something else than the place
+/// does (which one that's gone from it was).
+const INSIDE: u8 = 1;
+const CHANGED: u8 = 2;
+
+/// The blocks a place's value may be in a register in, and the ways between them: those that start with it needed or name it. Each
+/// is known by its place among them, as a big function has thousands that have nothing to do with it.
+struct Around {
+    blocks: Vec<B>,
+    /// the registers each can't have (see `Blocks`)
+    taken: Vec<u32>,
+    /// those that name the place, and what each saves
+    saves: Vec<(u32, u64)>,
+    /// what each saves, less the reads on the ways into it from blocks that aren't among these
+    alone: Vec<i64>,
+    /// what the writes cost on each one's ways to blocks that aren't among these, and need it
+    out: Vec<i64>,
+    /// those that write it
+    writes: Vec<u32>,
+    /// the ways between them to those that start with it needed, with what a read or a write on it costs, in the order of the blocks
+    /// they're from: those of block `i` are from `to_at[i]` up to `to_at[i + 1]`
+    ways: Vec<(u32, u32, i64)>,
+    to_at: Vec<u32>,
+    /// the same in the order of those they go to, each by its place in `ways`
+    into: Vec<u32>,
+    from_at: Vec<u32>,
+}
+
+impl Around {
+    fn of(f: &Func, uses: &[Use], needed: &[bool], blocks: &mut Blocks) -> Around {
+        let n = f.blocks.len();
+        // (what each block saves, `THERE` for one that names it in a way a register can't stand for)
+        const THERE: u64 = u64::MAX;
+        let mut saves = vec![0u64; n];
+        for u in uses {
+            saves[u.block] = if u.only_there { THERE } else { saved_by(u, blocks) };
+        }
+        let mut place = std::mem::take(&mut blocks.place);
+        place.resize(n, NOT_THERE);
+        let mut all: Vec<B> = Vec::with_capacity(f.order.len());
+        for &b in &f.order {
+            if (needed[b] || saves[b] != 0) && saves[b] != THERE {
+                place[b] = all.len() as u32;
+                all.push(b);
+            }
+        }
+        let mut around = Around {
+            taken: all.iter().map(|b| blocks.taken[*b]).collect(),
+            saves: Vec::with_capacity(uses.len()),
+            alone: Vec::with_capacity(all.len()),
+            out: Vec::with_capacity(all.len()),
+            writes: uses.iter().filter(|u| u.writes && !u.only_there).map(|u| place[u.block]).collect(),
+            ways: Vec::with_capacity(2 * all.len()),
+            to_at: Vec::with_capacity(all.len() + 1),
+            into: Vec::new(),
+            from_at: vec![0; all.len() + 1],
+            blocks: all,
+        };
+        let twice = |a: B, b: B| 2 * blocks.way(a, b) as i64;
+        for (i, &b) in around.blocks.iter().enumerate() {
+            let mut alone = saves[b] as i64;
+            if alone != 0 {
+                around.saves.push((i as u32, saves[b]));
+            }
+            if needed[b] {
+                alone -= blocks.from[b].iter().filter(|from| **from != b && place[**from] == NOT_THERE).map(|from| twice(*from, b)).sum::<i64>();
+            }
+            around.alone.push(alone);
+            around.to_at.push(around.ways.len() as u32);
+            let mut out = 0;
+            for &to in blocks.to[b].iter().filter(|to| **to != b && needed[**to]) {
+                match place[to] {
+                    NOT_THERE => out += twice(b, to),
+                    there => {
+                        around.ways.push((i as u32, there, twice(b, to)));
+                        around.from_at[there as usize] += 1;
+                    }
+                }
+            }
+            around.out.push(out);
+        }
+        around.to_at.push(around.ways.len() as u32);
+        // (each one's place in `into`: after those of the blocks before it, filled from its end)
+        let mut so_far = 0;
+        for at in &mut around.from_at {
+            so_far += *at;
+            *at = so_far;
+        }
+        around.into = vec![0; around.ways.len()];
+        for (i, (_, to, _)) in around.ways.iter().enumerate() {
+            let at = &mut around.from_at[*to as usize];
+            *at -= 1;
+            around.into[*at as usize] = i as u32;
+        }
+        around.blocks.iter().for_each(|b| place[*b] = NOT_THERE);
+        blocks.place = place;
+        around
+    }
+
+    /// The ways from block `i` to others, and into it.
+    fn to(&self, i: u32) -> &[(u32, u32, i64)] {
+        &self.ways[self.to_at[i as usize] as usize..self.to_at[i as usize + 1] as usize]
+    }
+
+    fn from(&self, i: u32) -> impl Iterator<Item = &(u32, u32, i64)> {
+        self.into[self.from_at[i as usize] as usize..self.from_at[i as usize + 1] as usize].iter().map(|way| &self.ways[*way as usize])
+    }
+
+    /// What the stretch of those that are `INSIDE` in `state` saves, less what getting there and back costs, once the blocks that
+    /// cost more than they save are taken out of it, from its ends inwards: what each saves, with the ways between it and the
+    /// others that then need nothing, against those that do: a read on each way in, and a write on each way out on which what's in
+    /// the register is needed and may have changed. (Only what the ways to one that goes come to is changed in what its neighbours
+    /// save: an interpreter's loop has hundreds of ways out of one block, and back into one.) That ends, with the most it can come
+    /// to and `false`, as soon as what the blocks left save in all isn't `enough`.
+    fn saved(&self, state: &mut [u8], enough: impl Fn(u64) -> bool) -> (u64, bool) {
+        let mut most: u64 = self.saves.iter().filter(|(i, _)| state[*i as usize] & INSIDE != 0).map(|(_, saves)| saves).sum();
+        if !enough(most) {
+            return (most, false);
+        }
+        // (those that write the value, and those come to from them. One of them that doesn't start with the value needed writes it)
+        let mut todo: Vec<u32> = Vec::with_capacity(state.len());
+        for i in &self.writes {
+            if state[*i as usize] == INSIDE {
+                state[*i as usize] = INSIDE | CHANGED;
+                todo.push(*i);
+            }
+        }
+        while let Some(i) = todo.pop() {
+            for &(_, to, _) in self.to(i) {
+                let to_state = &mut state[to as usize];
+                if *to_state == INSIDE {
+                    *to_state = INSIDE | CHANGED;
+                    todo.push(to);
+                }
+            }
+        }
+        // (what a way costs, or saves, the block it goes to, by what the one it's from is; and the one it's from, by both: no jump
+        // for each, that would go this way as often as that)
+        const TO: [i64; 4] = [-1, 0, 0, 1];
+        const FROM: [[i64; 2]; 4] = [[0, 1], [0, 1], [-1, 1], [-1, 1]];
+        let mut left = self.alone.clone();
+        for &(from, to, cost) in &self.ways {
+            let (is, other) = (state[from as usize] & 3, state[to as usize] & INSIDE);
+            left[to as usize] += TO[usize::from(is)] * cost;
+            left[from as usize] += FROM[usize::from(is)][usize::from(other)] * cost;
+        }
+        for (i, ((left, out), is)) in left.iter_mut().zip(&self.out).zip(&*state).enumerate() {
+            *left -= if is & CHANGED != 0 { *out } else { 0 };
+            if *left <= 0 && is & INSIDE != 0 {
+                todo.push(i as u32);
+            }
+        }
+        for i in &todo {
+            state[*i as usize] &= !INSIDE;
+        }
+        // (what it saves in all once those are out of it)
+        let saves = |state: &[u8]| -> u64 { self.saves.iter().filter(|(i, _)| state[*i as usize] & INSIDE != 0).map(|(_, saves)| saves).sum() };
+        most = saves(state);
+        if !enough(most) {
+            return (most, false);
+        }
+        // (then those beside one that went)
+        let mut less = |i: u32, by: i64, state: &mut [u8], todo: &mut Vec<u32>| {
+            let left = &mut left[i as usize];
+            *left -= by;
+            if *left <= 0 && state[i as usize] & INSIDE != 0 {
+                state[i as usize] &= !INSIDE;
+                todo.push(i);
+            }
+        };
+        let mut gone = 0;
+        while let Some(i) = todo.pop() {
+            gone += 1;
+            if gone % 64 == 0 {
+                most = saves(state);
+                if !enough(most) {
+                    return (most, false);
+                }
+            }
+            let twice = if state[i as usize] & CHANGED != 0 { 2 } else { 1 };
+            for &(_, to, cost) in self.to(i) {
+                less(to, cost * twice, state, &mut todo);
+            }
+            for &(from, _, cost) in self.from(i) {
+                less(from, if state[from as usize] & CHANGED != 0 { 2 * cost } else { cost }, state, &mut todo);
+            }
+        }
+        most = saves(state);
+        if !enough(most) {
+            return (most, false);
+        }
+        const WAY: [[i64; 2]; 4] = [[0, 1], [0, 0], [0, 1], [1, 0]];
+        let ways: i64 = self.ways.iter().map(|&(from, to, cost)| WAY[usize::from(state[from as usize] & 3)][usize::from(state[to as usize] & INSIDE)] * cost).sum();
+        let out: i64 = self.out.iter().zip(&*state).map(|(out, is)| if *is & 3 == INSIDE | CHANGED { *out } else { 0 }).sum();
+        (most.saturating_sub((ways + out) as u64), true)
+    }
 }
 
 /// The blocks of `inside` at whose end the register may hold something else than the place does.
@@ -350,73 +603,6 @@ fn changed_in(uses: &[Use], inside: &[bool], blocks: &Blocks) -> Vec<bool> {
         }
     }
     changed
-}
-
-/// What the ways into block `b` of the stretch `inside` and out of it cost if it isn't in it, and if it is: a read on each way in,
-/// and a write on each way out on which what's in the register is needed and may have changed.
-fn ways_of(b: B, inside: &[bool], (needed, changed): (&[bool], &[bool]), blocks: &Blocks) -> (u64, u64) {
-    let (mut without, mut with) = (0, 0);
-    if needed[b] {
-        for &from in blocks.from[b].iter().filter(|from| **from != b) {
-            if !inside[from] {
-                with += 2 * blocks.way(from, b);
-            } else if changed[from] {
-                without += 2 * blocks.way(from, b);
-            }
-        }
-    }
-    for &to in blocks.to[b].iter().filter(|to| **to != b && needed[**to]) {
-        if inside[to] {
-            without += 2 * blocks.way(b, to);
-        } else if changed[b] {
-            with += 2 * blocks.way(b, to);
-        }
-    }
-    (without, with)
-}
-
-/// The blocks of `inside` that cost more than they save are taken out, from the ends of the stretch inwards.
-fn trimmed(inside: &mut [bool], (around, saves): (&[B], &[u64]), known: (&[bool], &[bool]), blocks: &Blocks) {
-    let out = |b: B, inside: &[bool]| {
-        inside[b] && {
-            let (without, with) = ways_of(b, inside, known, blocks);
-            without + saves[b] <= with
-        }
-    };
-    let mut todo: Vec<B> = Vec::new();
-    for &b in around {
-        if out(b, inside) {
-            inside[b] = false;
-            todo.push(b);
-        }
-    }
-    // (then those beside one that went)
-    while let Some(gone) = todo.pop() {
-        for &b in blocks.from[gone].iter().chain(&blocks.to[gone]) {
-            if out(b, inside) {
-                inside[b] = false;
-                todo.push(b);
-            }
-        }
-    }
-}
-
-/// What the stretch `inside` saves, less what getting there and back costs.
-fn worth(inside: &[bool], (around, saves): (&[B], &[u64]), known: (&[bool], &[bool]), blocks: &Blocks) -> u64 {
-    let (mut saved, mut cost) = (0, 0);
-    for &b in around {
-        if inside[b] {
-            saved += saves[b];
-        }
-        // (each way counted at the block it comes from)
-        let (needed, changed) = known;
-        for &to in &blocks.to[b] {
-            if needed[to] && inside[b] != inside[to] && (inside[to] || changed[b]) {
-                cost += 2 * blocks.way(b, to);
-            }
-        }
-    }
-    saved.saturating_sub(cost)
 }
 
 /// Keep what's in `slot` in `v`, whose register is `r`, all through the blocks `inside`.

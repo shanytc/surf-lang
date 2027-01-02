@@ -19,10 +19,14 @@ pub const BUILT_IN: &str = include_str!("include/builtins.c");
 
 /// The library of Windows' that function `name` is in, if it's not C's: what `windows.h` declares is `kernel32`'s.
 pub fn library(name: &str) -> Option<&'static str> {
-    let of = format!(" {name}(");
-    // (a declaration of its own, on a line that starts with what it gives)
-    let declares = |line: &str| line.ends_with(");") && line.starts_with(|c: char| c.is_ascii_alphabetic()) && !line.starts_with("static") && line.contains(&of);
-    text("windows.h")?.lines().any(declares).then_some("kernel32.lib")
+    static WINDOWS: std::sync::OnceLock<crate::fast::HashSet<&str>> = std::sync::OnceLock::new();
+    let declared = WINDOWS.get_or_init(|| {
+        // (a declaration of its own, on a line that starts with what it gives: ` name(`)
+        let declares = |line: &&str| line.ends_with(");") && line.starts_with(|c: char| c.is_ascii_alphabetic()) && !line.starts_with("static");
+        let names = |line: &'static str| line.match_indices('(').filter_map(|(at, _)| line[..at].rsplit_once(' ').map(|(_, name)| name));
+        text("windows.h").into_iter().flat_map(str::lines).filter(declares).flat_map(names).collect()
+    });
+    declared.contains(name).then_some("kernel32.lib")
 }
 
 /// Whether one of these headers declares function `name`.

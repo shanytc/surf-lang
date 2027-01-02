@@ -64,4 +64,12 @@ error: mismatched types
    |
    = help: to drop the fraction, write `int(2.5)` (or `(2.5) as int`)
 
-error: could not compile `float_arithmetic.sf` due to 8 previous errors
+error: `~` works on ints, not floats
+  --> float_arithmetic.sf:13:20
+   |
+13 |     let flipped = ~x;
+   |                    ^ this is a float
+   |
+   = help: to drop the fraction, write `int(x)`
+
+error: could not compile `float_arithmetic.sf` due to 9 previous errors

@@ -97,3 +97,92 @@ fn a_program_without_the_runtime_works_in_parts() {
         assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), format!("{total} {real:.6}"), "{level}");
     }
 }
+
+/// A file of C so long that several threads read it, each a piece; and what it has to print.
+fn program_of_c() -> (String, i64) {
+    const FUNCTIONS: i64 = 3000;
+    let mut s = String::from("#include <stdio.h>\n#define TWICE(x) ((x) + (x))\n#define JOIN(a, b) a##b\n#define NAME(n) JOIN(step, n)\n#define PICK(a, b) ((a) * 3 + (b))\n#define K 0\n");
+    let (mut k, mut counter) = (0, 0);
+    let mut given: Vec<Box<dyn Fn(i64) -> i64>> = Vec::new();
+    for n in 0..FUNCTIONS {
+        let from = s.len();
+        // (a macro that's another one from here on: every piece has to know which)
+        if n % 97 == 5 {
+            k = n;
+            write!(s, "#undef K\n#define K {n}\n").unwrap();
+        }
+        // (a comment with the ends of functions in it, a good place to start a piece by the look of it)
+        if n % 7 == 3 {
+            s.push_str("/* not code:\n");
+            (0..40).for_each(|i| write!(s, "static int step{n}(int x)\n{{\n    return \"{i};\n}}\n").unwrap());
+            s.push_str("*/\n");
+        }
+        let line = |s: &str| s.matches('\n').count() as i64 + 1;
+        match n % 5 {
+            0 => {
+                let at = line(&s) + 2;
+                write!(s, "static int NAME({n})(int x)\n{{\n    return TWICE(x) + K + __LINE__;\n}}\n").unwrap();
+                given.push(Box::new(move |x| 2 * x + k + at));
+            }
+            1 => {
+                let count = counter;
+                counter += 1;
+                write!(s, "static int step{n}(int x)\n{{\n    const char *text = \"/* \\\"}}\\\n}}\";\n    return x + __COUNTER__ + text[0] + (int)sizeof \"a\\\nb\";\n}}\n").unwrap();
+                given.push(Box::new(move |x| x + count + 47 + 3));
+            }
+            // (a call of a macro over several lines, some of them for the preprocessor)
+            2 => {
+                write!(s, "static int step{n}(int x)\n{{\n    return PICK(x +\n#if K > 1000\n        1\n#else\n        2\n#endif\n        , // the other\n        K);\n}}\n").unwrap();
+                given.push(Box::new(move |x| (x + if k > 1000 { 1 } else { 2 }) * 3 + k));
+            }
+            3 => {
+                let packed = n % 2 == 0;
+                let (before, after) = if packed { ("#pragma pack(push, 1)\n", "#pragma pack(pop)\n") } else { ("", "") };
+                write!(s, "{before}struct s{n} {{ char a; int b; }};\n{after}static int step{n}(int x)\n{{\n    struct s{n} s = {{ 1, x }};\n    return s.b + (int)sizeof s;\n}}\n").unwrap();
+                given.push(Box::new(move |x| x + if packed { 5 } else { 8 }));
+            }
+            _ => {
+                write!(s, "static int step{n}(int x)\n{{\n    int i, all = 0;\n    for (i = 0; i < x; i++)\n        all += i ^ {n};\n    return all;\n}}\n").unwrap();
+                given.push(Box::new(move |x| (0..x).map(|i| i ^ n).sum()));
+            }
+        }
+        // (lines that end as Windows' do)
+        if n % 3 == 1 {
+            let lines = s.split_off(from).replace('\n', "\r\n");
+            s.push_str(&lines);
+        }
+    }
+    s.push_str("static int (*const table[])(int) = {\n");
+    (0..FUNCTIONS).for_each(|n| writeln!(s, "    step{n},").unwrap());
+    write!(s, "}};\nint main(void)\n{{\n    long long all = 0;\n    int i;\n    for (i = 0; i < {FUNCTIONS}; i++)\n        all = (all * 31 + table[i](i % 17)) % 1000000007;\n    printf(\"%lld %d\\n\", all, __COUNTER__);\n    return 0;\n}}\n").unwrap();
+    let all = given.iter().enumerate().fold(0, |all, (i, step)| (all * 31 + step(i as i64 % 17)) % 1_000_000_007);
+    (s, all)
+}
+
+/// It's the same program by one thread and by all there are, and does what it says. (`SURF_BUILT`: a folder to build it in.)
+#[test]
+fn a_long_file_of_c_is_read_in_pieces() {
+    let dir = std::env::var_os("SURF_BUILT").map_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("big_programs"), std::path::PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("long.c");
+    let (text, all) = program_of_c();
+    assert!(text.len() > 1 << 19, "{} bytes", text.len());
+    std::fs::write(&source, text).unwrap();
+    for level in ["-O0", "-O2"] {
+        let build = |threads: &str| {
+            let exe = dir.join(format!("long{level}_{threads}{}", std::env::consts::EXE_SUFFIX));
+            let mut surf = Command::new(env!("CARGO_BIN_EXE_surf"));
+            surf.args([level, "--clean", "-o"]).arg(&exe).arg(&source);
+            if threads != "all" {
+                surf.env("SURF_THREADS", threads);
+            }
+            let built = surf.output().unwrap();
+            assert!(built.status.success(), "{level}: {}", String::from_utf8_lossy(&built.stderr));
+            exe
+        };
+        let (one, many) = (build("1"), build("all"));
+        assert!(std::fs::read(&one).unwrap() == std::fs::read(&many).unwrap(), "{level}: another program by several threads");
+        let ran = Command::new(&many).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&ran.stdout).trim_end(), format!("{all} 600"), "{level}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}

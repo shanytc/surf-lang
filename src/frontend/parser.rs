@@ -3000,7 +3000,7 @@ impl Parser {
         let (name, span) = self.identifier("a name")?;
         self.advance(); // `)`
         let params = self.type_list(Token::RParen)?;
-        Ok((name, span, Type::Function(params, Box::new(result)), Span::new(start, self.prev_end)))
+        Ok((name, span, Type::Function(params.into(), Box::new(result)), Span::new(start, self.prev_end)))
     }
 
     /// The type named `name`: a built-in one, a struct or trait, or `Self` in one's body.
@@ -3295,7 +3295,7 @@ impl Parser {
     /// `fn(int, int) -> int` (Rust), `func(int, int) int` (Go), `(int, int) -> int` (Kotlin,
     /// Swift), `(a: int, b: int) => int` (TypeScript), and the named ones (see `FUNCTION_TYPES`).
     fn function_type(&mut self) -> PResult<Option<Type>> {
-        let function = |params: Vec<Type>, result: Type| Some(Type::Function(params, Box::new(result)));
+        let function = |params: Vec<Type>, result: Type| Some(Type::Function(params.into(), Box::new(result)));
         // `fn(...) -> T`, `func(...) T`
         if (self.at_keyword("fn") || self.at_keyword("func")) && *self.peek() == Token::LParen {
             let go = self.at_keyword("func");
@@ -3992,7 +3992,7 @@ impl Parser {
                     Expr::Unary { op: Token::Star, expr } if matches!(&**expr, Expr::Binary { op: Token::Plus, right, .. } if matches!(&**right, Expr::Bounds { .. })) => {
                         let Expr::Binary { left, right, .. } = &**expr else { unreachable!() };
                         let Expr::Bounds { index, .. } = &**right else { unreachable!() };
-                        let call = Expr::Method { receiver: left.clone(), method: ("__delitem__").into(), args: vec![(**index).clone()] };
+                        let call = Expr::Method { receiver: left.clone(), method: ("__delitem__").into(), args: vec![(**index).clone()].into() };
                         Ok(vec![IRNode::Eval(call)])
                     }
                     _ => Err(Diagnostic::error("`del` takes out a map's key or a list's value").label(Span::new(at.start, self.prev_end), "not `m[key]` or `xs[i]`").help("write `del m[key]`")),
@@ -4167,7 +4167,7 @@ impl Parser {
                 let Some(Expr::Literal(Literal::String(function))) = named.into_iter().next() else { unreachable!("checked above") };
                 Expr::Call { name: function, args }
             }
-            other => Expr::Method { receiver: Part::new(other), method: structs::CALL_VALUE.into(), args },
+            other => Expr::Method { receiver: Part::new(other), method: structs::CALL_VALUE.into(), args: args.into() },
         }
     }
 
@@ -4189,7 +4189,7 @@ impl Parser {
         let open = self.block_start("`with`")?;
         let held = self.hidden("with");
         let mut nodes = vec![IRNode::VarDecl(vec![local(&held, None)]), assign(&held, value)];
-        let method = |name: &str| Expr::Method { receiver: Part::new(Expr::Variable(held.as_str().into())), method: name.into(), args: Vec::new() };
+        let method = |name: &str| Expr::Method { receiver: Part::new(Expr::Variable(held.as_str().into())), method: name.into(), args: Vec::new().into() };
         self.push_scope();
         let mut inner = Vec::new();
         match named {
@@ -4271,7 +4271,8 @@ impl Parser {
         let e = self.parse_logic()?;
         let span = Span::new(call_start, self.prev_end);
         let args = match &e {
-            Expr::Call { args, .. } | Expr::Method { args, .. } => args.clone(),
+            Expr::Call { args, .. } => args.clone(),
+            Expr::Method { args, .. } => args.to_vec(),
             _ => {
                 return Err(Diagnostic::error("`defer` puts off a call or a block")
                     .label(Span::new(start.start, self.prev_end), "this isn't a call")
@@ -4281,7 +4282,7 @@ impl Parser {
         let kept: Vec<Expr> = args.into_iter().map(|arg| now(self, arg)).collect();
         let e = match e {
             Expr::Call { name, .. } => Expr::Call { name, args: kept },
-            Expr::Method { receiver, method, .. } => Expr::Method { receiver, method, args: kept },
+            Expr::Method { receiver, method, .. } => Expr::Method { receiver, method, args: kept.into() },
             other => other,
         };
         let call = self.parse_simple_from(e, span)?;
@@ -5912,7 +5913,7 @@ impl Parser {
             }
         }
         let body = self.loop_body("the `for` header", label)?;
-        let method = |name: &str| Expr::Method { receiver: Part::new(Expr::Variable(all.as_str().into())), method: name.into(), args: Vec::new() };
+        let method = |name: &str| Expr::Method { receiver: Part::new(Expr::Variable(all.as_str().into())), method: name.into(), args: Vec::new().into() };
         // (a string's bytes: where they are and how many worked out once, before the loop: it holds
         // the string, whose text then stays as it is)
         let count = if bytes { method("byte_len") } else { Expr::Call { name: ("len").into(), args: vec![Expr::Variable(all.as_str().into())] } };
@@ -5950,8 +5951,8 @@ impl Parser {
             let all = Expr::Variable(all.as_str().into());
             let at = Expr::Variable(at.as_str().into());
             each = vec![
-                assign(&vars[0], Expr::Method { receiver: Part::new(all.clone()), method: ("key_at").into(), args: vec![at.clone()] }),
-                assign(&vars[1], Expr::Method { receiver: Part::new(all), method: ("value_at").into(), args: vec![at] }),
+                assign(&vars[0], Expr::Method { receiver: Part::new(all.clone()), method: ("key_at").into(), args: vec![at.clone()].into() }),
+                assign(&vars[1], Expr::Method { receiver: Part::new(all), method: ("value_at").into(), args: vec![at].into() }),
             ];
         } else if index.is_some() && go_range {
             // (a map's key, or the index)
@@ -5973,7 +5974,7 @@ impl Parser {
             (true, true) => {
                 let place = Expr::Unary {
                     op: Token::Star,
-                    expr: Part::new(Expr::Method { receiver: Part::new(Expr::Variable(all.as_str().into())), method: ("__value_at__").into(), args: vec![Expr::Variable(at.as_str().into())] }),
+                    expr: Part::new(Expr::Method { receiver: Part::new(Expr::Variable(all.as_str().into())), method: ("__value_at__").into(), args: vec![Expr::Variable(at.as_str().into())].into() }),
                 };
                 cpp_write_back(body, &vars[1], &|value| IRNode::Store { dst: place.clone(), value })
             }
@@ -6581,7 +6582,7 @@ impl Parser {
                 return Ok(Operand { expr, span, comparison: None });
             }
             self.checks.push(Check::Method { receiver: Part::new(whole.clone()), method: "contains".to_string(), args: vec![(first.clone(), first_span)], span, call: span, receiver_span: whole_span });
-            let found = Expr::Method { receiver: Part::new(whole), method: ("contains").into(), args: vec![first] };
+            let found = Expr::Method { receiver: Part::new(whole), method: ("contains").into(), args: vec![first].into() };
             let expr = if not_in { Expr::Unary { op: Token::Bang, expr: Part::new(found) } } else { found };
             return Ok(Operand { expr, span, comparison: None });
         }
@@ -6615,7 +6616,7 @@ impl Parser {
             bin(left, op, right)
         } else {
             self.checks.push(Check::Chained { operands: operands.iter().cloned().zip(spans).collect() });
-            Expr::Chain { operands, ops }
+            Expr::Chain { operands, ops: ops.into() }
         };
         Ok(Operand { expr, span: Span::new(start, self.prev_end), comparison: Some(Comparison { op, first: first_span, last }) })
     }
@@ -6670,7 +6671,7 @@ impl Parser {
             let whole = Span::new(span.start, self.prev_end);
             self.checks.push(Check::Called { callee: Part::new(callee.clone()), callee_span, args: 1, span: whole, piped: Some(span) });
             self.checks.push(Check::ValueArg { callee: Part::new(callee.clone()), index: 0, value: value.clone(), span });
-            return Ok(Expr::Method { receiver: Part::new(callee), method: structs::CALL_VALUE.into(), args: vec![value] });
+            return Ok(Expr::Method { receiver: Part::new(callee), method: structs::CALL_VALUE.into(), args: vec![value].into() });
         }
         match self.cur_token.clone() {
             Token::Dot if matches!(self.peek(), Token::Identifier(_)) => {
@@ -7765,7 +7766,7 @@ impl Parser {
             self.advance();
         }
         self.expect_closing(Token::RBracket, open, "`]`")?;
-        Ok(Expr::Method { receiver: Part::new(base), method: super::matrices::INDEX.into(), args: parts })
+        Ok(Expr::Method { receiver: Part::new(base), method: super::matrices::INDEX.into(), args: parts.into() })
     }
 
     /// The operand of a `*` or `&` written before it: a `**` after it isn't part of it.
@@ -7805,7 +7806,7 @@ impl Parser {
         for (index, (value, at)) in args.iter().zip(spans).enumerate() {
             self.checks.push(Check::ValueArg { callee: Part::new(callee.clone()), index, value: value.clone(), span: at });
         }
-        Ok(Expr::Method { receiver: Part::new(callee), method: structs::CALL_VALUE.into(), args })
+        Ok(Expr::Method { receiver: Part::new(callee), method: structs::CALL_VALUE.into(), args: args.into() })
     }
 
     fn parse_call(&mut self, name: String, name_span: Span) -> PResult<Expr> {
@@ -7837,7 +7838,7 @@ impl Parser {
             let places = args.next().unwrap();
             let method = "__round_places__".to_string();
             self.checks.push(Check::Method { receiver: Part::new(value.clone()), method: method.clone(), args: vec![(places.clone(), places_span)], span: name_span, call, receiver_span });
-            return Ok(Expr::Method { receiver: Part::new(value), method: method.into(), args: vec![places] });
+            return Ok(Expr::Method { receiver: Part::new(value), method: method.into(), args: vec![places].into() });
         }
         let from = self.current_func.clone().unwrap_or_default();
         self.calls.push(CallSite { name: name.as_str().into(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
@@ -8171,12 +8172,12 @@ fn narrow(e: &mut Expr, var: &str) {
 
 /// Nothing: `null`, `None`, `nullptr`, `nil`.
 fn nothing() -> Expr {
-    Expr::Variant { enum_name: structs::OPTION.into(), variant: structs::NONE.into(), args: Vec::new() }
+    Expr::Variant { enum_name: structs::OPTION.into(), variant: structs::NONE.into(), args: Vec::new().into() }
 }
 
 /// `Some(value)`: an optional that holds `value`.
 fn something(value: Expr) -> Expr {
-    Expr::Variant { enum_name: structs::OPTION.into(), variant: structs::SOME.into(), args: vec![(None, value)] }
+    Expr::Variant { enum_name: structs::OPTION.into(), variant: structs::SOME.into(), args: vec![(None, value)].into() }
 }
 
 /// Whether optional `e` holds something, and what it holds (see `structs::VALUE`).
@@ -8435,29 +8436,50 @@ impl Parser {
 
 pub(crate) fn closest<'a, S: AsRef<str>>(name: &str, candidates: &'a [S]) -> Option<&'a str> {
     let limit = (name.chars().count() / 3).max(1);
+    let lower: Vec<char> = name.to_lowercase().chars().collect();
+    let (mut other, mut rows) = (Vec::new(), [Vec::new(), Vec::new()]);
     candidates
         .iter()
         .map(AsRef::as_ref)
         .filter(|c| *c != name)
-        .map(|c| (edit_distance(&name.to_lowercase(), &c.to_lowercase()), c))
-        .filter(|(distance, _)| *distance <= limit)
+        .filter_map(|c| {
+            other.clear();
+            other.extend(c.chars().flat_map(char::to_lowercase));
+            edit_distance(&lower, &other, limit, &mut rows).map(|distance| (distance, c))
+        })
         .min_by_key(|(distance, _)| *distance)
         .map(|(_, c)| c)
 }
 
-/// Levenshtein distance: single-character insertions, deletions and substitutions.
-fn edit_distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut previous: Vec<usize> = (0..=b.len()).collect();
+/// Levenshtein distance, if it's no more than `limit`: single-character insertions, deletions and substitutions. (`rows`: room to
+/// work in. A program with a thousand names misspelled has each held against all the names there are.)
+fn edit_distance(a: &[char], b: &[char], limit: usize, rows: &mut [Vec<usize>; 2]) -> Option<usize> {
+    if a.len().abs_diff(b.len()) > limit {
+        return None;
+    }
+    // (what they start with both is the same whatever comes after)
+    let same = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    let (a, b) = (&a[same..], &b[same..]);
+    let [previous, current] = rows;
+    previous.clear();
+    previous.extend(0..=b.len());
     for i in 1..=a.len() {
-        let mut current = vec![i; b.len() + 1];
+        current.clear();
+        current.push(i);
+        let mut least = i;
         for j in 1..=b.len() {
             let substitution = previous[j - 1] + usize::from(a[i - 1] != b[j - 1]);
-            current[j] = substitution.min(previous[j] + 1).min(current[j - 1] + 1);
+            let distance = substitution.min(previous[j] + 1).min(current[j - 1] + 1);
+            current.push(distance);
+            least = least.min(distance);
         }
-        previous = current;
+        // (it only grows from row to row)
+        if least > limit {
+            return None;
+        }
+        std::mem::swap(previous, current);
     }
-    previous[b.len()]
+    Some(previous[b.len()]).filter(|distance| *distance <= limit)
 }
 
 // ---------------------------------------------------------------- constant folding

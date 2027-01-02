@@ -348,7 +348,7 @@ fn addresses_into_arguments<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
         let mut found = None;
         for j in [i + 1, i + 2] {
             let Some((next, (_, o))) = out.get(j).and_then(|l| instr(l).zip(parts(l))) else { break };
-            if out[j].is(MOV) && o.len() == 2 && o[1] == scratch && register(o[0]) && o[0].len() > 2 && o[0].starts_with('r') {
+            if out[j].is(MOV) && o.len() == 2 && o[1] == scratch && register(o[0]) && o[0].starts_with('r') {
                 let target = o[0];
                 let between_ok = (i + 1..j).all(|k| {
                     instr(&out[k]).is_some_and(|between| {
@@ -430,7 +430,7 @@ fn by_sign(lines: &[Line], from: usize) -> Option<Vec<(usize, String)>> {
             let (name, rest) = line.split_once(' ')?;
             let (kind, cc) = ["cmov", "set", "j"].iter().find_map(|kind| name.strip_prefix(kind).map(|cc| (*kind, cc)))?;
             let cc = match cc {
-                "e" | "ne" | "s" | "ns" => cc,
+                "e" | "ne" | "z" | "nz" | "s" | "ns" => cc,
                 "l" => "s",
                 "ge" => "ns",
                 _ => return None,

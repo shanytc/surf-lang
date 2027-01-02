@@ -4,17 +4,17 @@
 //! ends going on in another has that right after it. The objects are those the assembly would be (`tests/pieces.rs`).
 
 use super::{Code, TRAP};
-use crate::assembler::{Piece, Placed, assemble_pieces, piece};
-use crate::backend::fold::{aligned, instructions, is_end, without_unnamed, words};
+use crate::assembler::{Other, Piece, Placed, Rows, assemble_pieces, kind, piece};
+use crate::backend::fold::{aligned, is_end, words};
 use crate::fast::{HashMap, HashSet};
 use std::borrow::Cow;
 
 /// A function's machine code, and what `fold` asks of its assembly.
 pub struct Coded {
     piece: Piece,
-    /// how many lines it has between its name and its end, and what `instructions` says of them
-    lines: usize,
-    instructions: u64,
+    /// the same for those with the same code (see `Piece::number`); and whether it's one line between its name and its end
+    number: u64,
+    single: bool,
     /// whether nothing after it is gone on into
     ends: bool,
 }
@@ -25,7 +25,19 @@ impl Coded {
         let (_, rest) = aligned(text.trim_end()).1.split_once('\n')?;
         let (body, last) = rest.rsplit_once('\n').unwrap_or(("", rest));
         let ends = last.ends_with(" endp").then(|| body.lines().next_back().is_some_and(is_end))?;
-        Some(Coded { piece: piece(text)?, lines: body.lines().count(), instructions: instructions(body.lines()), ends })
+        let piece = piece(text)?;
+        Some(Coded { number: piece.number(), piece, single: body.lines().count() == 1, ends })
+    }
+
+    /// That of the function whose code `code` is, if all in it is known here; and the names in it (see `Piece::names`).
+    pub fn made(code: &Rows) -> Option<(Coded, String)> {
+        let (piece, names) = code.piece()?;
+        let start = code.rows.iter().position(|row| row.op == Other::Start as u16 && !row.is(kind::INS))?;
+        let (last, body) = code.rows[start + 1..].split_last()?;
+        if last.is(kind::INS) || last.op != Other::End as u16 {
+            return None;
+        }
+        Some((Coded { number: piece.number(), piece, single: body.len() == 1, ends: body.last().is_some_and(|row| code.is_end(row)) }, names))
     }
 }
 
@@ -52,6 +64,30 @@ impl std::ops::Deref for Held<'_> {
             Held::Now(coded) => coded,
         }
     }
+}
+
+/// What `Pieces::objects` says of a name in a function's code: which function's it is, or (with this) which literal's; or that it's
+/// another's.
+const LITERAL: u32 = 1 << 31;
+const OTHER: u32 = u32::MAX;
+
+/// What a program's objects have beside its functions.
+pub struct Rest<'r> {
+    /// what its object starts with, and its runtime's
+    pub header: String,
+    pub runtime_header: String,
+    /// the data, but for the literals nothing names any more: those that aren't kept
+    pub data: &'r (dyn Fn(&[bool]) -> String + Sync),
+    /// how many literals there are
+    pub literals: usize,
+    /// the functions whose addresses are in the data
+    pub addresses: Vec<String>,
+    /// the table of the places that stop the program
+    pub traps: &'r str,
+    /// what `main` starts with that isn't in its code
+    pub first: Option<&'r str>,
+    /// what each object ends with
+    pub footer: String,
 }
 
 impl Function<'_> {
@@ -88,30 +124,55 @@ impl<'c> Pieces<'c> {
         self.0.iter().flat_map(|f| f.named())
     }
 
-    /// The objects of the program and its runtime (if it has one), of this code and the assembly of the rest, `asm`, in
-    /// which there's no function. `first`: what `main` starts with; `fold`: whether what's in `fold.rs` is done.
-    pub fn objects(&self, mut asm: String, first: Option<&str>, fold: bool) -> Option<Vec<Vec<u8>>> {
-        let mut kept = vec![true; self.0.len()];
-        if fold {
-            let functions: Vec<(&str, Vec<&str>)> = self.0.iter().map(|f| (f.name(), f.named().filter(|name| name.starts_with("sf_") || name.starts_with("lit")).collect())).collect();
-            if let Some((less, functions)) = without_unnamed(&asm, true, &crate::ready::named(), &functions) {
-                (asm, kept) = (less, functions);
+    /// Those of the names `asked` the code has in it.
+    pub fn names_of(&self, asked: &HashSet<&str>) -> HashSet<String> {
+        let found = crate::fast::parts(&self.0, |part| part.iter().flat_map(|f| f.named()).filter_map(|name| asked.get(name).copied()).collect::<HashSet<&str>>());
+        found.into_iter().flatten().map(str::to_string).collect()
+    }
+
+    /// The objects of the program and its runtime (if it has one), of this code and the `rest`. `fold`: whether what's in
+    /// `fold.rs` is done; `big`: whether its own code goes in several objects, each put together by a thread. (How many depends
+    /// on the program alone.)
+    pub fn objects(&self, rest: &Rest, fold: bool, big: bool) -> Option<Vec<Vec<u8>>> {
+        let (mut kept, mut literals) = (vec![true; self.0.len()], vec![true; rest.literals]);
+        let places = if fold {
+            let known: HashMap<&str, u32> = self.0.iter().enumerate().map(|(i, f)| (f.name(), i as u32)).collect();
+            if known.len() != self.0.len() {
+                return None;
             }
-        }
-        let functions: Vec<usize> = (0..self.0.len()).filter(|i| kept[*i]).collect();
-        let places = if fold { self.one_of_each(&asm, functions) } else { functions.into_iter().map(|function| Place { function, others: Vec::new(), goes_on: false }).collect() };
-        let first = match first {
+            let which = |name: &str| {
+                let literal = name.strip_prefix("lit").filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<u32>().ok());
+                literal.filter(|n| (*n as usize) < rest.literals).map(|n| n | LITERAL).or_else(|| known.get(name).copied()).unwrap_or(OTHER)
+            };
+            let each = |f: &Function| f.names.iter().map(|name| name.as_deref().map_or(OTHER, which)).collect::<Vec<u32>>();
+            let named: Vec<Vec<u32>> = crate::fast::parts(&self.0, |part| part.iter().map(each).collect::<Vec<_>>()).into_iter().flatten().collect();
+            crate::fast::done("code: names found");
+            let addresses: Vec<u32> = rest.addresses.iter().map(|name| which(name)).collect();
+            let traps: Vec<&str> = rest.traps.lines().flat_map(words).map(|(_, word)| word).collect();
+            let others = crate::ready::named();
+            let outside = addresses.iter().copied().chain(traps.iter().copied().chain(others.iter().map(String::as_str)).map(which));
+            self.leave_unnamed(&named, outside, &mut kept, &mut literals);
+            self.one_of_each(&named, &addresses, &traps, &kept)
+        } else {
+            (0..self.0.len()).map(|function| Place { function, others: Vec::new(), goes_on: false }).collect()
+        };
+        let first = match rest.first {
             Some(text) => Some((text, piece(text)?)),
             None => None,
         };
         let first = first.as_ref();
         let (own, runtime): (Vec<Place>, Vec<Place>) = places.into_iter().partition(|p| !self.0[p.function].runtime);
-        let (text, runtime_text) = crate::toolchain::split_runtime(&asm);
-        let parts: Vec<(&str, Vec<Place>)> = [(text, own)].into_iter().chain(runtime_text.map(|text| (text, runtime))).collect();
+        let mut parts: Vec<(Vec<Place>, bool)> = if big { self.cut(own) } else { vec![own] }.into_iter().map(|places| (places, false)).collect();
+        parts.push((runtime, true));
         crate::fast::done("code: one of each");
         crate::fast::abreast(parts.len(), |i| {
-            let (text, places) = &parts[i];
-            let (start, after) = text.split_at(text.find(CODE_START)? + CODE_START.len());
+            let (places, runtime) = &parts[i];
+            // (the first has the data; the others only name what's in it)
+            let start = match i {
+                0 => format!("{}{}{CODE_START}", rest.header, (rest.data)(&literals)),
+                _ if *runtime => format!("{}{CODE_START}", rest.runtime_header),
+                _ => format!("option casemap:none\n{CODE_START}"),
+            };
             let placed: Vec<Placed> = places
                 .iter()
                 .map(|p| {
@@ -123,29 +184,77 @@ impl<'c> Pieces<'c> {
                     Placed { piece: &f.coded.piece, names: f.names.iter().map(|name| name.as_deref()).collect(), others: p.others.clone(), goes_on: p.goes_on, first }
                 })
                 .collect();
-            assemble_pieces(start, &placed, after).map_err(|what| crate::fast::done(&what)).ok()
+            assemble_pieces(&start, &placed, &rest.footer).map_err(|what| crate::fast::done(&what)).ok()
         })
         .into_iter()
         .collect()
     }
 
-    /// Where each of `functions` goes. (See `fold::one_of_each`, which does this to a program's assembly.)
-    fn one_of_each(&self, asm: &str, functions: Vec<usize>) -> Vec<Place<'_>> {
+    /// Say in `kept` and `literals` which functions and texts nothing else names, nor anything `outside` the code, and which only such
+    /// ones name, and so on: they aren't kept. (`named`: what each function's names are of. See `fold::without_unnamed`, which
+    /// does this to a program's assembly.)
+    fn leave_unnamed(&self, named: &[Vec<u32>], outside: impl Iterator<Item = u32>, kept: &mut [bool], literals: &mut [bool]) {
+        let place = |id: u32| if id & LITERAL == 0 { id as usize } else { self.0.len() + (id & !LITERAL) as usize };
+        // (how often each is named)
+        let mut count = vec![0u32; self.0.len() + literals.len()];
+        for id in named.iter().enumerate().flat_map(|(i, ids)| ids.iter().copied().filter(move |id| *id != i as u32)).chain(outside).filter(|id| *id != OTHER) {
+            count[place(id)] += 1;
+        }
+        let stays = |i: usize| self.0.get(i).is_some_and(|f| !f.name().starts_with("sf_"));
+        let mut todo: Vec<usize> = (0..count.len()).filter(|i| count[*i] == 0 && !stays(*i)).collect();
+        while let Some(i) = todo.pop() {
+            let Some(ids) = named.get(i) else {
+                literals[i - self.0.len()] = false;
+                continue;
+            };
+            kept[i] = false;
+            for id in ids.iter().copied().filter(|id| *id != OTHER && *id != i as u32) {
+                let to = place(id);
+                count[to] -= 1;
+                if count[to] == 0 && !stays(to) {
+                    todo.push(to);
+                }
+            }
+        }
+    }
+
+    /// `places` in parts of some `PART` bytes of code, none cut off from what it ends going on in.
+    fn cut<'p>(&self, places: Vec<Place<'p>>) -> Vec<Vec<Place<'p>>> {
+        let mut parts = vec![Vec::new()];
+        let (mut size, mut ended) = (0, true);
+        for place in places {
+            if size >= PART && ended {
+                parts.push(Vec::new());
+                size = 0;
+            }
+            size += self.0[place.function].coded.piece.size();
+            ended = !place.goes_on;
+            parts.last_mut().expect("there's one").push(place);
+        }
+        parts
+    }
+
+    /// Where each of the functions `kept` goes. (`named`: what each one's names are of; `addresses`: those whose addresses are in
+    /// the data; `traps`: the names in the table of the places that stop the program. See `fold::one_of_each`, which does this to
+    /// a program's assembly.)
+    fn one_of_each(&self, named: &[Vec<u32>], addresses: &[u32], traps: &[&str], kept: &[bool]) -> Vec<Place<'_>> {
+        let functions: Vec<usize> = (0..self.0.len()).filter(|i| kept[*i]).collect();
         let in_place = |function: usize| Place { function, others: Vec::new(), goes_on: false };
         let of = |i: usize| &self.0[i];
-        let known: HashMap<&str, usize> = functions.iter().filter(|i| of(**i).coded.ends).map(|i| (of(*i).name(), *i)).collect();
+        // (the function a name is of, if that's one that goes on in nothing after it)
+        let known = |id: u32| (id & LITERAL == 0).then_some(id as usize).filter(|i| kept[*i] && of(*i).coded.ends);
         // (none that may be the same as another, or go on in one: they're where they are)
-        let mut alike: HashMap<(bool, usize, u64), usize> = HashMap::default();
+        let mut alike: HashMap<(bool, u64), usize> = HashMap::default();
         functions.iter().filter(|i| of(**i).coded.ends).for_each(|i| *alike.entry(of(*i).kind()).or_default() += 1);
         let mut maybe = vec![false; self.0.len()];
-        functions.iter().filter(|i| of(**i).coded.ends).for_each(|i| maybe[*i] = of(*i).coded.lines == 1 || alike[&of(*i).kind()] > 1);
+        functions.iter().filter(|i| of(**i).coded.ends).for_each(|i| maybe[*i] = of(*i).coded.single || alike[&of(*i).kind()] > 1);
         let mut same: Vec<usize> = (0..self.0.len()).collect();
         if maybe.contains(&true) {
-            self.find_same(asm, &functions, &known, &maybe, &mut same);
+            self.find_same(named, addresses, traps, &functions, &known, &maybe, &mut same);
         }
 
         // what goes right after each: the function it ends going on in, if that's after no other
-        let next = |i: usize| of(i).coded.piece.goes_on_in().and_then(|n| of(i).names[n].as_deref()).and_then(|name| known.get(name)).map(|n| same[*n]);
+        let next = |i: usize| of(i).coded.piece.goes_on_in().and_then(|n| known(named[i][n])).map(|n| same[n]);
         let mut after: Vec<Option<usize>> = vec![None; self.0.len()];
         let mut first: Vec<usize> = (0..self.0.len()).collect();
         let mut placed = vec![false; self.0.len()];
@@ -178,35 +287,26 @@ impl<'c> Pieces<'c> {
 
     /// Say in `same` which function each is another name of: one with the same code, or the one it does nothing but go on in.
     /// (See `fold::alike_and_free`. Only those of `maybe` are looked at.)
-    fn find_same(&self, asm: &str, functions: &[usize], known: &HashMap<&str, usize>, maybe: &[bool], same: &mut [usize]) {
+    #[allow(clippy::too_many_arguments)]
+    fn find_same(&self, named: &[Vec<u32>], addresses: &[u32], traps: &[&str], functions: &[usize], known: &impl Fn(u32) -> Option<usize>, maybe: &[bool], same: &mut [usize]) {
         let of = |i: usize| &self.0[i];
         // those that are told from others by their address, and the labels something else names
-        let mut taken: HashSet<&str> = HashSet::default();
-        for i in functions {
-            let read = of(*i).coded.piece.read().filter_map(|n| of(*i).names[n].as_deref());
-            taken.extend(read.filter(|name| !name.starts_with("sf___sf_")));
+        let mut taken = vec![false; self.0.len()];
+        let read = functions.iter().flat_map(|i| of(*i).coded.piece.read().map(|n| named[*i][n]));
+        for id in read.chain(addresses.iter().copied()).filter(|id| id & LITERAL == 0) {
+            taken[id as usize] |= !of(id as usize).name().starts_with("sf___sf_");
         }
-        let mut labels: HashSet<&str> = HashSet::default();
-        for line in asm.lines() {
-            for (_, word) in words(line) {
-                if word.starts_with(TRAP) {
-                    labels.insert(word);
-                } else if line.starts_with("    ") && !word.starts_with("sf___sf_") {
-                    taken.insert(word);
-                }
-            }
-        }
-        let alone = |i: usize| taken.contains(of(i).name()) || of(i).name() == "main" || of(i).named().any(|name| name.starts_with(TRAP) && labels.contains(name));
+        let labels: HashSet<&str> = traps.iter().copied().filter(|word| word.starts_with(TRAP)).collect();
+        let alone = |i: usize| taken[i] || of(i).name() == "main" || !labels.is_empty() && of(i).named().any(|name| name.starts_with(TRAP) && labels.contains(name));
         let maybe: Vec<usize> = functions.iter().copied().filter(|i| maybe[*i] && !alone(*i)).collect();
         let tell = |i: usize, function: &mut dyn FnMut(usize, &mut Vec<u8>)| {
             let mut out = vec![u8::from(of(i).runtime)];
             of(i).coded.piece.tell(&mut out, |n, out| {
-                let name = of(i).names[n].as_deref().unwrap_or_default();
-                match known.get(name) {
-                    Some(f) => function(*f, out),
+                match known(named[i][n]) {
+                    Some(f) => function(f, out),
                     None => {
                         out.push(0);
-                        out.extend(name.as_bytes());
+                        out.extend(of(i).names[n].as_deref().unwrap_or_default().as_bytes());
                         out.push(0);
                     }
                 }
@@ -246,8 +346,8 @@ impl<'c> Pieces<'c> {
                     continue;
                 }
                 // (nothing but a jump to another)
-                let on = Some(i).filter(|i| of(*i).coded.piece.is_a_jump()).and_then(|i| of(i).coded.piece.goes_on_in()).and_then(|n| of(i).names[n].as_deref());
-                let on = on.and_then(|name| known.get(name)).map(|n| same[*n]).filter(|n| *n != i && of(*n).runtime == of(i).runtime);
+                let on = Some(i).filter(|i| of(*i).coded.piece.is_a_jump()).and_then(|i| of(i).coded.piece.goes_on_in());
+                let on = on.and_then(|n| known(named[i][n])).map(|n| same[n]).filter(|n| *n != i && of(*n).runtime == of(i).runtime);
                 let first = on.or_else(|| {
                     let code = tell(i, &mut |f, out| {
                         out.push(if same[f] == i { 2 } else { 1 });
@@ -268,6 +368,9 @@ impl<'c> Pieces<'c> {
     }
 }
 
+/// How many bytes of a big program's code are worth an object of their own.
+const PART: usize = 1 << 15;
+
 /// The line the code comes after.
 const CODE_START: &str = crate::backend::dialect::MASM_CODE[0];
 
@@ -286,7 +389,7 @@ impl<'c> Function<'c> {
         names.first().is_some_and(|name| name.is_some()).then_some(Function { coded, names, runtime })
     }
 
-    fn kind(&self) -> (bool, usize, u64) {
-        (self.runtime, self.coded.lines, self.coded.instructions)
+    fn kind(&self) -> (bool, u64) {
+        (self.runtime, self.coded.number)
     }
 }

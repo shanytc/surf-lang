@@ -84,10 +84,11 @@ fn read(data: &[u8]) -> Done<Object<'_>> {
             }
             _ => return Err(format!("a section named {}", String::from_utf8_lossy(name))),
         };
-        // (IMAGE_SCN_LNK_NRELOC_OVFL: how many addresses there are is written elsewhere)
-        if flags & 0x0100_0000 != 0 {
-            return Err("more addresses in a section than fit".to_string());
-        }
+        // (IMAGE_SCN_LNK_NRELOC_OVFL: how many addresses there are is in an entry before them, that counts itself)
+        let (list, listed) = match flags & 0x0100_0000 {
+            0 => (list, listed),
+            _ => (list + 10, (u32_at(data, list)? as usize).checked_sub(1).ok_or("an object cut short")?),
+        };
         let align = match flags >> 20 & 15 {
             0 => 16,
             n => 1 << (n - 1),

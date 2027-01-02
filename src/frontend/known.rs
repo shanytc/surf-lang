@@ -9,6 +9,7 @@
 //! copies are then there in place of it.
 
 use crate::frontend::names::Name;
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use super::optimize::{children, children_mut, visit};
@@ -95,7 +96,7 @@ pub fn copied(name: &str) -> Option<&str> {
 }
 
 /// `nodes` with those copies, which `functions` gets the signatures of.
-pub fn copies(mut nodes: Vec<IRNode>, functions: &mut super::lower::Functions, defs: &mut Defs, copies: Copies) -> Vec<IRNode> {
+pub fn copies(mut nodes: Vec<IRNode>, functions: &mut Cow<super::lower::Functions>, defs: &mut Cow<Defs>, copies: Copies) -> Vec<IRNode> {
     if copies == Copies::None {
         return nodes;
     }
@@ -119,7 +120,7 @@ pub fn copies(mut nodes: Vec<IRNode>, functions: &mut super::lower::Functions, d
     let mut first = true;
     loop {
         spread(&mut takers);
-        let mut made = Made { takers: &takers, asked: HashMap::default(), order: VecDeque::new(), known: HashMap::default(), types: HashMap::default(), nodes: &nodes, defs, keys: HashMap::default() };
+        let mut made = Made { takers: &takers, asked: HashMap::default(), order: VecDeque::new(), known: HashMap::default(), types: HashMap::default(), nodes: &nodes, defs: &*defs, keys: HashMap::default() };
         bodies.clear();
         for node in &nodes {
             bodies.push(match node {
@@ -158,6 +159,7 @@ pub fn copies(mut nodes: Vec<IRNode>, functions: &mut super::lower::Functions, d
         return nodes;
     }
     crate::incremental::settle_whole("copies for functions", !new.is_empty());
+    let (functions, defs) = (functions.to_mut(), defs.to_mut());
     drop(takers);
     for (node, body) in nodes.iter_mut().zip(bodies) {
         if let (IRNode::Function { body: old, .. }, Some(body)) = (&mut *node, body) {
@@ -353,7 +355,12 @@ fn gives(body: &[IRNode], takers: &HashMap<&str, Taker>) -> bool {
         },
         &mut |e| {
             // (`xs.map(f)`: the list's function, given the list first)
-            if let Expr::Call { name, args } | Expr::Method { method: name, args, .. } = e {
+            let called: Option<(&Name, &[Expr])> = match e {
+                Expr::Call { name, args } => Some((name, args)),
+                Expr::Method { method: name, args, .. } => Some((name, args)),
+                _ => None,
+            };
+            if let Some((name, args)) = called {
                 call(name, args);
             }
         },
@@ -590,7 +597,7 @@ impl Made<'_, '_> {
             Expr::Method { receiver, method, args } if method == structs::CALL_VALUE => {
                 let Expr::Variable(v) = bare(receiver) else { return };
                 let Some(what) = here.get(v).filter(|what| !what.sees) else { return };
-                let mut args = std::mem::take(args);
+                let mut args = std::mem::take(&mut **args);
                 if what.lambda {
                     let nothing = Expr::Cast { expr: Part::new(Expr::Literal(Literal::Int(0))), ty: Type::Pointer(Box::new(Type::U8)) };
                     args.insert(0, nothing);

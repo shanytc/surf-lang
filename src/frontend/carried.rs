@@ -15,6 +15,7 @@ use super::ast::Part;
 use super::list_loops::{INDEX_OF, assigned, known, param, whole_list};
 use super::lower::{COPY, INDEX, NONNULL, ZERO};
 use super::optimize::{children, children_mut};
+use super::within::{LOOP, Within};
 use super::{Expr, IRNode, Literal, Local, Token, Type};
 use crate::fast::{HashMap, HashSet};
 use crate::shared::VAR_NAME_EXTENSION;
@@ -32,10 +33,10 @@ pub fn is_kept(name: &str) -> bool {
 }
 
 /// The functions of the program `nodes`, lowered, with what their loops' rounds hand on kept in variables.
-pub fn carried(nodes: &mut [IRNode]) {
-    crate::fast::parts_mut(nodes, |part| {
+pub fn carried(nodes: &mut [IRNode], within: &Within) {
+    within.each(nodes, LOOP, |part| {
         for node in part {
-            if let IRNode::Function { name, params, body, .. } = node
+            if let IRNode::Function { name, params, body, .. } = &mut **node
                 && !name.starts_with("__sf_")
                 && body.iter().any(has_loop)
             {

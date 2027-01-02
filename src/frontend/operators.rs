@@ -455,13 +455,22 @@ impl Expand<'_> {
         let display = self.display_of(e);
         let value = self.expr(e);
         match display {
-            Some(m) => Expr::Method { receiver: Part::new(value), method: m, args: Vec::new() },
+            Some(m) => Expr::Method { receiver: Part::new(value), method: m, args: Vec::new().into() },
             None => value,
         }
     }
 
     fn expr(&mut self, e: &Expr) -> Expr {
-        let method = |receiver: Expr, method: String, args: Vec<Expr>| Expr::Method { receiver: Part::new(receiver), method: method.into(), args };
+        if self.types.keep_row(e) {
+            let value = self.value(e);
+            self.types.forget_row();
+            return value;
+        }
+        self.value(e)
+    }
+
+    fn value(&mut self, e: &Expr) -> Expr {
+        let method = |receiver: Expr, method: String, args: Vec<Expr>| Expr::Method { receiver: Part::new(receiver), method: method.into(), args: args.into() };
         match e {
             // `str(z)`, `f"{z}"`: by the struct's `__str__`
             Expr::Cast { ty, expr } if Ty::from_declared(ty) == Ty::Str && self.display_of(expr).is_some() => return self.shown(expr),

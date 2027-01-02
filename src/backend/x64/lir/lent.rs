@@ -168,28 +168,44 @@ pub(super) fn lent(f: &mut Func) -> bool {
         all.dedup();
         all
     };
-    let mut given: Vec<NumberSet> = vec![NumberSet::default(); f.blocks.len()];
-    let mut todo: Vec<B> = f.order.iter().rev().copied().collect();
-    while let Some(b) = todo.pop() {
-        let mut now = given[b].clone();
+    // (a bit for each of them)
+    let slots: Vec<usize> = held.keys().copied().collect();
+    let nth: ByNumber<usize> = slots.iter().enumerate().map(|(k, slot)| (*slot, k)).collect();
+    let words = slots.len().div_ceil(64).max(1);
+    // (and what each block does with each last: gives it a value, or lends it)
+    let (mut gave, mut lent_last) = (vec![0u64; words * f.blocks.len()], vec![0u64; words * f.blocks.len()]);
+    for &b in &f.order {
+        let (gave, lent_last) = (&mut gave[b * words..][..words], &mut lent_last[b * words..][..words]);
         for ins in &f.blocks[b].ins {
             if let Some(slot) = gives(ins) {
-                now.insert(slot);
+                put(gave, nth[&slot]);
+                take(lent_last, nth[&slot]);
             }
             for slot in lent_to(ins) {
-                now.remove(&slot);
+                take(gave, nth[&slot]);
+                put(lent_last, nth[&slot]);
             }
         }
+    }
+    let mut given = vec![0u64; words * f.blocks.len()];
+    let mut todo: Vec<B> = f.order.iter().rev().copied().collect();
+    let mut waits = vec![true; f.blocks.len()];
+    while let Some(b) = todo.pop() {
+        waits[b] = false;
         for to in f.blocks[b].term.targets() {
-            let before = given[to].len();
-            given[to].extend(now.iter().copied());
-            if given[to].len() > before && !todo.contains(&to) {
+            let mut more = false;
+            for w in 0..words {
+                let now = given[b * words + w] & !lent_last[b * words + w] | gave[b * words + w];
+                more |= now & !given[to * words + w] != 0;
+                given[to * words + w] |= now;
+            }
+            if more && !std::mem::replace(&mut waits[to], true) {
                 todo.push(to);
             }
         }
     }
     for b in f.order.clone() {
-        let mut now = std::mem::take(&mut given[b]);
+        let mut now: NumberSet = ones(&given[b * words..][..words]).map(|k| slots[k]).collect();
         let old = std::mem::take(&mut f.blocks[b].ins);
         let mut new = Vec::with_capacity(old.len() + 4);
         for ins in old {
@@ -225,7 +241,7 @@ pub(super) fn lent(f: &mut Func) -> bool {
             };
             new.push(match ins {
                 Ins::Load { dst, size: 1 | 2 | 4, signed: true, .. } if f.wide[dst] => Ins::Ext { dst, src: v },
-                Ins::Load { dst, size: size @ (1 | 2 | 4), .. } if f.wide[dst] => Ins::Range { dst, src: v, len: 1 << (8 * size), at: String::new(), checked: false },
+                Ins::Load { dst, size: size @ (1 | 2 | 4), .. } if f.wide[dst] => Ins::Range { dst, src: v, len: 1 << (8 * size), at: Name::default(), checked: false },
                 Ins::Load { dst, .. } => Ins::Mov { dst, src: Op::R(v) },
                 Ins::Store { src: Op::R(src), size: size @ (1 | 2), .. } => Ins::Narrow { signed, size, dst: v, src },
                 Ins::Store { src: Op::I(c), size: size @ (1 | 2), .. } => Ins::Mov {

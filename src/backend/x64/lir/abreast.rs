@@ -42,38 +42,9 @@ struct Inner {
     end: Op,
 }
 
-fn preds(f: &Func) -> ByNumber<Vec<B>> {
-    let mut preds: ByNumber<Vec<B>> = Default::default();
-    for &b in &f.order {
-        for to in f.blocks[b].term.targets() {
-            preds.entry(to).or_default().push(b);
-        }
-    }
-    preds
-}
-
-/// The blocks of the loop entered at `head`.
-fn body(f: &Func, preds: &ByNumber<Vec<B>>, head: B) -> NumberSet {
-    let mut around = NumberSet::from_iter([head]);
-    let mut todo = vec![f.order[0]];
-    while let Some(b) = todo.pop() {
-        if around.insert(b) {
-            todo.extend(f.blocks[b].term.targets());
-        }
-    }
-    let mut body = NumberSet::from_iter([head]);
-    let mut todo: Vec<B> = preds.get(&head).into_iter().flatten().copied().filter(|p| !around.contains(p)).collect();
-    while let Some(b) = todo.pop() {
-        if body.insert(b) {
-            todo.extend(preds.get(&b).into_iter().flatten().copied());
-        }
-    }
-    body
-}
-
 /// The loop entered at `head`, if it's one block after the other, each left only for outside, that work
 /// out floats and a counter.
-fn inner(f: &Func, preds: &ByNumber<Vec<B>>, head: B, blocks: &NumberSet) -> Option<Inner> {
+fn inner(f: &Func, ways_in: &leads::Leads, head: B, blocks: &NumberSet) -> Option<Inner> {
     let (mut parts, mut ways) = (Vec::new(), Vec::new());
     let mut seen = 0;
     let mut b = head;
@@ -82,7 +53,7 @@ fn inner(f: &Func, preds: &ByNumber<Vec<B>>, head: B, blocks: &NumberSet) -> Opt
         let block = &f.blocks[to];
         let gives = |i: &Ins| matches!(i, Ins::Mov { .. } | Ins::FMov { .. } | Ins::FConst { .. });
         match block.term {
-            Term::Jmp(on) if preds[&to] == [from] && block.ins.iter().all(gives) => Way { moves: block.ins.clone(), to: on },
+            Term::Jmp(on) if ways_in.to(to) == [from] && block.ins.iter().all(gives) => Way { moves: block.ins.clone(), to: on },
             _ => Way { moves: Vec::new(), to },
         }
     };
@@ -125,7 +96,7 @@ fn inner(f: &Func, preds: &ByNumber<Vec<B>>, head: B, blocks: &NumberSet) -> Opt
             (Cc::Be, true) | (Cc::A, false) => "cmpnltpd",
             _ => return None,
         };
-        if on == head || preds[&on].len() != 1 {
+        if on == head || ways_in.to(on).len() != 1 {
             return None;
         }
         parts.push(Part::Left { op, a: *y, b: *x, way: ways.len() });
@@ -140,8 +111,8 @@ fn paired(ins: &Ins) -> bool {
 }
 
 /// The registers read from block `b` on.
-pub(super) fn live_in(f: &Func, live_out: &[Bits], b: B) -> Bits {
-    let mut live = live_out[b].clone();
+pub(super) fn live_in(f: &Func, live_out: &Live, b: B) -> Bits {
+    let mut live = live_out.at(b);
     f.blocks[b].term.each_use(|v| put(&mut live, v));
     for ins in f.blocks[b].ins.iter().rev() {
         ins.defs().into_iter().for_each(|d| take(&mut live, d));
@@ -284,10 +255,10 @@ pub(super) fn abreast(f: &mut Func, without: &NumberSet) {
 }
 
 fn four(f: &mut Func, head: B) -> Option<()> {
-    let preds = preds(f);
-    let blocks = body(f, &preds, head);
-    let loops = inner(f, &preds, head, &blocks)?;
-    let outside: Vec<B> = preds[&head].iter().copied().filter(|p| !blocks.contains(p)).collect();
+    let ways_in = leads(f);
+    let blocks = ways_in.body(head);
+    let loops = inner(f, &ways_in, head, &blocks)?;
+    let outside: Vec<B> = ways_in.to(head).iter().copied().filter(|p| !blocks.contains(p)).collect();
     // the loop around it starts with the block that goes to it
     let &[outer] = &outside[..] else { return None };
     // (or, where the inner loop may not run at all, tests that first: each round still does)
@@ -301,13 +272,13 @@ fn four(f: &mut Func, head: B) -> Option<()> {
     if !f.heads.contains(&outer) || outer == f.order[0] || skip == Some(outer) {
         return None;
     }
-    let around = body(f, &preds, outer);
+    let around = ways_in.body(outer);
     let to = loops.ways[0].to;
     if !blocks.is_subset(&around) || blocks.contains(&to) || to == outer || loops.ways.iter().any(|w| w.to != to) {
         return None;
     }
     // it counts up by one to a number that stays, in its last block
-    let back: Vec<B> = preds[&outer].iter().copied().filter(|p| around.contains(p)).collect();
+    let back: Vec<B> = ways_in.to(outer).iter().copied().filter(|p| around.contains(p)).collect();
     let &[latch] = &back[..] else { return None };
     let Term::Br { cc: Cc::L, wide, cmp: Cmp::Regs(at, end), yes, .. } = f.blocks[latch].term.clone() else { return None };
     let inside = |v: V| around.iter().flat_map(|b| &f.blocks[*b].ins).filter(|i| i.writes(v)).count();
@@ -608,7 +579,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
     // (none are there yet when the outer loop is entered)
     let none = block(f, f.blocks[outer].weight / 8 + 1);
     f.blocks[none] = Block { ins: vec![Ins::Bin { op: BinOp::Sub, wide, dst: base, a: at, b: Op::I(ROUNDS) }], term: Term::Jmp(outer), weight: weight / 8 + 1 };
-    for b in preds[&outer].iter().copied().filter(|p| !around.contains(p)) {
+    for b in ways_in.to(outer).iter().copied().filter(|p| !around.contains(p)) {
         match &mut f.blocks[b].term {
             Term::Jmp(to) => *to = none,
             Term::Br { yes, no, .. } => {

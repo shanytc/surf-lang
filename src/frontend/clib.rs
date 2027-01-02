@@ -8,8 +8,9 @@ use crate::frontend::names::Name;
 use super::lower::{CALL, CALL_CODE, FN_ADDRESS};
 use super::{Expr, IRNode, PrintArg};
 use crate::fast::{HashMap, HashSet};
-use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 
 /// C99's and C11's standard library (`<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`,
 /// `<math.h>`, `<time.h>`, `<signal.h>`, `<setjmp.h>`, `<locale.h>`, `<wchar.h>`, `<wctype.h>`,
@@ -143,16 +144,25 @@ pub fn own(name: &str) -> Option<Name> {
 
 /// The functions of the system's that a C program declares and calls, and what each gives (a 64-bit number as an address:
 /// both come back whole). There's one program at a time.
-static DECLARED: RwLock<Option<HashMap<Name, super::Type>>> = RwLock::new(None);
-static ANY_DECLARED: AtomicBool = AtomicBool::new(false);
+static DECLARED: RwLock<Option<Arc<HashMap<Name, super::Type>>>> = RwLock::new(None);
+/// Which of the programs so far that's of (0: of one that declares none).
+static DECLARED_BY: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    /// They, as this thread has them, and which program's: they're asked for wherever a function is called, and a lock that all
+    /// threads take is handed from one to the next each time, if only to read.
+    static HERE: RefCell<(usize, Arc<HashMap<Name, super::Type>>)> = RefCell::default();
+}
 /// The functions of a C program's own that it wants called, never put in place of their calls.
 static APART: RwLock<Option<HashSet<Name>>> = RwLock::new(None);
 
 /// The program declares these functions of the system's (none, for one that isn't C's), and keeps these of its own `apart`.
 pub fn declare(functions: Vec<(Name, super::Type)>, apart: HashSet<Name>) {
     *APART.write().unwrap() = Some(apart).filter(|apart| !apart.is_empty());
-    ANY_DECLARED.store(!functions.is_empty(), Ordering::Relaxed);
-    *DECLARED.write().unwrap() = Some(functions.into_iter().collect());
+    static PROGRAMS: AtomicUsize = AtomicUsize::new(1);
+    let by = if functions.is_empty() { 0 } else { PROGRAMS.fetch_add(1, Ordering::Relaxed) };
+    *DECLARED.write().unwrap() = Some(Arc::new(functions.into_iter().collect()));
+    DECLARED_BY.store(by, Ordering::Release);
 }
 
 /// The program's functions that stay functions, whatever their size: it says so (`__attribute__((noinline))`).
@@ -160,18 +170,24 @@ pub fn apart() -> HashSet<Name> {
     APART.read().unwrap().clone().unwrap_or_default()
 }
 
-/// What the function of the system's `name` gives, if the program declares it.
-pub fn declared(name: &str) -> Option<super::Type> {
-    if !ANY_DECLARED.load(Ordering::Relaxed) {
+/// `what` of what the function of the system's `name` gives, if the program declares it.
+pub fn declared<R>(name: &str, what: impl FnOnce(&super::Type) -> R) -> Option<R> {
+    let by = DECLARED_BY.load(Ordering::Acquire);
+    if by == 0 {
         return None;
     }
-    DECLARED.read().unwrap().as_ref()?.get(name).cloned()
+    HERE.with_borrow_mut(|(whose, declared)| {
+        if *whose != by {
+            (*whose, *declared) = (by, DECLARED.read().unwrap().clone().unwrap_or_default());
+        }
+        declared.get(name).map(what)
+    })
 }
 
 /// Whether `name` is a function of the C library a program may call without declaring it.
 pub fn known(name: &str) -> bool {
     STANDARD.contains(&name)
-        || declared(name).is_some()
+        || declared(name, |_| ()).is_some()
         || SYSTEM.contains(&name)
         || MATH.contains(&name)
         || [name.strip_suffix('f'), name.strip_suffix('l')].into_iter().flatten().any(|n| MATH.contains(&n))
@@ -197,12 +213,10 @@ pub fn missing(nodes: &[IRNode], functions: &HashMap<Name, (Vec<(Name, super::Ty
     called(nodes, &|name| !name.starts_with("__sf_") && !functions.contains_key(name) && missing_on_windows(name))
 }
 
-/// The functions lowered program `nodes` calls that are neither among `functions` (its own and
-/// Surf's) nor the C library's (see `known`), each once, in the order they're first called.
-pub fn unknown(nodes: &[IRNode], functions: &HashMap<Name, (Vec<(Name, super::Type)>, super::Type)>) -> Vec<Name> {
-    called(nodes, &|name| {
-        name != CALL && name != CALL_CODE && name != FN_ADDRESS && !name.starts_with("__sf_") && !functions.contains_key(name) && !super::runtime::typed_builtin(name) && !known(name)
-    })
+/// Whether function `name`, which a lowered program calls, is neither among `functions` (its own and Surf's) nor the C
+/// library's (see `known`).
+pub fn unknown(name: &str, functions: &HashMap<Name, (Vec<(Name, super::Type)>, super::Type)>) -> bool {
+    name != CALL && name != CALL_CODE && name != FN_ADDRESS && !name.starts_with("__sf_") && !functions.contains_key(name) && !super::runtime::typed_builtin(name) && !known(name)
 }
 
 /// The functions program `nodes` calls whose name `wanted` holds of, each once, in the order they're first called.

@@ -6,7 +6,8 @@ use crate::backend::target::{Arch, Os, Target};
 use crate::frontend::format::{self, Hole, Piece};
 use crate::frontend::runtime;
 use crate::frontend::types::Ty;
-use crate::frontend::{Data, Expr, IRNode, Literal, PrintArg, Token, Type};
+use crate::frontend::within::{self, Within, is_char};
+use crate::frontend::{Data, Expr, IRNode, Literal, Local, PrintArg, Token, Type};
 use crate::fast::{HashMap, HashSet};
 
 /// Function name -> (parameters, return type).
@@ -179,7 +180,7 @@ pub fn library_for(sym: &str) -> &'static str {
         .find(|(s, _)| *s == sym)
         .map(|(_, lib)| *lib)
         // (one a program of C's declares: as Surf's own headers say)
-        .or_else(|| crate::frontend::clib::declared(sym).and_then(|_| crate::frontend::c::library(sym)))
+        .or_else(|| crate::frontend::clib::declared(sym, |_| crate::frontend::c::library(sym)).flatten())
         .unwrap_or("msvcrt.lib") // sensible default
 }
 
@@ -258,14 +259,15 @@ pub struct Global {
 /// texts written in the code that nothing made reads (a short one's value is often put in the
 /// code itself), and the runtime's tables (`math.sf`'s, where there's no math, and its engine's
 /// constants). They're left out
-/// as the functions never called are. (`named`: the names in code that isn't given.)
-pub fn drop_unread_data<'n>(globals: &mut Vec<Global>, code: &[&str], named: impl Iterator<Item = &'n str>) {
+/// as the functions never called are. (`named`: which of these names are in code that isn't given.)
+pub fn drop_unread_data(globals: &mut Vec<Global>, code: &[&str], named: impl FnOnce(&HashSet<&str>) -> HashSet<String>) {
     let droppable = |g: &Global| g.name.starts_with("__sf_short") || g.name.starts_with("__sf_text") || g.name.ends_with("__sf_cpu_fused") || (runtime::is_runtime(&g.name) && (g.data.is_some() || runtime::cold(&g.name)));
     let asked: HashSet<&str> = globals.iter().filter(|g| droppable(g)).flat_map(|g| [g.symbol.as_str(), g.name.as_str()]).collect();
     if asked.is_empty() {
         return;
     }
-    let mut used: HashSet<&str> = named.filter_map(|name| asked.get(name).copied()).collect();
+    let found = named(&asked);
+    let mut used: HashSet<&str> = found.iter().map(String::as_str).collect();
     for c in code {
         // (a megabyte or so on each thread, up to the end of a line)
         let mut pieces: Vec<&str> = Vec::new();
@@ -305,7 +307,7 @@ pub fn globals(nodes: &[IRNode], dialect: Dialect) -> Vec<Global> {
         })
         .flatten()
         .map(|local| Global {
-            name: local.name.as_str().into(),
+            name: local.name,
             symbol: dialect.function_symbol(&local.name),
             kind: VarKind::of(&local.ty, local.init.as_ref()),
             bytes: match &local.ty {
@@ -331,31 +333,10 @@ pub fn register_candidates(body: &[IRNode]) -> Vec<Name> {
 /// given a value by the statements right after its declaration (`int x = f();` is a declaration
 /// and an assignment), before anything reads it.
 pub fn assigned_at_once(body: &[IRNode]) -> HashSet<Name> {
-    fn mentioned(e: &Expr, names: &mut HashSet<Name>) {
-        if let Expr::Variable(name) = e {
-            names.insert(name.clone());
-        }
-        for inner in crate::frontend::optimize::children(e) {
-            mentioned(inner, names);
-        }
-    }
     fn block(list: &[IRNode], found: &mut HashSet<Name>) {
         for (i, node) in list.iter().enumerate() {
             match node {
-                IRNode::VarDecl(locals) => {
-                    // the declared variables not assigned yet
-                    let mut waiting: HashSet<Name> = locals.iter().filter(|l| l.init.is_none()).map(|l| l.name.clone()).collect();
-                    for next in &list[i + 1..] {
-                        let IRNode::Assign { name, value } = next else { break };
-                        let mut read = HashSet::default();
-                        mentioned(value, &mut read);
-                        if !waiting.contains(name) || read.iter().any(|r| waiting.contains(r)) {
-                            break;
-                        }
-                        waiting.remove(name);
-                        found.insert(name.clone());
-                    }
-                }
+                IRNode::VarDecl(locals) => given_right_after(locals, &list[i + 1..], found),
                 IRNode::Loop { body, step, .. } => {
                     block(body, found);
                     block(step, found);
@@ -375,20 +356,36 @@ pub fn assigned_at_once(body: &[IRNode]) -> HashSet<Name> {
     found
 }
 
+/// Those of `locals`, just declared, that the first statements of `next` give a value before anything reads them, put in `found`
+/// (see `assigned_at_once`).
+pub fn given_right_after(locals: &[Local], next: &[IRNode], found: &mut HashSet<Name>) {
+    fn names_any(e: &Expr, waiting: &[Name]) -> bool {
+        match e {
+            Expr::Variable(name) => waiting.contains(name),
+            _ => crate::frontend::optimize::children(e).any(|inner| names_any(inner, waiting)),
+        }
+    }
+    if !matches!(next.first(), Some(IRNode::Assign { .. })) {
+        return;
+    }
+    // (the declared variables not assigned yet)
+    let mut waiting: Vec<Name> = locals.iter().filter(|l| l.init.is_none()).map(|l| l.name).collect();
+    for next in next {
+        let IRNode::Assign { name, value } = next else { break };
+        if !waiting.contains(name) || names_any(value, &waiting) {
+            break;
+        }
+        waiting.retain(|w| w != name);
+        found.insert(*name);
+    }
+}
+
 /// Whether `body` mentions variable `name` at all (reads it, assigns it or takes its address).
 pub fn mentions(body: &[IRNode], name: &str) -> bool {
     let mut uses: HashMap<Name, u64> = HashMap::default();
     let mut pointed: HashSet<Name> = HashSet::default();
     count_uses(body, 1, &mut uses, &mut pointed);
     uses.contains_key(name) || pointed.contains(name)
-}
-
-/// How often each variable is named in `body`, and those whose address is taken (see `pointed`).
-pub fn names_used(body: &[IRNode]) -> (HashMap<Name, u64>, HashSet<Name>) {
-    let mut uses: HashMap<Name, u64> = HashMap::default();
-    let mut pointed: HashSet<Name> = HashSet::default();
-    count_uses(body, 1, &mut uses, &mut pointed);
-    (uses, pointed)
 }
 
 /// The variables of a function's `body` whose address is taken (`&x`): the only ones of its own
@@ -1419,119 +1416,38 @@ const READ_TEXT: &[&str] = &[
 /// Whether the program may print text that isn't ASCII: the functions `main` reaches (calls, or
 /// names) have a string or character that isn't ASCII, use `char` values (any Unicode character),
 /// or call a C function that reads text.
-pub fn prints_unicode(nodes: &[IRNode]) -> bool {
-    let mut functions: HashMap<&str, &IRNode> = HashMap::default();
-    for n in nodes {
-        if let IRNode::Function { name, .. } = n {
-            functions.insert(name.as_str(), n);
-        }
-    }
-    fn ty_is_char(t: &Type) -> bool {
-        match t {
-            Type::Char => true,
-            Type::Array(inner, _) | Type::Pointer(inner) => ty_is_char(inner),
-            _ => false,
-        }
-    }
+/// (`within`: what's in its functions.)
+pub fn prints_unicode(nodes: &[IRNode], within: &Within) -> bool {
+    let of = |l: &Local| is_char(&l.ty) || matches!(&l.init, Some(Literal::String(s)) if !s.is_ascii()) || matches!(l.init, Some(Literal::Char(c)) if c > 127);
     // (global variables' first values too)
-    let in_globals = nodes.iter().any(|n| match n {
-        IRNode::VarDecl(locals) => locals.iter().any(|l| ty_is_char(&l.ty) || matches!(&l.init, Some(Literal::String(s)) if !s.is_ascii()) || matches!(l.init, Some(Literal::Char(c)) if c > 127)),
-        _ => false,
-    });
-    if in_globals {
+    if nodes.iter().any(|n| matches!(n, IRNode::VarDecl(locals) if locals.iter().any(of))) {
         return true;
     }
     // each function: whether it may itself, and the functions it names
-    let look = |params: &[(Name, Type)], return_type: &Type, body: &[IRNode]| -> Option<Vec<&str>> {
-        if ty_is_char(return_type) || params.iter().any(|(_, t)| ty_is_char(t)) {
-            return None;
+    let mut functions: HashMap<Name, bool> = HashMap::default();
+    for n in nodes {
+        if let IRNode::Function { name, params, return_type, .. } = n {
+            functions.insert(*name, is_char(return_type) || params.iter().any(|(_, t)| is_char(t)) || within.has(name, within::UNICODE));
         }
-        let mut found = false;
-        let mut names: Vec<Name> = Vec::new();
-        let mut check = |e: &Expr| {
-            walk_expr(e, &mut |e| match e {
-                Expr::Literal(Literal::String(s)) if !s.is_ascii() => found = true,
-                Expr::Literal(Literal::Char(c)) if *c > 127 => found = true,
-                Expr::Cast { ty, .. } if ty_is_char(ty) => found = true,
-                Expr::Call { name, .. } => names.push(name.clone()),
-                Expr::Variable(v) => names.push(v.clone()),
-                _ => {}
-            });
-        };
-        walk_nodes(body, &mut check, &mut |n| match n {
-            IRNode::Call { name, .. } => Some(name.to_string()),
-            IRNode::VarDecl(locals) => locals.iter().any(|l| ty_is_char(&l.ty) || matches!(&l.init, Some(Literal::String(s)) if !s.is_ascii()) || matches!(l.init, Some(Literal::Char(c)) if c > 127)).then(|| "\u{0}char".to_string()),
-            _ => None,
-        });
-        let mut reached: HashSet<&str> = HashSet::default();
-        for n in names {
-            if let Some((key, _)) = functions.get_key_value(n.as_str()) {
-                reached.insert(*key);
-            } else if n == "\u{0}char" || READ_TEXT.contains(&n.as_str()) {
-                found = true;
-            }
-        }
-        (!found).then(|| reached.into_iter().collect())
-    };
-    let facts = crate::fast::parts(nodes, |part| {
-        let functions = part.iter().filter_map(|n| match n {
-            IRNode::Function { name, params, return_type, body } => Some((name.as_str(), look(params, return_type, body))),
-            _ => None,
-        });
-        functions.collect::<Vec<_>>()
-    });
-    let facts: HashMap<&str, Option<Vec<&str>>> = facts.into_iter().flatten().collect();
-    let mut seen: HashSet<&str> = HashSet::from_iter(["main"]);
-    let mut todo: Vec<&str> = vec!["main"];
+    }
+    let mut seen: HashSet<Name> = HashSet::from_iter(["main".into()]);
+    let mut todo: Vec<Name> = vec!["main".into()];
     while let Some(name) = todo.pop() {
-        match facts.get(name) {
-            Some(Some(names)) => todo.extend(names.iter().filter(|name| seen.insert(name))),
-            Some(None) => return true,
-            None => {}
+        if functions.get(&name) == Some(&true) {
+            return true;
+        }
+        let Some(found) = within.get(&name) else { continue };
+        for other in found.called.iter().chain(&found.others) {
+            if functions.contains_key(other) {
+                if seen.insert(*other) {
+                    todo.push(*other);
+                }
+            } else if READ_TEXT.contains(&other.as_str()) {
+                return true;
+            }
         }
     }
     false
-}
-
-/// Calls `expr` with each expression of `nodes` (each part of each, at any depth), and `node`
-/// with each statement, which may name a function it calls (or `"\u{0}char"`: see
-/// `prints_unicode`).
-fn walk_nodes(nodes: &[IRNode], expr: &mut dyn FnMut(&Expr), node: &mut dyn FnMut(&IRNode) -> Option<String>) {
-    for n in nodes {
-        if let Some(called) = node(n) {
-            expr(&Expr::Variable(called.into()));
-        }
-        match n {
-            IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => expr(value),
-            IRNode::Store { dst, value } => {
-                expr(dst);
-                expr(value);
-            }
-            IRNode::Print { args, .. } => {
-                for a in args {
-                    match a {
-                        PrintArg::Expr(e) => expr(e),
-                        PrintArg::Literal(l) => expr(&Expr::Literal(l.clone())),
-                        PrintArg::Variable(v) => expr(&Expr::Variable(v.clone())),
-                    }
-                }
-            }
-            IRNode::Call { args, .. } => args.iter().for_each(|a| expr(a)),
-            IRNode::Loop { cond, body, step } => {
-                if let Some(c) = cond {
-                    expr(c);
-                }
-                walk_nodes(body, expr, node);
-                walk_nodes(step, expr, node);
-            }
-            IRNode::If { cond, then_branch, else_branch } => {
-                expr(cond);
-                walk_nodes(then_branch, expr, node);
-                walk_nodes(else_branch.as_deref().unwrap_or_default(), expr, node);
-            }
-            _ => {}
-        }
-    }
 }
 
 pub fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
@@ -1545,40 +1461,13 @@ pub fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 pub const TRAPPED: &str = "__sf_trapped";
 pub const TRAPS: &str = "__sf_traps";
 
-/// Whether `nodes` check anything as the program runs: an index (`INDEX`), a pointer
-/// (`NONNULL`), or a divisor (a division that says where it's written, `At`). `--no-checks`
-/// leaves none of these.
-pub fn has_checks(nodes: &[IRNode]) -> bool {
-    use crate::frontend::lower::{INDEX, NONNULL};
-    fn expr(e: &Expr) -> bool {
-        match e {
-            Expr::Call { name, .. } if name == INDEX || name == NONNULL => true,
-            Expr::At { expr: inner, .. } if matches!(&**inner, Expr::Binary { op: Token::IntDiv | Token::Percent | Token::Slash, .. }) => true,
-            _ => crate::frontend::optimize::children(e).into_iter().any(expr),
-        }
-    }
-    fn statements(list: &[IRNode]) -> bool {
-        list.iter().any(|n| match n {
-            IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => expr(value),
-            IRNode::Store { dst, value } => expr(dst) || expr(value),
-            IRNode::Call { name, args } => name == INDEX || name == NONNULL || args.iter().any(expr),
-            IRNode::Print { args, .. } => args.iter().any(|a| matches!(a, PrintArg::Expr(e) if expr(e))),
-            IRNode::Loop { cond, body, step } => cond.as_ref().is_some_and(expr) || statements(body) || statements(step),
-            IRNode::If { cond, then_branch, else_branch } => expr(cond) || statements(then_branch) || else_branch.as_deref().is_some_and(statements),
-            IRNode::Function { body, .. } => statements(body),
-            _ => false,
-        })
-    }
-    crate::fast::any(nodes, |n| statements(std::slice::from_ref(n)))
-}
-
 /// The Windows functions `main` calls for [`UTF8_CODE_PAGE`]. They're imported by their plain
 /// names, like C functions; on 32-bit Windows they remove their own arguments from the stack
 /// (stdcall). See `toolchain::link` for MASM32's linker, whose kernel32.lib names them otherwise.
 pub const GET_CODE_PAGE: &str = "GetConsoleOutputCP";
 pub const SET_CODE_PAGE: &str = "SetConsoleOutputCP";
 
-pub fn externs_and_libraries(nodes: &[&IRNode], functions: &Functions, dialect: Dialect) -> (Vec<String>, Vec<String>) {
+pub fn externs_and_libraries<'k>(nodes: &[&IRNode], functions: &Functions, dialect: Dialect, known: impl Fn(&IRNode) -> Option<&'k CNames>) -> (Vec<String>, Vec<String>) {
     let target = dialect.target;
     let mut libraries = Vec::new();
     let mut externs = HashSet::default();
@@ -1594,41 +1483,52 @@ pub fn externs_and_libraries(nodes: &[&IRNode], functions: &Functions, dialect: 
             externs.insert(f.to_string());
         }
     }
-    let found = crate::fast::parts(nodes, |part| {
-        let (mut libraries, mut externs) = (Vec::new(), HashSet::default());
-        for n in part {
-            if let IRNode::Function { body, .. } = n {
-                for stmt in body {
-                    collect_libs(stmt, functions, target, &mut libraries, &mut externs);
-                }
-            }
-        }
-        (libraries, externs)
-    });
-    for (more, named) in found {
+    // (those not looked at where their code was made)
+    let others: Vec<&IRNode> = nodes.iter().copied().filter(|n| known(n).is_none()).collect();
+    let found = crate::fast::parts(&others, |part| part.iter().map(|n| if let IRNode::Function { body, .. } = n { c_names(body, functions, target) } else { Default::default() }).collect::<Vec<_>>());
+    let found: Vec<CNames> = found.into_iter().flatten().collect();
+    let mut found = found.iter();
+    for n in nodes {
+        let (more, named) = known(n).unwrap_or_else(|| found.next().expect("one each"));
         for library in more {
-            if !libraries.contains(&library) {
-                libraries.push(library);
+            if !libraries.contains(library) {
+                libraries.push(library.clone());
             }
         }
-        externs.extend(named);
+        for name in named {
+            if !externs.contains(name) {
+                externs.insert(name.clone());
+            }
+        }
     }
     let mut externs: Vec<String> = externs.into_iter().map(|e| c_function(&e, target).to_string()).collect();
     externs.sort();
     (externs, libraries)
 }
 
+/// The libraries of the C functions in a function's `body`, and their names.
+pub type CNames = (Vec<String>, HashSet<String>);
+
+pub fn c_names(body: &[IRNode], functions: &Functions, target: Target) -> CNames {
+    let (mut libraries, mut externs) = (Vec::new(), HashSet::default());
+    for stmt in body {
+        collect_libs(stmt, functions, target, &mut libraries, &mut externs);
+    }
+    (libraries, externs)
+}
+
 fn collect_libs(stmt: &IRNode, defined: &Functions, target: Target, libs: &mut Vec<String>, extrns: &mut HashSet<String>) {
     fn add(name: &str, libs: &mut Vec<String>, extrns: &mut HashSet<String>) {
+        if extrns.contains(name) {
+            return;
+        }
         extrns.insert(name.to_string());
         let lib = library_for(name);
         if !libs.iter().any(|l| l == lib) {
             libs.push(lib.to_string());
         }
     }
-    fn walk_expr(e: &Expr, defined: &Functions, target: Target, libs: &mut Vec<String>, extrns: &mut HashSet<String>) {
-        match e {
-            Expr::Call { name, args } => {
+    fn call(name: &Name, args: &[Expr], defined: &Functions, target: Target, libs: &mut Vec<String>, extrns: &mut HashSet<String>) {
                 // (a call through a function value and a function's address are made in place)
                 let made = name == crate::frontend::lower::CALL || name == crate::frontend::lower::CALL_CODE || name == crate::frontend::lower::FN_ADDRESS;
                 if !made && !is_surfs(defined, name) && runtime::stand_in(name, target).is_none() && !runtime::typed_builtin(name) {
@@ -1643,7 +1543,10 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, target: Target, libs: &mut V
                 for a in args {
                     walk_expr(a, defined, target, libs, extrns);
                 }
-            }
+    }
+    fn walk_expr(e: &Expr, defined: &Functions, target: Target, libs: &mut Vec<String>, extrns: &mut HashSet<String>) {
+        match e {
+            Expr::Call { name, args } => call(name, args, defined, target, libs, extrns),
             Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::At { expr, .. } => walk_expr(expr, defined, target, libs, extrns),
             Expr::Binary { left, right, .. } => {
                 walk_expr(left, defined, target, libs, extrns);
@@ -1678,8 +1581,7 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, target: Target, libs: &mut V
             walk_expr(value, defined, target, libs, extrns);
         }
         IRNode::Call { name, args } => {
-            let call = Expr::Call { name: name.clone(), args: args.clone() };
-            walk_expr(&call, defined, target, libs, extrns);
+            call(name, args, defined, target, libs, extrns);
         }
         IRNode::If { cond, then_branch, else_branch } => {
             walk_expr(cond, defined, target, libs, extrns);
@@ -1898,39 +1800,36 @@ pub fn float_kinds(nodes: &[IRNode], types: &crate::frontend::types::Types) -> i
             _ => 8,
         }
     }
-    let bodies: HashMap<&str, &[IRNode]> = nodes
-        .iter()
-        .filter_map(|n| match n {
-            IRNode::Function { name, body, .. } => Some((name.as_str(), &body[..])),
-            _ => None,
-        })
-        .collect();
-    if !bodies.contains_key("main") {
-        return ALL;
-    }
+    // (where each function is)
+    let places: HashMap<Name, u32> = (0u32..).zip(nodes).filter_map(|(i, n)| if let IRNode::Function { name, .. } = n { Some((*name, i)) } else { None }).collect();
+    let Some(main) = places.get("main") else { return ALL };
     // what each function has: the texts it's seen to make, whether it prints anything, and the
     // functions it names (a float function's address, whose calls can't be seen: every text)
-    struct Facts<'n> {
+    #[derive(Default)]
+    struct Facts {
         kinds: i64,
         prints: bool,
-        names: Vec<&'n str>,
+        names: Vec<u32>,
     }
     let facts = crate::fast::parts(nodes, |part| {
-        let mut facts: Vec<(&str, Facts)> = Vec::new();
+        let mut facts: Vec<Facts> = Vec::with_capacity(part.len());
         for n in part {
-            let IRNode::Function { name, body, .. } = n else { continue };
+            let IRNode::Function { body, .. } = n else {
+                facts.push(Facts::default());
+                continue;
+            };
             let kinds = std::cell::Cell::new(0);
             let prints = std::cell::Cell::new(false);
             let names = std::cell::RefCell::new(HashSet::default());
-            let mention = |name: &str| {
+            let mention = |name: &Name| {
                 if told(name, &[]).is_some() {
                     kinds.set(ALL);
                 }
-                if let Some((name, _)) = bodies.get_key_value(name) {
-                    names.borrow_mut().insert(*name);
+                if let Some(place) = places.get(name) {
+                    names.borrow_mut().insert(*place);
                 }
             };
-            let call = |name: &str, args: &[Expr]| match told(name, args) {
+            let call = |name: &Name, args: &[Expr]| match told(name, args) {
                 Some(k) => kinds.set(kinds.get() | k),
                 None => mention(name),
             };
@@ -1953,24 +1852,26 @@ pub fn float_kinds(nodes: &[IRNode], types: &crate::frontend::types::Types) -> i
                     _ => {}
                 },
             );
-            facts.push((name, Facts { kinds: kinds.get(), prints: prints.get(), names: names.into_inner().into_iter().collect() }));
+            facts.push(Facts { kinds: kinds.get(), prints: prints.get(), names: names.into_inner().into_iter().collect() });
         }
         facts
     });
-    let facts: HashMap<&str, Facts> = facts.into_iter().flatten().collect();
+    let facts: Vec<&Facts> = facts.iter().flatten().collect();
     let mut kinds = 0;
-    let mut reached: HashSet<&str> = HashSet::from_iter(["main"]);
-    let mut todo = vec!["main"];
-    while let Some(name) = todo.pop() {
-        let Some(facts) = facts.get(name) else { continue };
+    let mut reached = vec![false; nodes.len()];
+    reached[*main as usize] = true;
+    let mut todo = vec![*main];
+    while let Some(place) = todo.pop() {
+        let facts = facts[place as usize];
         kinds |= facts.kinds;
-        todo.extend(facts.names.iter().filter(|name| reached.insert(name)));
+        todo.extend(facts.names.iter().filter(|place| !std::mem::replace(&mut reached[**place as usize], true)));
         if !facts.prints {
             continue;
         }
+        let IRNode::Function { body, .. } = &nodes[place as usize] else { continue };
         let mut printed_kinds = 0;
         crate::frontend::optimize::visit(
-            bodies[name],
+            body,
             &mut |node| {
                 if let IRNode::Print { args, newline } = node {
                     let template = match args.first() {
@@ -2002,28 +1903,6 @@ pub fn float_kinds(nodes: &[IRNode], types: &crate::frontend::types::Types) -> i
         kinds |= printed_kinds;
     }
     kinds
-}
-
-/// Whether program `nodes` calls the shared library's functions (`--shared-runtime`).
-pub fn uses_shared(nodes: &[IRNode]) -> bool {
-    crate::fast::any(nodes, |node| {
-        let uses = std::cell::Cell::new(false);
-        let look = |name: &str| uses.set(uses.get() || runtime::shared_function(name).is_some());
-        crate::frontend::optimize::visit(
-            std::slice::from_ref(node),
-            &mut |node| {
-                if let IRNode::Call { name, .. } = node {
-                    look(name);
-                }
-            },
-            &mut |e| {
-                if let Expr::Call { name, .. } = e {
-                    look(name);
-                }
-            },
-        );
-        uses.get()
-    })
 }
 
 /// About how many bytes the runtime's printf (`runtime::PRINTF`) takes, made for size.
@@ -2320,8 +2199,8 @@ pub const NUMBERS: &str = "#";
 /// which take no room in the file. A section is left out if it would be empty (FASM would
 /// otherwise write an empty PE section, which Windows rejects). What nothing writes to is in a section of its
 /// own if the program has no pointers to bytes (a text never changes then, see `Defs::raw_bytes`): `fixed` says whether a
-/// global never changes.
-pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], variables: &[Global], fixed: Option<&dyn Fn(&str) -> bool>) -> String {
+/// global never changes. (`named`: which of the literals are kept, if not all are.)
+pub fn data_section(dialect: Dialect, (literals, named): (&[String], Option<&[bool]>), globals: &[String], variables: &[Global], fixed: Option<&dyn Fn(&str) -> bool>) -> String {
     let (valued, zeroed): (Vec<&Global>, Vec<&Global>) = variables.iter().partition(|v| v.data.is_some());
     let (fixed, never) = fixed.and_then(|never| dialect.fixed_section().map(|section| (section, never))).unzip();
     let (kept, valued): (Vec<&Global>, Vec<&Global>) = valued.into_iter().partition(|v| never.is_some_and(|never| never_written(v, never)));
@@ -2345,7 +2224,7 @@ pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], v
         for v in kept {
             put(&mut s, v);
         }
-        written_literals(&mut s, dialect, literals);
+        written_literals(&mut s, dialect, literals, named);
     }
     let literals = if fixed.is_some() { &[] } else { literals };
     if literals.is_empty() && globals.is_empty() && valued.is_empty() {
@@ -2358,7 +2237,7 @@ pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], v
     for global in globals {
         s.push_str(&format!("{global} dd 0\n"));
     }
-    written_literals(&mut s, dialect, literals);
+    written_literals(&mut s, dialect, literals, named);
     s
 }
 
@@ -2376,7 +2255,8 @@ fn never_written(v: &Global, never: &dyn Fn(&str) -> bool) -> bool {
 }
 
 /// The `literals`, each labelled `lit<i>`.
-fn written_literals(s: &mut String, dialect: Dialect, literals: &[String]) {
+fn written_literals(s: &mut String, dialect: Dialect, literals: &[String], named: Option<&[bool]>) {
+    let is_named = |i: usize| named.is_none_or(|named| named[i]);
     // (the biggest first: each starts where the one before ends)
     for bytes in [16, 8] {
         let mut aligned = false;
@@ -2388,11 +2268,13 @@ fn written_literals(s: &mut String, dialect: Dialect, literals: &[String]) {
                     _ => format!("align {bytes}\n"),
                 });
             }
-            s.push_str(&format!("lit{i} db {numbers}\n"));
+            if is_named(i) {
+                s.push_str(&format!("lit{i} db {numbers}\n"));
+            }
         }
     }
     for (i, operands) in literals.iter().enumerate() {
-        if operands.starts_with(NUMBERS) {
+        if operands.starts_with(NUMBERS) || !is_named(i) {
             continue;
         }
         let all = if operands.is_empty() { "0".to_string() } else { format!("{operands},0") };

@@ -77,19 +77,29 @@ fn whole(bytes: &Bytes, size: usize) -> Option<(usize, usize, i64, bool)> {
 
 /// See above.
 pub(super) fn swaps(f: &mut Func) {
-    let some = |f: &Func, what: fn(&Ins) -> bool| f.order.iter().any(|b| f.blocks[*b].ins.iter().any(what));
-    if !some(f, |ins| matches!(ins, Ins::Shift { left: true, count: Op::I(c), .. } if c % 8 == 0)) || !some(f, |ins| matches!(ins, Ins::Bin { op: BinOp::Or | BinOp::Xor | BinOp::Add, b: Op::R(_), .. })) {
-        return;
-    }
-    for b in f.order.clone() {
-        if !f.blocks[b].ins.iter().any(|ins| matches!(ins, Ins::Shift { left: true, count: Op::I(c), .. } if c % 8 == 0)) {
-            continue;
-        }
-        block(f, b);
-    }
+    super::kept::unless_changed(f, found);
 }
 
-fn block(f: &mut Func, b: B) {
+/// (whether it changed anything)
+fn found(f: &mut Func) -> bool {
+    let mut changed = false;
+    let some = |f: &Func, what: fn(&Ins) -> bool| f.order.iter().any(|b| f.blocks[*b].ins.iter().any(what));
+    if !some(f, |ins| matches!(ins, Ins::Shift { left: true, count: Op::I(c), .. } if c % 8 == 0)) || !some(f, |ins| matches!(ins, Ins::Bin { op: BinOp::Or | BinOp::Xor | BinOp::Add, b: Op::R(_), .. })) {
+        return changed;
+    }
+    for b in f.order.clone() {
+        let some = |what: fn(&Ins) -> bool| f.blocks[b].ins.iter().any(what);
+        if !some(|ins| matches!(ins, Ins::Shift { left: true, count: Op::I(c), .. } if c % 8 == 0)) || !some(|ins| matches!(ins, Ins::Bin { op: BinOp::Or | BinOp::Xor | BinOp::Add, b: Op::R(_), .. })) {
+            continue;
+        }
+        changed |= block(f, b);
+    }
+    changed
+}
+
+/// (whether it changed anything)
+fn block(f: &mut Func, b: B) -> bool {
+    let mut changed = false;
     let mut sources: Vec<Source> = Vec::new();
     let mut known: ByNumber<Bytes> = Default::default();
     let mut written: ByNumber<u32> = Default::default();
@@ -230,13 +240,6 @@ fn block(f: &mut Func, b: B) {
                 instead = Some(vec![read, last]);
             }
         }
-        // (moved by nothing)
-        if let Ins::Shift { wide, dst, a, count: Op::I(0), .. } | Ins::ShiftZeros { wide, dst, a, count: Op::I(0) } = &ins
-            && f.wide[*dst] == *wide
-            && f.wide[*a] == *wide
-        {
-            instead = Some(vec![Ins::Mov { dst: *dst, src: Op::R(*a) }]);
-        }
         let changes = !(ins.pure() || ins.reads_only());
         for d in ins.defs() {
             *written.entry(d).or_insert(0) += 1;
@@ -249,11 +252,15 @@ fn block(f: &mut Func, b: B) {
             memory += 1;
         }
         match instead {
-            Some(new) => out.extend(new),
+            Some(new) => {
+                changed = true;
+                out.extend(new);
+            }
             None => out.push(ins),
         }
     }
     f.blocks[b].ins = out;
+    changed
 }
 
 #[cfg(test)]

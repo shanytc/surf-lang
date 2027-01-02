@@ -183,7 +183,7 @@ pub(super) fn early(f: &mut Func, windows: bool) {
         block.ins.iter().flat_map(|ins| ins.defs().into_iter().chain(ins.uses())).chain(block.term.uses()).for_each(|v| here[v] = true);
     }
     let live = liveness(f);
-    let read: Vec<V> = (0..here.len()).filter(|v| here[*v] && has(&live[enter], *v)).collect();
+    let read: Vec<V> = (0..here.len()).filter(|v| here[*v] && live.has(enter, *v)).collect();
     let mut new: ByNumber<V> = Default::default();
     for b in f.order.clone() {
         if b == enter || before.contains(&b) {

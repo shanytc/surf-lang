@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::fast::{HashMap, HashSet};
 use crate::frontend::names::Name;
@@ -144,6 +145,19 @@ enum Mode {
 
 /// (of the program at hand: see `practice::of`)
 static MODE: [RwLock<Mode>; PROGRAMS] = [const { RwLock::new(Mode::Off) }; PROGRAMS];
+/// Whether it's another than `Off`: asked for by every thread again and again, where a lock would go from one to the next.
+static ON: [AtomicBool; PROGRAMS] = [const { AtomicBool::new(false) }; PROGRAMS];
+
+/// The program at hand is made with what `mode` says from here on; what it was before.
+fn set(mode: Mode) -> Mode {
+    let (on, mut now) = (!matches!(mode, Mode::Off), of(&MODE).write().unwrap());
+    of(&ON).store(on, Ordering::Release);
+    std::mem::replace(&mut *now, mode)
+}
+
+fn is_on() -> bool {
+    of(&ON).load(Ordering::Acquire)
+}
 
 /// Whose code is in whose (or was looked at to make it), as made in each way: the functions' names, and theirs.
 type Looks = HashMap<(usize, usize), Vec<(Name, BTreeSet<Name>)>>;
@@ -158,7 +172,7 @@ pub fn looks(way: (usize, usize), all: Vec<(Name, BTreeSet<Name>)>) {
 
 /// Whether a program is being made from a record.
 pub fn is_given() -> bool {
-    matches!(&*of(&MODE).read().unwrap(), Mode::Given(..))
+    is_on() && matches!(&*of(&MODE).read().unwrap(), Mode::Given(..))
 }
 
 /// The functions the program has once it's optimized: another's calls may all have its code in their place.
@@ -169,12 +183,11 @@ pub fn left(nodes: &[IRNode]) {
 }
 
 /// Whether functions of the runtime are being lowered, apart from the program (see `aside`).
-static ASIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ASIDE: AtomicBool = AtomicBool::new(false);
 
 /// `work` done with nothing kept in the record, nor asked of it: what's found of the runtime's functions on their own is the
 /// same in every program.
 pub fn aside<T>(work: impl FnOnce() -> T) -> T {
-    use std::sync::atomic::Ordering;
     // (compiled by itself, where several programs may be at once, there's no record)
     let recorded = !is_off();
     if recorded {
@@ -188,12 +201,12 @@ pub fn aside<T>(work: impl FnOnce() -> T) -> T {
 }
 
 pub fn is_off() -> bool {
-    ASIDE.load(std::sync::atomic::Ordering::Relaxed) || matches!(*of(&MODE).read().unwrap(), Mode::Off)
+    !is_on() || ASIDE.load(Ordering::Relaxed)
 }
 
 /// Start to keep the facts and files of a build.
 pub fn keep() {
-    *of(&MODE).write().unwrap() = Mode::Kept(Facts::default(), Vec::new(), Vec::new());
+    set(Mode::Kept(Facts::default(), Vec::new(), Vec::new()));
 }
 
 /// A file as the parser had it: the name shown, and its functions (see `written`).
@@ -222,7 +235,7 @@ pub fn parsed<'n>(sources: &crate::diagnostics::Sources, written: &[(Name, usize
 
 /// What was kept since `keep`.
 pub fn kept() -> Option<(Facts, Vec<(String, PathBuf)>, Vec<Found>)> {
-    match std::mem::take(&mut *of(&MODE).write().unwrap()) {
+    match set(Mode::Off) {
         Mode::Kept(facts, files, found) => Some((facts, files, found)),
         _ => None,
     }
@@ -334,7 +347,7 @@ pub fn settle_flag(what: &str, now: bool) -> bool {
 
 /// Whether function `name` is in a small program without its body.
 pub fn is_stub(name: &str) -> bool {
-    matches!(&*of(&MODE).read().unwrap(), Mode::Given(given, _) if given.stubs.contains(name))
+    is_on() && matches!(&*of(&MODE).read().unwrap(), Mode::Given(given, _) if given.stubs.contains(name))
 }
 
 /// Whether what's made of a function of program `nodes` may hang on all of its callers: nothing is built again from a
@@ -710,7 +723,7 @@ pub fn settle_types(nodes: &[IRNode], types: &Types) {
     // (each thread with types of its own, which keep what they find as they go)
     let threads = crate::fast::threads(nodes.len(), 300);
     let types: Vec<std::sync::Mutex<Option<Types>>> = (0..threads).map(|_| std::sync::Mutex::new(Some(types.another()))).collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
+    let next = crate::fast::next();
     let looked = crate::fast::abreast(threads, |thread| {
         let types = types[thread].lock().unwrap().take().expect("one each");
         let mut says: Vec<(String, String)> = Vec::new();
@@ -1472,9 +1485,9 @@ impl Record {
     /// Compile the program `small` with `compile`, which gives its assembly and libraries. None if it can't be, or
     /// says something else of the whole program than the record.
     pub fn compile(&mut self, small: Small, compile: impl FnOnce(&str) -> Option<(String, Vec<String>)>) -> Option<(String, Vec<String>, Vec<String>)> {
-        *of(&MODE).write().unwrap() = Mode::Given(Box::new(Given { facts: self.facts.clone(), changed: small.changed, made: small.made, since: Facts::new(), stubs: small.stubs, there: self.runtime.iter().cloned().chain(small.coded).collect(), files: small.files }), false);
+        set(Mode::Given(Box::new(Given { facts: self.facts.clone(), changed: small.changed, made: small.made, since: Facts::new(), stubs: small.stubs, there: self.runtime.iter().cloned().chain(small.coded).collect(), files: small.files }), false));
         let made = compile(&small.main);
-        match std::mem::take(&mut *of(&MODE).write().unwrap()) {
+        match set(Mode::Off) {
             Mode::Given(given, false) => {
                 for (kind, said) in given.since {
                     self.since.entry(kind).or_default().extend(said);

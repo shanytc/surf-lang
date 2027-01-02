@@ -6,6 +6,7 @@ mod parser;
 mod typecheck;
 pub mod types;
 pub mod names;
+pub mod within;
 pub mod format;
 pub mod rules;
 pub mod runtime;

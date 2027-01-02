@@ -114,19 +114,16 @@ fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Forma
         return Ok(None);
     }
     // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
-    let unknown = frontend::clib::unknown(&ir, &functions);
-    if !unknown.is_empty() {
-        return Err(CompileError::in_sources(p.sources().clone(), p.unknown_calls(&unknown)));
+    let missing = if target.os == backend::Os::Windows { p.missing_on_windows(&ir, &functions) } else { Vec::new() };
+    let mut wrong = frontend::optimize::settle_calls(&mut ir, target, frontend::runtime::MathFrom::Own, true, &|name| frontend::clib::unknown(name, &functions));
+    if wrong.is_empty() {
+        wrong = missing;
     }
-    if target.os == backend::Os::Windows {
-        let missing = p.missing_on_windows(&ir, &functions);
-        if !missing.is_empty() {
-            return Err(CompileError::in_sources(p.sources().clone(), p.unknown_calls(&missing)));
-        }
+    if !wrong.is_empty() {
+        return Err(CompileError::in_sources(p.sources().clone(), p.unknown_calls(&wrong)));
     }
     p.stand_ins(&mut ir);
-    frontend::optimize::own_math(&mut ir, target, frontend::runtime::MathFrom::Own);
-    let made = IR::translate_all(ir, &functions, backend, target, format, opt, cpu);
+    let made = IR::translate_all(ir, functions, backend, target, format, opt, cpu);
     Ok(if p.is_wrong_apart() { None } else { made })
 }
 

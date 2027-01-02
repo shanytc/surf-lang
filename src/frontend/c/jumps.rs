@@ -345,21 +345,25 @@ impl Jumps<'_> {
             });
         }
         let mut moved: HashMap<u32, Vec<St>> = HashMap::default();
-        let (mut i, mut left) = (1, parts.len());
-        while i + 1 < left {
-            let alone = self.counts.get(&names[i]) == Some(&1) && near.get(&names[i]) == Some(&1) && parts[i - 1].last().is_some_and(ends);
+        let (all_names, all_parts) = (std::mem::take(&mut names), std::mem::take(&mut parts));
+        let last = all_parts.len() - 1;
+        // (whether the one before, of those that stay, ends: what's after it isn't fallen into)
+        let mut ended = false;
+        for (i, mut part) in all_parts.into_iter().enumerate() {
+            let l = all_names[i];
+            let over = part.last().is_some_and(ends);
+            let alone = (1..last).contains(&i) && ended && self.counts.get(&l) == Some(&1) && near.get(&l) == Some(&1);
             if !alone {
-                i += 1;
+                names.push(l);
+                parts.push(part);
+                ended = over;
                 continue;
             }
-            let (l, mut part) = (names.remove(i), parts.remove(i));
-            left -= 1;
-            if !part.last().is_some_and(ends) {
-                part.push(St::Goto(names[i]));
-                *self.counts.entry(names[i]).or_insert(0) += 1;
+            if !over {
+                part.push(St::Goto(all_names[i + 1]));
+                *self.counts.entry(all_names[i + 1]).or_insert(0) += 1;
             }
             moved.insert(l, part);
-            // (the one before it still ends: what's after it now isn't fallen into either)
         }
         if !moved.is_empty() {
             for part in &mut parts {

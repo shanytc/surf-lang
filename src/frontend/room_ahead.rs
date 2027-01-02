@@ -45,7 +45,7 @@ pub fn before(s: &IRNode, types: &Types, defs: &Defs) -> Vec<IRNode> {
         .into_iter()
         .map(|(list, times)| {
             let many = if times == 1 { rounds.clone() } else { Expr::Binary { left: rounds.clone().into(), op: Token::Star, right: Expr::Literal(Literal::Int(times)).into() } };
-            IRNode::Eval(Expr::Method { receiver: Expr::Variable(list.clone()).into(), method: ROOM.into(), args: vec![many] })
+            IRNode::Eval(Expr::Method { receiver: Expr::Variable(list.clone()).into(), method: ROOM.into(), args: vec![many].into() })
         })
         .collect()
 }

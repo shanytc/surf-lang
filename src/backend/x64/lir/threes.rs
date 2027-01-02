@@ -568,7 +568,7 @@ fn points(f: &mut Func, b: B, code: std::ops::Range<usize>) -> Option<()> {
     let live_out = liveness(f);
     let ins = f.blocks[b].ins[code.clone()].to_vec();
     let made: NumberSet = ins.iter().flat_map(|i| i.defs()).collect();
-    let mut live = live_out[b].clone();
+    let mut live = live_out.at(b);
     f.blocks[b].term.each_use(|v| put(&mut live, v));
     let floats: Vec<V> = ones(&live).filter(|v| *v < f.float.len() && f.float[*v]).collect();
     // (each round starts from what's in memory, and leaves nothing in registers)
@@ -679,7 +679,7 @@ fn points(f: &mut Func, b: B, code: std::ops::Range<usize>) -> Option<()> {
     let gone: Vec<Ins> = f.blocks[b].ins.splice(code.clone(), []).collect();
     let still = liveness(f);
     f.blocks[b].ins.splice(code.start..code.start, gone);
-    let mut through: NumberSet = hot.iter().flat_map(|x| ones(&still[*x])).filter(|v| *v < f.float.len() && f.float[*v]).collect();
+    let mut through: NumberSet = hot.iter().flat_map(|x| still.each(*x)).filter(|v| *v < f.float.len() && f.float[*v]).collect();
     through.extend(g.nodes.iter().filter_map(|n| if let Node::In(v) = n { Some(*v) } else { None }));
     let most = (float_allocatable(f).count_ones() as usize).checked_sub(through.len()).filter(|n| *n >= 8)?;
 
@@ -715,7 +715,7 @@ fn points(f: &mut Func, b: B, code: std::ops::Range<usize>) -> Option<()> {
         round.made(f, w, i)?;
         if checks.contains(&w) {
             let src = round.reg[&w];
-            round.put(Wide::Zero { src, half: p.nodes[w].1, at: text.to_string() });
+            round.put(Wide::Zero { src, half: p.nodes[w].1, at: text.into() });
         }
         // (one of a four is read from the frame, four times: shorter, and in no register's way)
         if needed.iter().any(|u| matches!(p.nodes[*u].0, Four::Lane(of, _) if of == w)) {

@@ -27,6 +27,8 @@ const FOR_EACH: i64 = 4;
 const MOST: i64 = 4096;
 /// The most tests looked at for one table.
 const TESTS: usize = 8192;
+/// The most tests gone through in a function that no table is made for, and so many times its blocks.
+const ENOUGH: usize = 100_000;
 
 /// Numbers from one to another, both of them too.
 pub(super) type Range = (i64, i64);
@@ -40,10 +42,9 @@ pub(super) fn test(block: &Block) -> Option<(V, bool, Cc, i64, B, B)> {
     }
 }
 
-/// The numbers of `range` that `cc` holds for compared with `k`, and those it doesn't: None if that isn't known here.
-pub(super) fn parted((from, to): Range, cc: Cc, k: i64) -> Option<(Vec<Range>, Vec<Range>)> {
-    // (the numbers it holds for, or doesn't)
-    let (least, most, holds) = match cc {
+/// The numbers from the least to the most that `cc` holds for compared with `k`, or doesn't (and which): None if that isn't known here.
+fn bounds(cc: Cc, k: i64) -> Option<(i64, i64, bool)> {
+    Some(match cc {
         Cc::E => (k, k, true),
         Cc::Ne => (k, k, false),
         Cc::L => (k, i64::MAX, false),
@@ -56,7 +57,12 @@ pub(super) fn parted((from, to): Range, cc: Cc, k: i64) -> Option<(Vec<Range>, V
         Cc::Be if k >= 0 => (0, k, true),
         Cc::A if k >= 0 => (0, k, false),
         _ => return None,
-    };
+    })
+}
+
+/// The numbers of `range` that `cc` holds for compared with `k`, and those it doesn't: None if that isn't known here.
+pub(super) fn parted((from, to): Range, cc: Cc, k: i64) -> Option<(Vec<Range>, Vec<Range>)> {
+    let (least, most, holds) = bounds(cc, k)?;
     let inside: Vec<Range> = Some((from.max(least), to.min(most))).filter(|(a, b)| a <= b).into_iter().collect();
     let mut outside = Vec::new();
     if from < least {
@@ -66,6 +72,21 @@ pub(super) fn parted((from, to): Range, cc: Cc, k: i64) -> Option<(Vec<Range>, V
         outside.push((from.max(most + 1), to));
     }
     Some(if holds { (inside, outside) } else { (outside, inside) })
+}
+
+/// The same of several ranges, one after another: most of them stay as they are, where a test is for one number of thousands.
+fn all_parted(mut ranges: Vec<Range>, cc: Cc, k: i64) -> Option<(Vec<Range>, Vec<Range>)> {
+    let (least, most, holds) = bounds(cc, k)?;
+    let first = ranges.partition_point(|r| r.1 < least);
+    let after = ranges.partition_point(|r| r.0 <= most);
+    let mut inside = Vec::new();
+    if first < after {
+        inside.extend(ranges[first..after].iter().map(|(from, to)| (*from.max(&least), *to.min(&most))));
+        let before = Some((ranges[first].0, least.saturating_sub(1))).filter(|_| ranges[first].0 < least);
+        let behind = Some((most.saturating_add(1), ranges[after - 1].1)).filter(|_| ranges[after - 1].1 > most);
+        ranges.splice(first..after, before.into_iter().chain(behind));
+    }
+    Some(if holds { (inside, ranges) } else { (ranges, inside) })
 }
 
 /// What a tree of tests goes to: for each range of numbers, in their order, where; and how many tests there are.
@@ -80,22 +101,14 @@ fn leaves(f: &Func, root: B) -> Option<(Vec<(Range, B)>, usize)> {
             continue;
         }
         let next = test(&f.blocks[b]).filter(|t| t.0 == v && t.1 == wide && (b == root && tests == 0 || b != root && f.blocks[b].ins.is_empty()));
-        let split = next.and_then(|(_, _, cc, k, yes, no)| {
-            let (mut holds, mut not) = (Vec::new(), Vec::new());
-            for range in &ranges {
-                let (a, b) = parted(*range, cc, k)?;
-                holds.extend(a);
-                not.extend(b);
-            }
-            Some([(yes, holds), (no, not)])
-        });
-        match split {
-            Some(both) => {
+        match next.filter(|(_, _, cc, k, ..)| bounds(*cc, *k).is_some()) {
+            Some((_, _, cc, k, yes, no)) => {
                 tests += 1;
                 if tests > TESTS {
                     return None;
                 }
-                todo.extend(both);
+                let (holds, not) = all_parted(ranges, cc, k)?;
+                todo.extend([(yes, holds), (no, not)]);
             }
             None => found.extend(ranges.into_iter().map(|range| (range, b))),
         }
@@ -141,11 +154,15 @@ pub(super) fn tables(f: &mut Func) {
         }
     }
     let (parts, first): (Vec<B>, Vec<B>) = f.order.iter().partition(|b| part[**b]);
+    // (the tests gone through for nothing: of a row of thousands each is the first of those after it)
+    let mut idle = 0;
     for root in first.into_iter().chain(parts) {
-        if test(&f.blocks[root]).is_none() || gone.get(root).copied().unwrap_or(false) {
+        if test(&f.blocks[root]).is_none() || gone.get(root).copied().unwrap_or(false) || idle > ENOUGH + 16 * f.blocks.len() {
             continue;
         }
-        let Some((ranges, tests)) = leaves(f, root).filter(|(ranges, tests)| *tests >= 4 && ranges.len() > FEWEST) else { continue };
+        let found = leaves(f, root);
+        idle += found.as_ref().map_or(TESTS, |(_, tests)| *tests);
+        let Some((ranges, tests)) = found.filter(|(ranges, tests)| *tests >= 4 && ranges.len() > FEWEST) else { continue };
         // (the numbers below all cases and those above go to one place, that for all others)
         let [(first, other), .., (last, above)] = ranges[..] else { continue };
         if other != above {
@@ -184,11 +201,11 @@ pub(super) fn tables(f: &mut Func) {
             from
         } else {
             let index = f.fresh(true, false);
-            ins.push(Ins::Range { dst: index, src: from, len: high - low + 1, at: String::new(), checked: false });
+            ins.push(Ins::Range { dst: index, src: from, len: high - low + 1, at: Name::default(), checked: false });
             index
         };
         let (table, far, by) = (f.fresh(true, false), f.fresh(true, false), f.fresh(true, false));
-        ins.push(Ins::Lea { dst: table, addr: Addr::at(Base::Symbol(named(looked)), 0) });
+        ins.push(Ins::Lea { dst: table, addr: Addr::at(Base::Symbol(named(looked).into()), 0) });
         ins.push(Ins::Load { dst: far, addr: Addr { base: Base::Reg(table), index: Some((index, 4)), disp: 0 }, size: 4, signed: true });
         ins.push(Ins::Bin { op: BinOp::Add, wide: true, dst: by, a: far, b: Op::R(table) });
         let weight = f.blocks[root].weight;
@@ -204,6 +221,7 @@ pub(super) fn tables(f: &mut Func) {
             }
         }
         gone = reached.iter().map(|r| !r).collect();
+        idle = 0;
         f.order.retain(|b| reached[*b]);
     }
 }
@@ -211,6 +229,22 @@ pub(super) fn tables(f: &mut Func) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_ranges_are_parted_as_each_by_itself() {
+        let all = [Cc::E, Cc::Ne, Cc::L, Cc::Le, Cc::G, Cc::Ge, Cc::B, Cc::Be, Cc::A, Cc::Ae];
+        let ranges: Vec<Range> = vec![(i32::MIN.into(), -9), (-7, -7), (-5, -1), (0, 0), (2, 6), (7, 7), (9, 12), (14, i32::MAX.into())];
+        for cc in all {
+            for k in (-10..16).chain([i64::from(i32::MIN), i64::from(i32::MAX)]) {
+                let one_by_one = ranges.iter().map(|r| parted(*r, cc, k)).collect::<Option<Vec<_>>>();
+                let one_by_one = one_by_one.map(|parts| {
+                    let (yes, no): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
+                    (yes.concat(), no.concat())
+                });
+                assert_eq!(all_parted(ranges.clone(), cc, k), one_by_one, "{cc:?} {k}");
+            }
+        }
+    }
 
     #[test]
     fn numbers_are_parted_as_the_processor_compares_them() {
@@ -233,6 +267,7 @@ mod tests {
                 for from in numbers {
                     for to in numbers.into_iter().filter(|to| *to >= from) {
                         let Some((yes, no)) = parted((from.into(), to.into()), cc, k.into()) else { continue };
+                        assert_eq!(all_parted(vec![(from.into(), to.into())], cc, k.into()), Some((yes.clone(), no.clone())));
                         for n in numbers.into_iter().filter(|n| (from..=to).contains(n)) {
                             let within = |ranges: &[Range]| ranges.iter().filter(|(a, b)| (*a..=*b).contains(&i64::from(n))).count();
                             assert_eq!((within(&yes), within(&no)), if holds(cc, n, k) { (1, 0) } else { (0, 1) }, "{n} against {k}, {from} to {to}");

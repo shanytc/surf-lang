@@ -96,11 +96,9 @@ pub fn strikes(nodes: &mut Vec<IRNode>, least: i64) {
     if !nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if name == STRIKES)) {
         return;
     }
-    for node in nodes.iter_mut() {
-        if let IRNode::Function { name, params, body, .. } = node
-            && !name.starts_with("__sf_")
-            && likely(body)
-        {
+    let likely = crate::fast::parts(nodes, |part| part.iter().map(|n| matches!(n, IRNode::Function { name, body, .. } if !name.starts_with("__sf_") && likely(body))).collect::<Vec<bool>>());
+    for (node, _) in nodes.iter_mut().zip(likely.into_iter().flatten()).filter(|(_, likely)| *likely) {
+        if let IRNode::Function { name, params, body, .. } = node {
             let mut taken = HashSet::default();
             each_expr(body, &mut |e| {
                 if let Expr::Unary { op: Token::Ampersand, expr } = e

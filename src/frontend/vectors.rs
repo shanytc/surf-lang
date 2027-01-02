@@ -19,6 +19,8 @@
 //! every target and level gives the same results, the same as one lane at a time does.
 
 use crate::frontend::names::Name;
+use std::borrow::Cow;
+
 use super::structs::Defs;
 use super::types::{Known, Ty, Types};
 use super::PrintArg;
@@ -178,7 +180,8 @@ pub fn used(nodes: &[IRNode], defs: &Defs) -> bool {
             },
             &mut |e| match e {
                 Expr::Call { name, .. } | Expr::Method { method: name, .. } | Expr::Literal(Literal::String(name)) => add(named(name)),
-                Expr::Cast { ty, .. } | Expr::Sizeof(ty) | Expr::ArrayLit { elem: Some(ty), .. } => add(typed(ty)),
+                Expr::Cast { ty, .. } | Expr::Sizeof(ty) => add(typed(ty)),
+                Expr::ArrayLit { elem: Some(ty), .. } => add(typed(ty)),
                 _ => {}
             },
         );
@@ -342,9 +345,9 @@ struct Expand<'t> {
 
 /// The program `nodes` (with functions `functions` and structs `defs`) with its vectors turned into
 /// arrays, and what's done with them into calls of functions made for it.
-pub fn expand(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, known: &mut Known) -> (Vec<IRNode>, Functions, Defs) {
+pub fn expand<'a>(nodes: Vec<IRNode>, functions: &'a Functions, defs: &'a Defs, known: &mut Known) -> (Vec<IRNode>, Cow<'a, Functions>, Cow<'a, Defs>) {
     if !used(&nodes, defs) {
-        return (nodes, functions.clone(), defs.clone());
+        return (nodes, Cow::Borrowed(functions), Cow::Borrowed(defs));
     }
     known.forget();
     let types = Types::infer_with(&nodes, HashMap::default(), defs);
@@ -370,7 +373,7 @@ pub fn expand(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, known: &mu
             }
         }
     }
-    (out, x.functions, defs)
+    (out, Cow::Owned(x.functions), Cow::Owned(defs))
 }
 
 impl Expand<'_> {
@@ -420,7 +423,7 @@ impl Expand<'_> {
         let mut out = e.clone();
         match &mut out {
             Expr::Cast { ty, .. } | Expr::Sizeof(ty) => *ty = arrays(ty),
-            Expr::ArrayLit { elem: Some(ty), .. } => *ty = arrays(ty),
+            Expr::ArrayLit { elem: Some(ty), .. } => *ty = Box::new(arrays(ty)),
             _ => {}
         }
         let originals = super::optimize::children(e);
@@ -486,7 +489,7 @@ impl Expand<'_> {
                 }
                 if args.len() == n && !name.ends_with("::splat") {
                     let elems = args.iter().map(|a| cast(self.expr(a), &lane)).collect();
-                    return Some(Expr::ArrayLit { elems, len: n, repeat: false, elem: Some(lane), at: 0 });
+                    return Some(Expr::ArrayLit { elems, len: n, repeat: false, elem: Some(Box::new(lane)), at: 0 });
                 }
                 let value = self.expr(&args[0]);
                 Some(self.splat(&v, value))
@@ -812,7 +815,7 @@ impl Expand<'_> {
                 self.lanewise(&fname, &[("a", &v)], &lane, picked.len(), &|k| {
                     // (lane `k` of the result is lane `picked[k]` of `a`)
                     let table: Vec<Expr> = picked.iter().map(|p| int(*p)).collect();
-                    let which = element(Expr::ArrayLit { elems: table, len: picked.len(), repeat: false, elem: Some(Type::Int), at: 0 }, k);
+                    let which = element(Expr::ArrayLit { elems: table.into(), len: picked.len(), repeat: false, elem: Some(Box::new(Type::Int)), at: 0 }, k);
                     element(var("a"), which)
                 });
                 let _ = to;

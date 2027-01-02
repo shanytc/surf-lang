@@ -205,7 +205,7 @@ impl Parser {
         nodes.push(assign(&ready, Expr::Cast { expr: Part::new(int(0)), ty: Type::Bool }));
         nodes.push(assign(&ok, Expr::Cast { expr: Part::new(int(0)), ty: Type::Bool }));
         let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(v.into())) };
-        let method = |receiver: &str, name: &str, args: Vec<Expr>| Expr::Method { receiver: Part::new(Expr::Variable(receiver.into())), method: name.into(), args };
+        let method = |receiver: &str, name: &str, args: Vec<Expr>| Expr::Method { receiver: Part::new(Expr::Variable(receiver.into())), method: name.into(), args: args.into() };
         let choose = |i: usize| vec![assign(&chosen, int(i as i64))];
         // what tries each case (but the default): it's chosen if it can go on (a nil channel never can)
         let mut tries: Vec<Vec<IRNode>> = Vec::new();

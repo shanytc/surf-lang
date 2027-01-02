@@ -5,32 +5,14 @@ use super::*;
 
 /// The blocks of the loop entered through `head`, and those outside it that go there.
 pub(super) fn loop_at(f: &Func, head: B) -> (NumberSet, Vec<B>) {
-    let mut preds: ByNumber<Vec<B>> = Default::default();
-    for &b in &f.order {
-        for to in f.blocks[b].term.targets() {
-            let from = preds.entry(to).or_default();
-            if !from.contains(&b) {
-                from.push(b);
-            }
+    let ways = leads(f);
+    let mut outside: Vec<B> = Vec::new();
+    for b in ways.outside(head) {
+        if !outside.contains(&b) {
+            outside.push(b);
         }
     }
-    // (what the code gets to without going through `head`)
-    let mut around = NumberSet::from_iter([head]);
-    let mut todo = vec![f.order[0]];
-    while let Some(b) = todo.pop() {
-        if around.insert(b) {
-            todo.extend(f.blocks[b].term.targets());
-        }
-    }
-    let mut body = NumberSet::from_iter([head]);
-    let into = preds.get(&head).cloned().unwrap_or_default();
-    let mut todo: Vec<B> = into.iter().copied().filter(|p| !around.contains(p)).collect();
-    while let Some(b) = todo.pop() {
-        if body.insert(b) {
-            todo.extend(preds.get(&b).into_iter().flatten().copied());
-        }
-    }
-    (body, into.into_iter().filter(|p| around.contains(p) && *p != head).collect())
+    (ways.body(head), outside)
 }
 
 /// An int moved by a number in each round, and only read as 64 bits to say where something is, is
@@ -46,9 +28,13 @@ pub(super) fn walks(f: &mut Func) {
         Ins::Bin { op: BinOp::Add | BinOp::Sub, dst, a, b: Op::I(c), .. } if dst == a => c.unsigned_abs() > 8 || !f.wide[a],
         _ => false,
     };
+    let mut looked_at = 0;
     for head in f.heads.clone().into_iter().rev() {
-        if !some(f, |ins| moved(f, ins)) {
-            return;
+        if looked_at != f.blocks.since() {
+            if !some(f, |ins| moved(f, ins)) {
+                return;
+            }
+            looked_at = f.blocks.since();
         }
         if !f.order.contains(&head) || head == f.order[0] {
             continue;
@@ -57,39 +43,96 @@ pub(super) fn walks(f: &mut Func) {
         if outside.is_empty() {
             continue;
         }
-        let here = |is: &dyn Fn(&Ins) -> bool| body.iter().any(|b| f.blocks[*b].ins.iter().any(is));
-        let worth = |ins: &Ins| match *ins {
-            Ins::Bin { a, b: Op::I(c), .. } if moved(f, ins) => c.unsigned_abs() > 8 || here(&|ins| matches!(ins, Ins::Ext { src, .. } if *src == a)),
-            _ => false,
-        };
-        if !here(&worth) {
+        // what's moved by a number in the loop, and the ints made longer there
+        let (mut steps, mut longer): (Vec<(V, B, usize, i64)>, Vec<V>) = (Vec::new(), Vec::new());
+        let mut far = false;
+        for &b in &body {
+            for (k, ins) in f.blocks[b].ins.iter().enumerate() {
+                match *ins {
+                    Ins::Bin { op: op @ (BinOp::Add | BinOp::Sub), dst, a, b: Op::I(c), .. } if dst == a => {
+                        far |= c.unsigned_abs() > 8;
+                        steps.push((dst, b, k, if op == BinOp::Add { c } else { -c }));
+                    }
+                    Ins::Ext { src, .. } => longer.push(src),
+                    _ => {}
+                }
+            }
+        }
+        if !far && !steps.iter().any(|(v, ..)| !f.wide[*v] && longer.contains(v)) {
             continue;
         }
         let counted = counts(f);
-        let (_, writes) = &*counted;
-        // what the loop changes, and where; and what's read outside it
-        let mut defs: ByNumber<Vec<(B, usize)>> = Default::default();
-        let mut elsewhere: NumberSet = Default::default();
-        for &b in &f.order {
-            if !body.contains(&b) {
-                f.blocks[b].ins.iter().for_each(|ins| elsewhere.extend(ins.uses()));
-                elsewhere.extend(f.blocks[b].term.uses());
-                continue;
-            }
+        let (reads, writes) = &*counted;
+        // where the loop gives each of those a value and where it reads it: one that's given one only there, and isn't read outside
+        let mut which: ByNumber<usize> = Default::default();
+        steps.iter().enumerate().for_each(|(i, (v, ..))| _ = which.entry(*v).or_insert(i));
+        let mut given = vec![0u32; steps.len()];
+        let mut read: Vec<Vec<(B, usize)>> = vec![Vec::new(); steps.len()];
+        let mut times = vec![0u32; steps.len()];
+        // (read by how a block ends)
+        let mut last_reads = vec![false; steps.len()];
+        for &b in &body {
             for (k, ins) in f.blocks[b].ins.iter().enumerate() {
-                ins.defs().into_iter().for_each(|d| defs.entry(d).or_default().push((b, k)));
+                ins.each_def(|d| which.get(&d).into_iter().for_each(|i| given[*i] += 1));
+                ins.each_use(|u| {
+                    if let Some(&i) = which.get(&u) {
+                        times[i] += 1;
+                        if read[i].last() != Some(&(b, k)) {
+                            read[i].push((b, k));
+                        }
+                    }
+                });
             }
-        }
-        let mut found: Vec<(V, B, usize, i64)> = defs
-            .iter()
-            .filter_map(|(v, at)| {
-                let [(b, k)] = at[..] else { return None };
-                match f.blocks[b].ins[k] {
-                    Ins::Bin { op: op @ (BinOp::Add | BinOp::Sub), dst, a, b: Op::I(c), .. } if dst == a && !elsewhere.contains(v) => Some((*v, b, k, if op == BinOp::Add { c } else { -c })),
-                    _ => None,
+            f.blocks[b].term.each_use(|u| {
+                if let Some(&i) = which.get(&u) {
+                    times[i] += 1;
+                    last_reads[i] = true;
                 }
-            })
-            .collect();
+            });
+        }
+        // whether `v` is read outside the loop, and whether the loop gives it a value
+        let elsewhere = |f: &Func, v: V| {
+            let mut here = 0;
+            for &b in &body {
+                f.blocks[b].ins.iter().for_each(|ins| ins.each_use(|u| here += u32::from(u == v)));
+                f.blocks[b].term.each_use(|u| here += u32::from(u == v));
+            }
+            reads[v] > here
+        };
+        let changed = |f: &Func, v: V| body.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| ins.writes(v)));
+        let mut found: Vec<(V, B, usize, i64)> = steps.iter().filter(|(v, ..)| given[which[v]] == 1 && reads[*v] == times[which[v]]).copied().collect();
+        // what's made from `v`, the `update`-th block's `at`-th instruction moving it by `by`, where every use of it can be done
+        // without it, and that's worth it
+        let made_from = |f: &Func, (v, update, at, by): (V, B, usize, i64)| -> Option<Vec<(B, usize, V)>> {
+            let i = which[&v];
+            if last_reads[i] {
+                return None;
+            }
+            let mut made: Vec<(B, usize, V)> = Vec::new();
+            let mut longer = by.abs() > 8;
+            // (64 bits already: it's read itself, not what's made from it)
+            let whole = f.wide[v];
+            for &(b, k) in &read[i] {
+                let ins = &f.blocks[b].ins[k];
+                if !ins.reads(v) || (b, k) == (update, at) {
+                    continue;
+                }
+                match ins {
+                    _ if whole => {}
+                    Ins::Ext { dst, .. } | Ins::Range { dst, checked: false, .. } if writes[*dst] == 1 && f.wide[*dst] && !elsewhere(f, *dst) => {
+                        longer |= matches!(ins, Ins::Ext { .. });
+                        made.push((b, k, *dst));
+                    }
+                    _ => return None,
+                }
+            }
+            if whole {
+                made.push((update, 0, v));
+            }
+            (longer && !made.is_empty()).then_some(made)
+        };
+        // (asked first: what's live has to be found for the whole function)
+        found.retain(|one| made_from(f, *one).is_some());
         // (nor needed after the loop with nothing there reading it: an outer loop that comes back here
         // with it, `at` in `for v { for k in 0..counts[v] { a[at] = v; at += 1; } }`)
         if !found.is_empty() {
@@ -101,34 +144,9 @@ pub(super) fn walks(f: &mut Func) {
         found.sort();
         let mut before: Vec<Ins> = Vec::new();
         for (v, update, at, by) in found {
-            // every use of it, and of what's made from it
-            let mut made: Vec<(B, usize, V)> = Vec::new();
-            let mut longer = by.abs() > 8;
-            let mut fine = true;
-            // (64 bits already: it's read itself, not what's made from it)
             let whole = f.wide[v];
-            for &b in &body {
-                for (k, ins) in f.blocks[b].ins.iter().enumerate() {
-                    if !ins.reads(v) || (b, k) == (update, at) {
-                        continue;
-                    }
-                    match ins {
-                        _ if whole => {}
-                        Ins::Ext { dst, .. } | Ins::Range { dst, checked: false, .. } if writes[*dst] == 1 && f.wide[*dst] && !elsewhere.contains(dst) => {
-                            longer |= matches!(ins, Ins::Ext { .. });
-                            made.push((b, k, *dst));
-                        }
-                        _ => fine = false,
-                    }
-                }
-                fine &= !f.blocks[b].term.reads(v);
-            }
-            if whole {
-                made.push((update, 0, v));
-            }
-            if !fine || !longer || made.is_empty() {
-                continue;
-            }
+            // (what was done for the one before may have changed this one's)
+            let Some(made) = made_from(f, (v, update, at, by)) else { continue };
             // (nothing made before the move read after it)
             let last = |b: B| f.blocks[b].term.targets().iter().all(|to| *to == head || !body.contains(to));
             let reads = |ins: &[Ins]| ins.iter().any(|ins| ins.uses().iter().any(|u| made.iter().any(|(_, _, d)| d == u)));
@@ -141,8 +159,21 @@ pub(super) fn walks(f: &mut Func) {
             // what it's added to, if that's one address all through the loop
             let mut base: Option<V> = None;
             let mut one = true;
+            // (found before anything is changed)
+            let mut asked: Vec<(V, bool)> = Vec::new();
             for &b in &body {
-                for (k, ins) in f.blocks[b].ins.iter_mut().enumerate() {
+                for a in f.blocks[b].ins.iter().flat_map(|ins| ins.addrs()) {
+                    if let Some((i, 1)) = a.index
+                        && made.iter().any(|(_, _, d)| *d == i)
+                        && let Base::Reg(r) = a.base
+                        && !asked.iter().any(|(asked, _)| *asked == r)
+                    {
+                        asked.push((r, changed(f, r)));
+                    }
+                }
+            }
+            for &b in &body {
+                for (k, ins) in f.blocks[b].ins.iter().enumerate() {
                     if (b, k) == (update, at) {
                         continue;
                     }
@@ -151,12 +182,12 @@ pub(super) fn walks(f: &mut Func) {
                         continue;
                     }
                     let mut seen = 0;
-                    for a in ins.addrs_mut() {
+                    for a in ins.addrs() {
                         if let Some((i, 1)) = a.index
                             && made.iter().any(|(_, _, d)| *d == i)
                             && let Base::Reg(r) = a.base
                             && base.is_none_or(|b| b == r)
-                            && !defs.contains_key(&r)
+                            && asked.iter().any(|(asked, changed)| *asked == r && !changed)
                         {
                             base = Some(r);
                             seen += 1;

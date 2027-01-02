@@ -8,7 +8,7 @@ use super::*;
 
 /// The calls of `release` (`__sf_str_release_all(places, n)`) that come to places still clear left out.
 pub(super) fn never_held(f: &mut Func, release: &[String]) {
-    let is_release = |ins: &Ins| matches!(ins, Ins::Call { symbol, args, .. } if args.len() == 2 && release.contains(symbol));
+    let is_release = |ins: &Ins| matches!(ins, Ins::Call { symbol, args, .. } if args.len() == 2 && release.iter().any(|release| release == symbol));
     if !f.order.iter().any(|b| f.blocks[*b].ins.iter().any(is_release)) {
         return;
     }

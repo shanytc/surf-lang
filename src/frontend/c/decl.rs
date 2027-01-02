@@ -3,7 +3,7 @@
 use super::lex::{w, Tok, K, P};
 use super::types::*;
 use super::value::*;
-use super::{Body, Global, Problem, Reader, Sym, R};
+use super::{Body, Global, Problem, Reader, Sym, R, Table};
 use crate::frontend::lower::ZERO;
 use crate::frontend::names::Name;
 use crate::frontend::parser::GLOBAL_PREFIX;
@@ -553,23 +553,16 @@ impl Reader<'_> {
         let at = self.toks[..start].iter().rfind(|t| t.k == K::Ident && t.v == name).map_or(at, |t| t.at);
         // (to the `}` that ends it)
         let mut depth = 0;
+        let mut next = self.braces.partition_point(|at| (*at as usize) < start);
         loop {
-            let t = self.tok();
-            if t.k == K::Punct {
-                if t.is(P::LBrace) {
-                    depth += 1;
-                } else if t.is(P::RBrace) {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-            } else if t.k == K::End {
-                return Err(self.wrong(self.toks[start].at, "this `{` has no `}`"));
+            let Some(at) = self.braces.get(next) else { return Err(self.wrong(self.toks[start].at, "this `{` has no `}`")) };
+            self.i = *at as usize + 1;
+            next += 1;
+            depth += if self.toks[*at as usize].is(P::LBrace) { 1 } else { -1 };
+            if depth == 0 {
+                break;
             }
-            self.i += 1;
         }
-        self.i += 1;
         if again {
             self.param_names.clear();
             return Ok(());
@@ -628,20 +621,88 @@ impl Reader<'_> {
         let ty = self.globals[index].ty;
         self.add(name, Sym::Var { name: ir, ty, global: true });
         if self.eat(P::Set) {
+            if self.globals[index].bytes.is_some() {
+                return Err(self.wrong(at, format!("`{}` starts with a value twice", self.words.text(name))));
+            }
+            if let Some((ty, end)) = self.long_table(ty) {
+                self.tables.push(Table { global: index, ty, start: self.i, pack: self.pack });
+                self.i = end;
+                self.add(name, Sym::Var { name: ir, ty, global: true });
+                let global = &mut self.globals[index];
+                (global.bytes, global.ty, global.elsewhere) = (Some(Vec::new()), ty, false);
+                return Ok(());
+            }
             let mut items = Vec::new();
             let ty = self.start_values(ty, &mut items)?;
             self.add(name, Sym::Var { name: ir, ty, global: true });
             let size = self.types.size(ty).unwrap_or(0);
             let (bytes, places) = self.data(items, size)?;
             let global = &mut self.globals[index];
-            if global.bytes.is_some() {
-                return Err(self.wrong(at, format!("`{}` starts with a value twice", self.words.text(name))));
-            }
             (global.bytes, global.places, global.ty, global.elsewhere) = (Some(bytes), places, ty, false);
         } else if !elsewhere {
             self.globals[index].elsewhere = false;
         }
         Ok(())
+    }
+
+    /// Whether what a variable of type `ty` starts with, from here on, is long and may be read later, by another thread: its type,
+    /// an array's size known, and where it ends.
+    fn long_table(&mut self, ty: Ty) -> Option<(Ty, usize)> {
+        /// Fewer tokens than this are read at once.
+        const LONG: usize = 48;
+        if self.file.is_some() || !self.tok().is(P::LBrace) {
+            return None;
+        }
+        let mut depth = 0;
+        let mut next = self.braces.partition_point(|at| (*at as usize) < self.i);
+        let end = loop {
+            let at = *self.braces.get(next)? as usize;
+            next += 1;
+            depth += if self.toks[at].is(P::LBrace) { 1 } else { -1 };
+            if depth == 0 {
+                break at;
+            }
+        };
+        if end - self.i < LONG {
+            return None;
+        }
+        if self.types.size(ty).is_some() {
+            return Some((ty, end + 1));
+        }
+        // (`T a[] = {...}`: as many as there are between its commas, if each is one of its elements)
+        let Kind::Array(of, None) = *self.types.kind(ty) else { return None };
+        let whole = self.types.in_memory(of);
+        let (mut count, mut depth, mut first) = (0, 0, true);
+        for t in &self.toks[self.i + 1..end] {
+            if t.k == K::Pack || first && (t.is(P::LBracket) || t.is(P::Dot) || t.is(P::Comma) || whole && !t.is(P::LBrace)) {
+                return None;
+            }
+            count += i64::from(first);
+            first = false;
+            if t.k != K::Punct {
+                continue;
+            }
+            match t {
+                _ if t.is(P::LBrace) || t.is(P::LParen) || t.is(P::LBracket) => depth += 1,
+                _ if t.is(P::RBrace) || t.is(P::RParen) || t.is(P::RBracket) => depth -= 1,
+                _ if t.is(P::Comma) && depth == 0 => first = true,
+                _ => {}
+            }
+        }
+        // (one text in braces is an array of characters)
+        if self.toks[self.i + 1].k == K::Text && self.types.is_integer(of) {
+            return None;
+        }
+        Some((self.types.array(of, Some(count)), end + 1))
+    }
+
+    /// What's in `table`: its variable's bytes, and the addresses in them.
+    pub fn table(&mut self, table: &Table) -> R<(Vec<u8>, Vec<Place>)> {
+        (self.i, self.pack) = (table.start, table.pack);
+        let mut items = Vec::new();
+        let ty = self.start_values(table.ty, &mut items)?;
+        let size = self.types.size(ty).unwrap_or(0);
+        self.data(items, size)
     }
 
     // ---- in a function ----
@@ -742,7 +803,10 @@ impl Reader<'_> {
         let mut items = Vec::new();
         let ty = self.start_values(ty, &mut items)?;
         if self.function_word == 0 {
-            // (in the file: a global with no name)
+            // (in the file: a global with no name. A thread that reads a table leaves it to the one that reads the file)
+            if self.file.is_some() {
+                return Err(self.not_known(at));
+            }
             self.statics += 1;
             let ir: Name = self.hidden_global(None);
             let size = self.types.size(ty).unwrap_or(0);
@@ -1024,6 +1088,8 @@ impl Reader<'_> {
     fn data(&mut self, items: Vec<Item>, size: i64) -> R<(Vec<u8>, Vec<Place>)> {
         let mut bytes = vec![0u8; size as usize];
         let mut places: Vec<Place> = Vec::new();
+        // (where the last of them ends: what comes after all of them is in place of none)
+        let mut until = 0;
         for i in items {
             let at = i.off as usize;
             let e = match i.what {
@@ -1038,7 +1104,10 @@ impl Reader<'_> {
             if at + n > bytes.len() {
                 return Err(self.wrong(e.at, "there's no room for this value"));
             }
-            places.retain(|p| p.off + 8 <= i.off || p.off >= i.off + n as i64);
+            if i.off < until {
+                places.retain(|p| p.off + 8 <= i.off || p.off >= i.off + n as i64);
+            }
+            until = until.max(i.off + n as i64);
             match e.v {
                 V::Int(x) => match i.bits {
                     Some((first, bits)) => {
@@ -1061,6 +1130,7 @@ impl Reader<'_> {
                 V::Ptr(Addr { base: Base::Zero, off }) if n == 8 => bytes[at..at + 8].copy_from_slice(&off.to_le_bytes()),
                 // (another global's value, or a struct written out: what that starts with)
                 V::Mem(Addr { base: Base::Var(name, _, true), off }) if self.types.in_memory(i.ty) => {
+                    self.table_of(name)?;
                     let Some(global) = self.globals.iter().find(|g| g.name == name) else { return Err(self.not_known(e.at)) };
                     let from = off as usize;
                     match &global.bytes {
@@ -1074,6 +1144,18 @@ impl Reader<'_> {
             }
         }
         Ok((bytes, places))
+    }
+
+    /// What global `name` starts with is read now, if it's left for later.
+    pub fn table_of(&mut self, name: Name) -> R<()> {
+        let Some(k) = self.tables.iter().position(|t| self.globals[t.global].name == name) else { return Ok(()) };
+        let table = self.tables.swap_remove(k);
+        let before = (self.i, self.pack);
+        let (bytes, places) = self.table(&table)?;
+        (self.i, self.pack) = before;
+        let global = &mut self.globals[table.global];
+        (global.bytes, global.places) = (Some(bytes), places);
+        Ok(())
     }
 
     fn not_known(&self, at: u32) -> Box<Problem> {

@@ -116,7 +116,7 @@ fn bind(mut nodes: Vec<IRNode>, defs: &Defs, known: &mut Known) -> Vec<IRNode> {
             args.push(Expr::Variable(format!("{name}_a{i}{}", crate::shared::VAR_NAME_EXTENSION).into()));
         }
         let gives = types.returns(&method.function).resolved();
-        let called = Expr::Method { receiver: base.clone(), method: field.clone(), args };
+        let called = Expr::Method { receiver: base.clone(), method: field.clone(), args: args.into() };
         let body = if gives == Ty::Void { vec![IRNode::Eval(called)] } else { vec![IRNode::Return(Some(called))] };
         // the variables the struct is reached through
         let mut captured = Vec::new();

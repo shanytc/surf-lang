@@ -19,6 +19,7 @@ use super::lower::FN_ADDRESS;
 use super::optimize::{children_mut, visit};
 use super::token::Token;
 use super::types::Types;
+use super::within::{ADDRESS, Within};
 
 /// The place of a function's result, the last parameter of one that gives back what's kept in memory.
 const RET: &str = "__sf_ret";
@@ -52,17 +53,23 @@ pub fn is_place(ty: &Type) -> bool {
 
 /// The functions of `program` to change, by the types they're written with (`functions`); their own variables
 /// are declared. `by_name`: those the code generator knows by name, and calls or makes itself.
-pub fn plan(program: &[IRNode], functions: &HashMap<Name, (Vec<(Name, Type)>, Type)>, types: &mut Types, by_name: impl Fn(&str) -> bool) -> Plan {
+pub fn plan(program: &[IRNode], within: &Within, functions: &HashMap<Name, (Vec<(Name, Type)>, Type)>, types: &mut Types, by_name: impl Fn(&str) -> bool) -> Plan {
     let mut plan = Plan::default();
-    let mut addressed: HashSet<Name> = HashSet::default();
-    visit(program, &mut |_| {}, &mut |e| {
-        if let Expr::Call { name, args } = e
-            && name == FN_ADDRESS
-            && let [Expr::Literal(Literal::String(f))] = &args[..]
-        {
-            addressed.insert(f.clone());
+    let addressed = crate::fast::parts(program, |part| {
+        let mut addressed: Vec<Name> = Vec::new();
+        for node in part.iter().filter(|n| !matches!(n, IRNode::Function { name, .. } if !within.has(name, ADDRESS))) {
+            visit(std::slice::from_ref(node), &mut |_| {}, &mut |e| {
+                if let Expr::Call { name, args } = e
+                    && name == FN_ADDRESS
+                    && let [Expr::Literal(Literal::String(f))] = &args[..]
+                {
+                    addressed.push(*f);
+                }
+            });
         }
+        addressed
     });
+    let addressed: HashSet<Name> = addressed.into_iter().flatten().collect();
     // (a program built again may take the address of one that others call this way: it's made whole then)
     let addressed = crate::incremental::settle_names("by address", addressed);
     for node in program {

@@ -1307,7 +1307,7 @@ impl Parser {
         let is = if info.has_data() {
             Expr::Field { base: Part::new(subject.clone()), field: structs::variant_test(&variant).into() }
         } else {
-            bin(subject.clone(), Token::EqualEqual, Expr::Variant { enum_name: owner.as_str().into(), variant: variant.as_str().into(), args: Vec::new() })
+            bin(subject.clone(), Token::EqualEqual, Expr::Variant { enum_name: owner.as_str().into(), variant: variant.as_str().into(), args: Vec::new().into() })
         };
         self.checks.push(Check::VariantPattern { subject: subject.clone(), enum_name: owner.clone(), span });
         let mut pat = Pat::when(is);

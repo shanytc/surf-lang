@@ -4,6 +4,7 @@ use crate::backend::dialect::{Dialect, Syntax};
 use crate::backend::target::{Os, Target};
 use crate::backend::{x64, x86};
 use crate::frontend::types::Types;
+use crate::frontend::within::Within;
 use crate::frontend::{IRNode, Type};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,14 +252,14 @@ impl IRTranslator {
         format: Format,
         opt: Opt,
         cpu: Cpu) -> (String, Vec<String>) {
-        Self::translate_all(nodes.to_vec(), functions, backend, target, format, opt, cpu).expect("a program read whole")
+        Self::translate_all(nodes.to_vec(), functions.clone(), backend, target, format, opt, cpu).expect("a program read whole")
     }
 
     /// Like `translate_cpu`, for a program that's of no more use after. None if it comes to a library's method left
     /// without its body: it's to be read again, whole (see `preprocess::Options`).
     pub fn translate_all(
         nodes: Vec<IRNode>,
-        functions: &HashMap<Name, (Vec<(Name, Type)>, Type)>,
+        functions: HashMap<Name, (Vec<(Name, Type)>, Type)>,
         backend: Backend,
         target: Target,
         format: Format,
@@ -273,7 +274,7 @@ impl IRTranslator {
         let mut varying: crate::fast::HashSet<Name> = Default::default();
         let others = if making {
             nodes.retain(|n| !matches!(n, IRNode::Function { body, .. } if crate::frontend::optimize::called_without(body).is_some()));
-            varying = crate::frontend::optimize::told_of_floats(&nodes);
+            varying = crate::frontend::optimize::told_of_floats(&nodes, &Within::of(&nodes));
             Default::default()
         } else {
             crate::frontend::optimize::drop_unreached(&mut nodes, target)?
@@ -284,65 +285,66 @@ impl IRTranslator {
         // (its math functions for CPUs with AVX2 and FMA too, unless the program is made to be small:
         // see `by_cpu`)
         let twice = if target.is_64_bit() && cpu == Cpu::Any && opt >= Opt::O1 && opt != Opt::Os && shared.is_none() {
-            crate::frontend::by_cpu::math_by_cpu(&nodes, functions)
+            crate::frontend::by_cpu::math_by_cpu(&nodes, &functions)
         } else {
             None
         };
-        let made;
-        let (mut chosen, functions) = match twice {
-            Some((twice, functions)) => {
-                made = functions;
-                (twice, &made)
-            }
-            None => (nodes, functions),
-        };
+        let (mut chosen, mut functions) = twice.unwrap_or((nodes, functions));
         let pointer = if target.is_64_bit() { 8 } else { 4 };
-        crate::frontend::optimize::speed(&mut chosen, opt != Opt::Os, target.is_64_bit() && cpu >= Cpu::Avx2, shared.is_some(), target.os == Os::Linux, pointer);
+        // (what each has, looked at once)
+        let mut within = Within::of(&chosen);
+        crate::fast::done("what's in each");
+        crate::frontend::optimize::speed(&mut chosen, &within, opt != Opt::Os, target.is_64_bit() && cpu >= Cpu::Avx2, shared.is_some(), target.os == Os::Linux, pointer);
+        crate::fast::done("chosen: speed");
         // (loops that ask whether they're at the edge: the rounds between by themselves, see `edges`)
         if opt >= Opt::O2 && opt != Opt::Os {
-            crate::frontend::edges::edges(&mut chosen);
+            crate::frontend::edges::edges(&mut chosen, &within);
         }
+        crate::fast::done("chosen: edges");
         // (its loops through lists made quick: see `list_loops`)
-        let mut chosen = if opt >= Opt::O1 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
+        let mut chosen = if opt >= Opt::O1 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, &within, 8, opt == Opt::Os) } else { chosen };
+        crate::fast::done("chosen: list loops");
         // (what a round writes and the next one reads kept in a variable: see `carried`)
         if opt >= Opt::O1 && target.is_64_bit() {
-            crate::frontend::carried::carried(&mut chosen);
+            crate::frontend::carried::carried(&mut chosen, &within);
             // (and how long something has held, by where it began: see `streaks`)
             if opt != Opt::Os {
-                crate::frontend::streaks::streaks(&mut chosen);
+                crate::frontend::streaks::streaks(&mut chosen, &within);
             }
         }
         // (and what they strike out in big arrays, a piece at a time: see `strikes`; in the smallest code, where it takes more
         // than the loop itself, only those it makes several times as fast)
         crate::frontend::strikes::strikes(&mut chosen, if opt == Opt::Os { crate::frontend::strikes::HUGE } else { 0 });
+        crate::fast::done("chosen: carried, streaks, strikes");
         // (what every caller of a function tells it the same built into it: see `told`)
-        let told = if opt >= Opt::O1 && target.is_64_bit() && functions.contains_key("main") && crate::incremental::is_alone(&chosen) {
-            crate::frontend::told::build_in(&mut chosen, functions)
-        } else {
-            None
-        };
-        let functions = told.as_ref().unwrap_or(functions);
+        if opt >= Opt::O1 && target.is_64_bit() && functions.contains_key("main") && crate::incremental::is_alone(&chosen) {
+            crate::frontend::told::build_in(&mut chosen, &mut functions);
+        }
+        let functions = &functions;
+        crate::fast::done("chosen: told");
         // (a function that gives the same in every round of a loop called once, before it: see `once`)
         if opt >= Opt::O1 && !making {
-            crate::frontend::once::once(&mut chosen);
+            crate::frontend::once::once(&mut chosen, &within);
         }
         // the types of the program as written: the optimizer and the code generators use the same
         crate::fast::done("chosen by processor and speed");
         crate::incremental::functions(&chosen);
         crate::fast::done("who calls whom kept");
         let mut types = Types::infer(&chosen);
+        crate::fast::done("types: found");
         if opt >= Opt::O1 {
-            crate::frontend::recursion::loops(&mut chosen, &mut types, target.is_64_bit(), match opt {
+            crate::frontend::recursion::loops(&mut chosen, &mut within, &mut types, target.is_64_bit(), match opt {
                 Opt::Os => crate::frontend::recursion::FOR_SHORT,
                 _ => crate::frontend::recursion::FOR_SPEED,
             });
         }
+        crate::fast::done("types: recursion");
         // (64-bit numbers handed over in registers: see `by_value`; a library's functions are others' to call)
         // (a program of C's functions always take them so: who calls one by its address knows only what C says)
         let of_c = |name: &str| name.ends_with(crate::frontend::clib::OWN);
         let always = opt < Opt::O1 && chosen.iter().any(|n| matches!(n, IRNode::Function { name, .. } if of_c(name)));
         let by_value = if (opt >= Opt::O1 || always) && target.is_64_bit() && shared.is_none() && functions.contains_key("main") {
-            crate::frontend::by_value::plan(&chosen, functions, &mut types, |name| crate::frontend::runtime::by_value(name) || always && !of_c(name))
+            crate::frontend::by_value::plan(&chosen, &within, functions, &mut types, |name| crate::frontend::runtime::by_value(name) || always && !of_c(name))
         } else {
             Default::default()
         };
@@ -350,16 +352,19 @@ impl IRTranslator {
         crate::fast::done("types");
         // (bytes compared eight at a time: see `byte_loops`)
         if opt >= Opt::O2 && opt != Opt::Os && target.is_64_bit() {
-            crate::frontend::byte_loops::byte_loops(&mut chosen, &types);
+            crate::frontend::byte_loops::byte_loops(&mut chosen, &within, &types);
         }
+        crate::fast::done("optimized: bytes");
         // (and the texts of floats it makes: the runtime's code for others left out)
-        if !crate::incremental::is_off() || !crate::frontend::optimize::told_of_floats(&chosen).is_empty() {
+        if !crate::incremental::is_off() || !crate::frontend::optimize::told_of_floats(&chosen, &within).is_empty() {
             let kinds = crate::incremental::settle_bits("floats", crate::backend::common::float_kinds(&chosen, &types) as u64) as i64;
-            crate::frontend::optimize::floats(&mut chosen, kinds);
+            crate::frontend::optimize::floats(&mut chosen, &within, kinds);
         }
+        crate::fast::done("optimized: floats");
         if opt >= if target.is_64_bit() { Opt::O1 } else { Opt::O2 } {
-            chosen = crate::frontend::optimize::optimize(chosen, &types);
+            chosen = crate::frontend::optimize::optimize(chosen, &within, &types);
         }
+        crate::fast::done("optimized: all");
         crate::frontend::by_value::apply(&mut chosen, &by_value);
         if crate::ready::is_used() {
             for name in chosen.iter().filter(|n| crate::ready::is_ready(n)).filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name) } else { None }) {
@@ -385,7 +390,7 @@ impl IRTranslator {
         dialect.shared = if dialect.library { shared } else { None };
         let peephole = |asm: String| if opt >= Opt::O1 { crate::backend::peephole::optimize(&asm, target.is_64_bit()) } else { asm };
         if !target.is_64_bit() {
-            dialect.unicode = crate::backend::common::prints_unicode(nodes);
+            dialect.unicode = crate::backend::common::prints_unicode(nodes, &Within::of(nodes));
             let (asm, libs) = x86::generate(nodes, functions, dialect, opt, cpu, &types);
             return Some((peephole(asm), libs));
         }
@@ -404,13 +409,20 @@ impl IRTranslator {
             if opt >= Opt::O1 && backend != Backend::FASM && !asm.is_empty() && crate::incremental::is_kept_whole(&asm) == Some(false) {
                 asm = crate::backend::fold::fold(asm, dialect.syntax == Syntax::Masm, &crate::ready::named());
             }
+            crate::fast::done("generated: folded");
             (if ways.len() > 1 { code_bytes(&asm) } else { 0 }, way, asm, libs)
         });
         let (_, way, asm, libs) = made.into_iter().min_by_key(|(bytes, ..)| *bytes).expect("a weight to try");
         crate::incremental::made_in_way(crate::incremental::way().unwrap_or_else(|| ways.iter().position(|w| *w == way).unwrap_or(0)), way);
-        // (the program isn't waited for)
+        crate::fast::done("generated: the way chosen");
+        // (what it was made from isn't waited for)
         let count = chosen.len();
-        crate::fast::aside(chosen, count);
+        crate::fast::left((types, others, by_value, within));
+        if crate::fast::is_one() {
+            crate::fast::left(chosen);
+        } else {
+            crate::fast::aside(chosen, count);
+        }
         Some((asm, libs))
     }
 }

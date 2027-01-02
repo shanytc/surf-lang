@@ -85,8 +85,9 @@ impl<T> ByNumber<T> {
         self.all.is_empty()
     }
 
+    /// (the table stays as long as it is, only what's in it is taken out)
     pub fn clear(&mut self) {
-        self.at.clear();
+        self.all.iter().for_each(|(n, _)| self.at[*n] = 0);
         self.all.clear();
     }
 

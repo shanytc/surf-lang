@@ -16,8 +16,8 @@ pub(super) struct Watched<T> {
 }
 
 impl<T> Watched<T> {
-    fn since(&self) -> u64 {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
+    pub(super) fn since(&self) -> u64 {
+        static NEXT: crate::fast::Apart<AtomicU64> = crate::fast::Apart(AtomicU64::new(1));
         if self.since.get() == 0 {
             self.since.set(NEXT.fetch_add(1, Ordering::Relaxed));
         }
@@ -75,6 +75,54 @@ where
     }
 }
 
+/// `pass` on `f`, which says whether it changed anything: if it didn't, what's known of `f` is still so.
+pub(super) fn unless_changed(f: &mut Func, pass: impl FnOnce(&mut Func) -> bool) -> bool {
+    let (blocks, order, registers) = (f.blocks.since(), f.order.since(), f.wide.len());
+    #[cfg(debug_assertions)]
+    let before = text(f);
+    let changed = pass(f);
+    #[cfg(debug_assertions)]
+    assert!(changed || registers != f.wide.len() || before == text(f), "internal error: a function was changed by a pass that says it wasn't");
+    if !changed && registers == f.wide.len() {
+        f.blocks.since.set(blocks);
+        f.order.since.set(order);
+    }
+    changed
+}
+
+/// `pass` on `f`, which changes instructions, but not where a block goes on to, nor the blocks' order: which lead to each is
+/// still so.
+pub(super) fn ways_hold<T>(f: &mut Func, pass: impl FnOnce(&mut Func) -> T) -> T {
+    let before = now(f);
+    let out = pass(f);
+    let new = now(f);
+    if new != before {
+        if let Some((then, _)) = &mut *f.kept.into.borrow_mut()
+            && *then == before
+        {
+            *then = new;
+        }
+        if let Some((then, _)) = &mut *f.kept.leads.borrow_mut()
+            && *then == before
+        {
+            *then = new;
+        }
+    }
+    out
+}
+
+/// The function's code, to see whether it's been changed.
+#[cfg(debug_assertions)]
+fn text(f: &Func) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    f.order.hash(&mut hash);
+    for b in &f.order {
+        format!("{:?} {:?}", f.blocks[*b].ins, f.blocks[*b].term).hash(&mut hash);
+    }
+    hash.finish()
+}
+
 /// How often each register is read, and written.
 pub(super) type Counts = Rc<(Vec<u32>, Vec<u32>)>;
 
@@ -85,13 +133,24 @@ type Answer<T> = RefCell<Option<([u64; 3], Rc<T>)>>;
 #[derive(Clone, Default)]
 pub(super) struct Answers {
     pub counts: Answer<(Vec<u32>, Vec<u32>)>,
-    pub live: Answer<Vec<super::Bits>>,
-    pub faint: Answer<Vec<super::Bits>>,
+    pub live: Answer<super::Live>,
+    pub leads: Answer<super::leads::Leads>,
+    pub escaping: Answer<super::numbers::NumberSet>,
+    pub into: Answer<super::leads::Into>,
+    /// what the function was when `Func::clean` last found nothing to do, and its loops' first blocks
+    pub cleaned: RefCell<Option<([u64; 3], Vec<super::B>)>>,
+    /// what the function was when `tidy` last left it
+    pub tidied: Cell<[u64; 3]>,
+}
+
+/// What `f` is now: no other has had these numbers, nor this one before it was last changed.
+pub(super) fn now(f: &Func) -> [u64; 3] {
+    [f.blocks.since(), f.order.since(), f.wide.len() as u64]
 }
 
 /// The answer in `from`, if `f` is what it was then; else what `find` finds, kept there.
 pub(super) fn kept<T: PartialEq>(f: &Func, from: impl Fn(&Answers) -> &Answer<T>, find: impl FnOnce() -> T) -> Rc<T> {
-    let now = [f.blocks.since(), f.order.since(), f.wide.len() as u64];
+    let now = now(f);
     let was = from(&f.kept).borrow().clone();
     if let Some((then, answer)) = &was
         && *then == now

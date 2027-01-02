@@ -179,6 +179,53 @@ fn lists_of_texts_are_kept_in_a_row() {
     }
 }
 
+/// A function of a few instructions goes in place of its calls in a loop, whatever stands behind those: a 64-bit division or an
+/// index's check is instructions too, however long the runtime's function of that name is. And a shift by nothing is none.
+#[test]
+fn small_functions_go_in_loops() {
+    let text = "fn steps(from: i64, to: i64, step: i64) -> i64 {
+            if step > 0i64 { return from < to ? (to - from - 1i64) div step + 1i64 : 0i64; }
+            return from > to ? (from - to - 1i64) div (0i64 - step) + 1i64 : 0i64;
+        }
+        fn swap_in(a: *int, i: int, j: int, k: int) { let t = a[i]; a[i] = a[j]; a[j] = a[k] ; a[k] = t >> 0; }
+        fn main() {
+            let all = 0i64, held = [5, 3, 9, 1, 7, 2, 8];
+            for i in 0..len(held) { all += steps(held[i] as i64, 30i64, held[i] as i64); }
+            for i in 0..len(held) { all += steps(held[i] as i64, 90i64, 7i64); }
+            for i in 0..5 { swap_in(held, i, i + 1, i + 2); }
+            for i in 0..4 { swap_in(held, i + 1, i, i + 3); }
+            print(all, held[0], held[6]);
+        }";
+    let file = common::scratch_dir("small_in_loops").join("small.sf");
+    std::fs::write(&file, text).unwrap();
+    for opt in [Opt::O1, Opt::O2, Opt::O3] {
+        let target = Target::WINDOWS_X64;
+        let format = toolchain::default_linker(Backend::NASM, target).input_format();
+        let (asm, _) = common::compile_surf_file(&file, &[], Backend::NASM, target, format, opt).unwrap_or_else(|e| panic!("{}: {e}", opt.name()));
+        for line in asm.lines().map(str::trim) {
+            assert!(!(line.starts_with("call") && (line.ends_with("steps") || line.ends_with("swap_in"))), "{}: {line}", opt.name());
+            assert!(!(line.starts_with("sh") || line.starts_with("sa")) || !line.ends_with(", 0"), "{}: {line}", opt.name());
+        }
+    }
+}
+
+/// A row of functions, each of which calls the one before twice, doesn't double from one to the next.
+#[test]
+fn a_row_of_functions_stays_as_long_as_it_is() {
+    let mut text = String::from("fn row0(x: int) -> int { return x * 3 + 1; }\n");
+    (1..60).for_each(|n| text += &format!("fn row{n}(x: int) -> int {{ if x > 1000000 {{ return row{0}(x - 999999) ^ {n}; }} return row{0}(x + {n}) - 7; }}\n", n - 1));
+    text += "fn main() { let all = 0; for i in 0..5 { all += row59(i) ^ row58(i); } print(all); }";
+    let file = common::scratch_dir("row_of_functions").join("row.sf");
+    std::fs::write(&file, text).unwrap();
+    for opt in [Opt::O1, Opt::O2, Opt::O3] {
+        let target = Target::WINDOWS_X64;
+        let format = toolchain::default_linker(Backend::NASM, target).input_format();
+        let (asm, _) = common::compile_surf_file(&file, &[], Backend::NASM, target, format, opt).unwrap_or_else(|e| panic!("{}: {e}", opt.name()));
+        let lines = asm.lines().count();
+        assert!(lines < 12_000, "{}: {lines} lines", opt.name());
+    }
+}
+
 /// What a loop strikes out in a big array is done a piece at a time (`strikes.rs`), which takes more code than the loop: in
 /// the smallest code only where the array is bigger than the second cache. The answers are the same either way.
 #[test]

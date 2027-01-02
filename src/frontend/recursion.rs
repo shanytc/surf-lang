@@ -31,6 +31,7 @@ use crate::fast::HashMap;
 use super::ir::Local;
 use super::optimize::visit;
 use super::types::{Ty, Types};
+use super::within::{ITSELF, LOOP, Within as Has};
 use super::{Expr, IRNode, Literal, Part, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 
@@ -38,22 +39,32 @@ use crate::shared::VAR_NAME_EXTENSION;
 /// get the variables this adds. `wide`: the processor has 64-bit numbers; calls that are left are put
 /// in place `deep` deep, where a function becomes no more than `room` big for it (see `size`), and no more than `whole` where
 /// it doesn't end by one (see `within`).
-pub fn loops(program: &mut [IRNode], types: &mut Types, wide: bool, (deep, room, whole): (usize, usize, usize)) {
-    for node in program {
-        let IRNode::Function { name, params, return_type, body } = node else { continue };
-        if name == "main" || !calls_itself(body, name) || params.last().is_some_and(|(p, _)| p == "__sf_ret") {
-            continue;
-        }
+pub fn loops(program: &mut [IRNode], has: &mut Has, types: &mut Types, wide: bool, (deep, room, whole): (usize, usize, usize)) {
+    // (few do; what's asked of each alone first, by several threads: whether it does, and whether it's `on_its_own` but for its types)
+    let mut those = has.those(program, ITSELF);
+    let many = crate::fast::threads(those.len(), crate::fast::few(100));
+    let fit = crate::fast::parts_mut_with(&mut those, many, |_| (), |(), part| {
+        let fit = part.iter_mut().map(|node| {
+            let IRNode::Function { name, params, body, .. } = &mut **node else { return None };
+            if name == "main" || params.last().is_some_and(|(p, _)| p == "__sf_ret") || !calls_itself(body, name) {
+                return None;
+            }
+            without_unused(body);
+            Some(!takes_addresses(body))
+        });
+        fit.collect::<Vec<Option<bool>>>()
+    });
+    for (node, fit) in those.into_iter().zip(fit.into_iter().flatten()) {
+        let (IRNode::Function { name, params, return_type, body }, Some(alone)) = (node, fit) else { continue };
         let vars: Vec<Name> = params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).map(Name::from).collect();
         let kinds: Vec<Ty> = vars.iter().map(|v| types.var(v).resolved()).collect();
         let gives = Ty::from_declared(return_type).resolved();
-        without_unused(body);
         let sums = match gives {
             Ty::Int => true,
             Ty::I64 | Ty::U64 => wide,
             _ => false,
         };
-        if !kinds.iter().all(|t| plain(t, wide)) || !(sums || gives == Ty::Void || plain(&gives, wide)) || !on_its_own(body, types, wide) {
+        if !kinds.iter().all(|t| plain(t, wide)) || !(sums || gives == Ty::Void || plain(&gives, wide)) || !alone || !on_its_own(body, types, wide) {
             continue;
         }
         let total = Name::from(format!("{name}_.total{VAR_NAME_EXTENSION}"));
@@ -88,6 +99,7 @@ pub fn loops(program: &mut [IRNode], types: &mut Types, wide: bool, (deep, room,
             let mut inside = Inside { name, vars: &vars, kinds: &kinds, gives: &gives, once: &once, own: &own, total: adds.then_some(&total), types: &mut *types, made: &mut made, copies: 0, room, deep };
             inside.block(&mut round, 0);
         }
+        has.add(name, LOOP);
         *body = vec![
             IRNode::VarDecl(made.into_iter().map(|(name, ty)| Local { name, ty, init: None, data: None }).collect()),
             IRNode::Loop { cond: None, body: round, step: Vec::new() },
@@ -601,19 +613,21 @@ fn plain(t: &Ty, wide: bool) -> bool {
 }
 
 /// Whether nothing a call of the function leaves behind can be looked at by another: its variables are
-/// `plain`, and their addresses aren't taken.
+/// `plain`, and their addresses aren't taken (see `takes_addresses`).
 fn on_its_own(body: &[IRNode], types: &Types, wide: bool) -> bool {
-    let (mut variables, mut addresses) = (true, true);
-    visit(
-        body,
-        &mut |n| {
-            if let IRNode::VarDecl(locals) = n {
-                variables &= locals.iter().all(|l| l.data.is_none() && plain(&types.var(&l.name).resolved(), wide));
-            }
-        },
-        &mut |e| addresses &= !matches!(e, Expr::Unary { op: Token::Ampersand, .. }),
-    );
-    variables && addresses
+    body.iter().all(|n| match n {
+        IRNode::VarDecl(locals) => locals.iter().all(|l| l.data.is_none() && plain(&types.var(&l.name).resolved(), wide)),
+        IRNode::If { then_branch, else_branch, .. } => on_its_own(then_branch, types, wide) && on_its_own(else_branch.as_deref().unwrap_or(&[]), types, wide),
+        IRNode::Loop { body, step, .. } => on_its_own(body, types, wide) && on_its_own(step, types, wide),
+        _ => true,
+    })
+}
+
+/// Whether the address of anything is taken in `body`.
+fn takes_addresses(body: &[IRNode]) -> bool {
+    let mut any = false;
+    visit(body, &mut |_| {}, &mut |e| any |= matches!(e, Expr::Unary { op: Token::Ampersand, .. }));
+    any
 }
 
 struct Rounds<'a> {

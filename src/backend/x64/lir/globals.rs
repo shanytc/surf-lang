@@ -47,24 +47,64 @@ struct Is {
     function: Option<u32>,
 }
 
+/// The names of the program's variables and functions.
+pub(in super::super) struct Names {
+    all: HashMap<Name, Is>,
+    /// how many functions there are
+    functions: usize,
+    /// the variables that are 64-bit numbers
+    eight: HashSet<Name>,
+}
+
+impl Names {
+    pub(in super::super) fn of(cg: &CodeGen, nodes: &[IRNode]) -> Names {
+        let mut all: HashMap<Name, Is> = HashMap::default();
+        all.reserve(cg.globals.len() + nodes.len());
+        for (i, g) in cg.globals.iter().enumerate() {
+            all.insert(g.name, Is { global: Some(i as u32), function: None });
+        }
+        let mut functions = 0;
+        for node in nodes {
+            if let IRNode::Function { name, .. } = node {
+                all.entry(*name).or_insert(Is { global: None, function: None }).function = Some(functions as u32);
+                functions += 1;
+            }
+        }
+        let eight = cg.globals.iter().filter(|g| matches!(cg.types.var(&g.name).resolved(), Ty::Array(of, 8) if of.is_byte())).map(|g| g.name).collect();
+        Names { all, functions, eight }
+    }
+
+    /// Whether `name` is one of the variables.
+    pub(super) fn is_variable(&self, name: &str) -> bool {
+        self.all.get(name).is_some_and(|is| is.global.is_some())
+    }
+
+    /// Which of the functions `name` is.
+    pub(super) fn function(&self, name: &Name) -> Option<u32> {
+        self.all.get(name)?.function
+    }
+}
+
 /// What one function's code names.
-struct Own<'n> {
+struct Own {
     name: Name,
-    body: &'n [IRNode],
-    /// the variables, then the functions named other than to call them (their addresses are kept), then those it calls
-    bits: Vec<u64>,
+    /// the variables, the functions named other than to call them (their addresses are kept), and those it calls
+    globals: Vec<u32>,
+    taken: Vec<u32>,
+    calls: Vec<u32>,
     /// whether it calls anything else
     others: bool,
 }
 
 /// What some of the program's functions name.
-struct Look<'n> {
-    names: &'n HashMap<Name, Is>,
-    /// how many words there are for the variables, and for the functions
-    words: (usize, usize),
+pub(in super::super) struct Look<'n> {
+    names: &'n Names,
     cg: (&'n common::Functions, crate::backend::Target),
+    all: Vec<Own>,
     /// the variables whose address is taken
-    addressed: Vec<u64>,
+    addressed: HashSet<u32>,
+    /// of the 64-bit numbers, how often each is named, and how often for the whole number
+    whole: HashMap<Name, (usize, usize)>,
     /// what each name called comes to: which function, or none of the program's; and whether it reads or writes as one step
     called: HashMap<Name, (Option<u32>, bool)>,
     /// whether one starts threads
@@ -74,91 +114,72 @@ struct Look<'n> {
 }
 
 impl<'n> Look<'n> {
-    fn name(&self, name: &Name, own: &mut Own<'n>) {
-        if let Some(is) = self.names.get(name) {
-            is.global.iter().for_each(|g| put(&mut own.bits, *g as usize));
-            is.function.iter().for_each(|f| put(&mut own.bits[self.words.0..], *f as usize));
+    pub(in super::super) fn new(cg: &CodeGen<'n>, names: &'n Names) -> Look<'n> {
+        Look {
+            names,
+            cg: (cg.functions, cg.d.target),
+            all: Vec::new(),
+            addressed: HashSet::default(),
+            whole: HashMap::default(),
+            called: HashMap::default(),
+            shared: false,
+            awaits: false,
         }
     }
 
-    fn call(&mut self, name: &Name, own: &mut Own<'n>) {
-        let (to, one_step) = match self.called.get(name) {
-            Some(to) => *to,
-            None => {
-                let to = callee_of(self.cg.0, self.cg.1, name);
-                self.shared |= to == "__sf_blocks_shared";
-                let one_step = common::is_atomic(to);
-                let to = self.names.get(to).and_then(|is| is.function);
-                self.called.insert(*name, (to, one_step));
-                (to, one_step)
+    /// `node`, which has `within` in it.
+    pub(in super::super) fn at(&mut self, node: &IRNode, within: &In) {
+        let name = if let IRNode::Function { name, .. } = node { *name } else { Name::default() };
+        let mut own = Own { name, globals: Vec::new(), taken: Vec::new(), calls: Vec::with_capacity(within.called.len()), others: false };
+        for is in within.others.iter().chain(&within.functions).filter_map(|name| self.names.all.get(name)) {
+            own.globals.extend(is.global);
+            own.taken.extend(is.function);
+        }
+        self.addressed.extend(within.addressed.iter().filter_map(|v| self.names.all.get(v)?.global));
+        for name in &within.called {
+            let (to, one_step) = match self.called.get(name) {
+                Some(to) => *to,
+                None => {
+                    let to = callee_of(self.cg.0, self.cg.1, name);
+                    self.shared |= to == "__sf_blocks_shared";
+                    let one_step = common::is_atomic(to);
+                    let to = self.names.all.get(to).and_then(|is| is.function);
+                    self.called.insert(*name, (to, one_step));
+                    (to, one_step)
+                }
+            };
+            // (whoever calls it: one of Surf's may be the first)
+            self.awaits |= one_step && !runtime::is_runtime(&own.name);
+            own.calls.extend(to);
+            own.others |= to.is_none();
+        }
+        // (only those that name one are gone through)
+        let eight: Vec<Name> = if self.names.eight.is_empty() { Vec::new() } else { within.others.iter().copied().filter(|v| self.names.eight.contains(v)).collect() };
+        if !eight.is_empty() {
+            let code = if let IRNode::Function { body, .. } = node { &body[..] } else { std::slice::from_ref(node) };
+            for (name, (all, whole)) in wide_uses(code, true, Some(eight.into_iter())) {
+                let of = self.whole.entry(name).or_default();
+                *of = (of.0 + all, of.1 + whole);
             }
-        };
-        // (whoever calls it: one of Surf's may be the first)
-        self.awaits |= one_step && !runtime::is_runtime(&own.name);
-        match to {
-            Some(f) => put(&mut own.bits[self.words.0 + self.words.1..], f as usize),
-            None => own.others = true,
+        }
+        if matches!(node, IRNode::Function { .. }) {
+            self.all.push(own);
         }
     }
 
-    /// (a function value: `__sf_fn_address("f")`)
-    fn value(&self, name: &Name, args: &[Expr], own: &mut Own<'n>) {
-        if name == crate::frontend::lower::FN_ADDRESS
-            && let [Expr::Literal(Literal::String(function))] = args
-        {
-            self.name(function, own);
-        }
+    /// What's found, for another thread.
+    pub(in super::super) fn found(self) -> Found {
+        Found { all: self.all, addressed: self.addressed, whole: self.whole, shared: self.shared, awaits: self.awaits }
     }
+}
 
-    fn expr(&mut self, e: &Expr, own: &mut Own<'n>) {
-        match e {
-            Expr::Variable(v) => self.name(v, own),
-            Expr::Unary { op: Token::Ampersand, expr } => {
-                if let Expr::Variable(v) = &**expr
-                    && let Some(Is { global: Some(g), .. }) = self.names.get(v)
-                {
-                    put(&mut self.addressed, *g as usize);
-                }
-            }
-            Expr::Call { name, args } => {
-                self.call(name, own);
-                self.value(name, args, own);
-            }
-            _ => {}
-        }
-        for c in children(e) {
-            self.expr(c, own);
-        }
-    }
-
-    fn nodes(&mut self, nodes: &'n [IRNode], own: &mut Own<'n>) {
-        for node in nodes {
-            match node {
-                IRNode::Assign { name, value } => {
-                    self.name(name, own);
-                    self.expr(value, own);
-                }
-                IRNode::Loop { cond, body, step } => {
-                    cond.iter().for_each(|cond| self.expr(cond, own));
-                    self.nodes(body, own);
-                    self.nodes(step, own);
-                }
-                IRNode::If { cond, then_branch, else_branch } => {
-                    self.expr(cond, own);
-                    self.nodes(then_branch, own);
-                    self.nodes(else_branch.as_deref().unwrap_or_default(), own);
-                }
-                // (a statement's: its own value isn't used. A program of C's says so in `main` which functions' addresses are in
-                // its data)
-                IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) => {
-                    self.call(name, own);
-                    self.value(name, args, own);
-                    args.iter().for_each(|arg| self.expr(arg, own));
-                }
-                node => for_exprs(std::slice::from_ref(node), &mut |e| self.expr(e, own)),
-            }
-        }
-    }
+/// What a `Look` found.
+pub(in super::super) struct Found {
+    all: Vec<Own>,
+    addressed: HashSet<u32>,
+    whole: HashMap<Name, (usize, usize)>,
+    shared: bool,
+    awaits: bool,
 }
 
 /// The program's ints that are globals whose address is never taken (`&g` nowhere), by their symbols: only code
@@ -168,41 +189,19 @@ impl<'n> Look<'n> {
 /// address is kept): those of every function whose address is taken, as a lambda's, a cell's
 /// drop. In a program that starts threads, every call may: another thread may change a global
 /// while this one waits for a lock, or once it has taken it.
-pub(in super::super) fn globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashSet<Name>, Touched) {
-    let mut names: HashMap<Name, Is> = HashMap::default();
-    names.reserve(cg.globals.len() + nodes.len());
-    for (i, g) in cg.globals.iter().enumerate() {
-        names.insert(g.name, Is { global: Some(i as u32), function: None });
-    }
-    let mut count = 0;
-    for node in nodes {
-        if let IRNode::Function { name, .. } = node {
-            names.entry(*name).or_insert(Is { global: None, function: None }).function = Some(count);
-            count += 1;
+///
+/// `found` is what the parts of the program name, in order.
+pub(in super::super) fn globals(cg: &CodeGen, nodes: &[IRNode], names: &Names, found: Vec<Found>) -> (HashSet<Name>, Touched) {
+    let (mut all, mut addressed, mut whole, mut shared, mut awaits) = (Vec::with_capacity(names.functions), HashSet::default(), HashMap::<Name, (usize, usize)>::default(), false, false);
+    for part in found {
+        all.extend(part.all);
+        addressed.extend(part.addressed);
+        for (name, (all, for_all)) in part.whole {
+            let of = whole.entry(name).or_default();
+            *of = (of.0 + all, of.1 + for_all);
         }
-    }
-    let words = (cg.globals.len().div_ceil(64), (count as usize).div_ceil(64));
-    let called = (cg.functions, cg.d.target);
-    let found = crate::fast::parts(nodes, |part| {
-        let mut look = Look { names: &names, words, cg: called, addressed: vec![0; words.0], called: HashMap::default(), shared: false, awaits: false };
-        let mut all = Vec::with_capacity(part.len());
-        for node in part {
-            if let IRNode::Function { name, body, .. } = node {
-                let mut own = Own { name: *name, body, bits: vec![0; words.0 + 2 * words.1], others: false };
-                look.nodes(body, &mut own);
-                all.push(own);
-            } else if !matches!(node, IRNode::VarDecl(_)) {
-                look.nodes(std::slice::from_ref(node), &mut Own { name: Name::default(), body: &[], bits: vec![0; words.0 + 2 * words.1], others: false });
-            }
-        }
-        (all, look.addressed, look.shared, look.awaits)
-    });
-    let (mut all, mut addressed, mut shared, mut awaits) = (Vec::with_capacity(count as usize), vec![0; words.0], false, false);
-    for (own, taken, starts, waits) in found {
-        all.extend(own);
-        addressed.iter_mut().zip(taken).for_each(|(all, more)| *all |= more);
-        shared |= starts;
-        awaits |= waits;
+        shared |= part.shared;
+        awaits |= part.awaits;
     }
     // (such a read or write is how a program of C waits for another thread, or tells it that it's done: what other threads
     // run has its address kept, so each is like a call of anything else)
@@ -212,20 +211,18 @@ pub(in super::super) fn globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashSet<Name
 
     // the private ones
     let mut private: HashSet<Name> = HashSet::default();
-    let mut eight: Vec<u64> = vec![0; words.0];
     for (i, g) in cg.globals.iter().enumerate() {
-        match cg.types.var(&g.name).resolved() {
-            Ty::Int | Ty::U32 | Ty::Char | Ty::I64 | Ty::U64 if g.kind == VarKind::Int && !has(&addressed, i) => _ = private.insert(Name::from(&g.symbol)),
-            Ty::Array(of, 8) if of.is_byte() => put(&mut eight, i),
-            _ => {}
+        if g.kind == VarKind::Int && matches!(cg.types.var(&g.name).resolved(), Ty::Int | Ty::U32 | Ty::Char | Ty::I64 | Ty::U64) && !addressed.contains(&(i as u32)) {
+            private.insert(Name::from(&g.symbol));
         }
     }
-    private.extend(whole(cg, nodes, &all, &eight));
+    // (and the 64-bit numbers named only for the whole number (see `wide_uses`), nowhere for their address)
+    private.extend(whole.iter().filter(|(_, (all, for_all))| *for_all > 0 && all == for_all).filter_map(|(name, _)| Some(Name::from(&cg.globals[names.all.get(name)?.global? as usize].symbol))));
     let private = crate::incremental::settle_global_names("private", private);
     let mut touched = Touched::default();
     let mut bit: HashMap<Name, usize> = HashMap::default();
     let mut which: Vec<Option<usize>> = Vec::with_capacity(cg.globals.len());
-    for g in &cg.globals {
+    for g in cg.globals.iter() {
         which.push(private.get(g.symbol.as_str()).map(|symbol| {
             *bit.entry(*symbol).or_insert_with(|| {
                 touched.globals.push(*symbol);
@@ -255,20 +252,23 @@ pub(in super::super) fn globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashSet<Name
     }
 
     // each function's own, then those of what it calls
-    let (mut sets, mut elsewhere, mut taken) = (vec![0; all.len() * width], vec![0; width], vec![0; words.1]);
+    let (mut sets, mut elsewhere) = (vec![0; all.len() * width], vec![0; width]);
+    let mut taken: Vec<u32> = all.iter().flat_map(|own| &own.taken).copied().collect();
+    taken.sort_unstable();
+    taken.dedup();
     for (i, g) in known {
         put(&mut sets[i * width..], g);
     }
-    for (i, own) in all.iter().enumerate() {
-        ones(&own.bits[..words.0]).filter_map(|g| which[g]).for_each(|g| put(&mut sets[i * width..], g));
-        taken.iter_mut().zip(&own.bits[words.0..]).for_each(|(all, more)| *all |= more);
+    let bodies = nodes.iter().filter_map(|n| if let IRNode::Function { body, .. } = n { Some(&body[..]) } else { None });
+    for (i, (own, body)) in all.iter().zip(bodies).enumerate() {
+        own.globals.iter().filter_map(|g| which[*g as usize]).for_each(|g| put(&mut sets[i * width..], g));
         // (one made ahead that only others made ahead name: it's not in the program, what it touches is)
-        if crate::ready::stands_in(own.body) {
+        if crate::ready::stands_in(body) {
             let mut absent: HashSet<Name> = HashSet::default();
-            named(own.body, &mut absent);
-            absent.retain(|n| names.get(n).is_none_or(|is| is.function.is_none()));
+            named(body, &mut absent);
+            absent.retain(|n| names.function(n).is_none());
             for ready in absent.iter().filter_map(|n| crate::ready::library(n)) {
-                ready.touches().filter_map(|v| which[names.get(v)?.global? as usize]).for_each(|g| put(&mut elsewhere, g));
+                ready.touches().filter_map(|v| which[names.all.get(v)?.global? as usize]).for_each(|g| put(&mut elsewhere, g));
             }
         }
     }
@@ -278,8 +278,8 @@ pub(in super::super) fn globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashSet<Name
             let mut changed = false;
             for (i, own) in all.iter().enumerate() {
                 more.copy_from_slice(&sets[i * width..][..width]);
-                for f in ones(&own.bits[words.0 + words.1..]) {
-                    more.iter_mut().zip(&sets[f * width..]).for_each(|(all, g)| *all |= g);
+                for f in &own.calls {
+                    more.iter_mut().zip(&sets[*f as usize * width..]).for_each(|(all, g)| *all |= g);
                 }
                 if own.others {
                     more.iter_mut().zip(&elsewhere).for_each(|(all, g)| *all |= g);
@@ -290,8 +290,8 @@ pub(in super::super) fn globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashSet<Name
                     changed = true;
                 }
             }
-            for f in ones(&taken) {
-                for (all, g) in elsewhere.iter_mut().zip(&sets[f * width..]) {
+            for f in &taken {
+                for (all, g) in elsewhere.iter_mut().zip(&sets[*f as usize * width..]) {
                     changed |= *g & !*all != 0;
                     *all |= g;
                 }
@@ -327,10 +327,6 @@ impl Touched {
     }
 }
 
-fn has(bits: &[u64], i: usize) -> bool {
-    bits[i / 64] >> (i % 64) & 1 != 0
-}
-
 /// The names in `nodes`: variables read and given values, and functions whose address is taken.
 fn named(nodes: &[IRNode], out: &mut HashSet<Name>) {
     fn expr(e: &Expr, out: &mut HashSet<Name>) {
@@ -363,23 +359,4 @@ fn named(nodes: &[IRNode], out: &mut HashSet<Name>) {
     }
     given(nodes, out);
     top_exprs(nodes, &mut |e| expr(e, out));
-}
-
-/// Those of the program's 64-bit numbers that are globals (`eight`) named only for the whole number (see
-/// `wide_uses`), nowhere for their address: their symbols.
-fn whole(cg: &CodeGen, nodes: &[IRNode], all: &[Own], eight: &[u64]) -> Vec<Name> {
-    if eight.iter().all(|word| *word == 0) {
-        return Vec::new();
-    }
-    let asked: HashMap<Name, usize> = ones(eight).map(|i| (cg.globals[i].name, i)).collect();
-    let mut found: HashMap<usize, (usize, usize)> = HashMap::default();
-    let mut look = |body: &[IRNode]| {
-        let (all, whole) = wide_uses(body, true);
-        all.iter().filter_map(|(name, n)| Some((asked.get(name)?, n))).for_each(|(g, n)| found.entry(*g).or_default().0 += n);
-        whole.iter().filter_map(|(name, n)| Some((asked.get(name)?, n))).for_each(|(g, n)| found.entry(*g).or_default().1 += n);
-    };
-    // (only those that name one)
-    all.iter().filter(|own| own.bits.iter().zip(eight).any(|(a, b)| a & b != 0)).for_each(|own| look(own.body));
-    nodes.iter().filter(|n| !matches!(n, IRNode::Function { .. } | IRNode::VarDecl(_))).for_each(|n| look(std::slice::from_ref(n)));
-    found.into_iter().filter(|(_, (all, whole))| *whole > 0 && all == whole).map(|(g, _)| Name::from(&cg.globals[g].symbol)).collect()
 }

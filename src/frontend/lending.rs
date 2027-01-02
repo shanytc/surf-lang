@@ -29,13 +29,16 @@ fn param_var(func: &str, param: &str) -> String {
 /// has one); and the methods that only read `self`. `captured` is what each lambda captures (a
 /// parameter a lambda captures isn't lent).
 pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Name, Vec<Name>>) -> (HashMap<Name, Vec<bool>>, HashSet<Name>) {
-    let functions: HashMap<&str, (&[(Name, Type)], &[IRNode])> = nodes
+    type Function<'n> = (&'n str, (&'n [(Name, Type)], &'n [IRNode]));
+    let functions: Vec<Function> = nodes
         .iter()
         .filter_map(|n| match n {
             IRNode::Function { name, params, body, .. } => Some((name.as_str(), (&params[..], &body[..]))),
             _ => None,
         })
         .collect();
+    // (the methods among them)
+    let methods: HashMap<&str, &[IRNode]> = functions.iter().filter(|(_, (params, _))| params.first().is_some_and(|(p, _)| p == "self")).map(|(name, (_, body))| (*name, *body)).collect();
     // functions called with what other code was given, as it was: function values (and
     // lambdas), traits' default methods
     let mut forwarded: HashSet<Name> = crate::fast::parts(nodes, |part| {
@@ -64,15 +67,13 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Nam
     let captured: HashSet<Name> = captured.values().flatten().copied().collect();
 
     // the methods that only read `self` (each is assumed to, until it's seen not to)
-    let mut readers: HashSet<Name> =
-        functions.iter().filter(|(_, (params, _))| params.first().is_some_and(|(p, _)| p == "self")).map(|(name, _)| name.to_string()).map(Name::from).collect();
+    let mut readers: HashSet<Name> = methods.keys().map(|name| Name::from(*name)).collect();
     // (one without its body here: as it's known to be)
     readers.retain(|f| crate::incremental::stub_is("self readers", f) != Some(false));
-    let ready = |f: &str| functions.get(f).and_then(|(_, body)| crate::ready::left_out(f, body));
-    readers.retain(|f| ready(f).is_none_or(|ready| ready.reads_self()));
+    readers.retain(|f| crate::ready::left_out(f, methods[f.as_str()]).is_none_or(|ready| ready.reads_self()));
     loop {
         let check = Check { types, defs, readers: &readers };
-        let changing: Vec<Name> = readers.iter().filter(|f| !check.stmts(functions[f.as_str()].1, &param_var(f, "self"))).cloned().collect();
+        let changing: Vec<Name> = readers.iter().filter(|f| !check.stmts(methods[f.as_str()], &param_var(f, "self"))).cloned().collect();
         if changing.is_empty() {
             break;
         }
@@ -84,7 +85,7 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Nam
     let check = Check { types, defs, readers: &readers };
     let mut lends = HashMap::default();
     for (name, (params, body)) in &functions {
-        if let Some(ready) = ready(name) {
+        if let Some(ready) = crate::ready::left_out(name, body) {
             if let Some(mut lent) = ready.lent() {
                 lent.resize(params.len(), false);
                 lends.insert(Name::from(*name), lent);

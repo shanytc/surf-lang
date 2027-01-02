@@ -58,17 +58,19 @@ pub fn split(nodes: &mut Vec<IRNode>, functions: &mut Functions, defs: &mut Defs
     // the whole program's, where every use of them allows it
     let own: Vec<usize> = (0..nodes.len()).filter(|i| written(&nodes[*i])).collect();
     let mut structs = Vec::new();
-    for i in &own {
-        let found = match &nodes[*i] {
+    let (all, known) = (&*nodes, &*defs);
+    let found = crate::fast::parts(&own, |part| {
+        let found = part.iter().flat_map(|i| match &all[*i] {
             IRNode::Function { params, body, .. } => {
-                let mut found = listed(body, defs);
-                found.extend(params.iter().filter_map(|(_, ty)| plain_element(ty, defs)));
+                let mut found = listed(body, known);
+                found.extend(params.iter().filter_map(|(_, ty)| plain_element(ty, known)));
                 found
             }
-            other => listed(std::slice::from_ref(other), defs),
-        };
-        found.into_iter().for_each(|f| if !structs.contains(&f) { structs.push(f) });
-    }
+            other => listed(std::slice::from_ref(other), known),
+        });
+        found.collect::<Vec<Name>>()
+    });
+    found.into_iter().flatten().for_each(|f| if !structs.contains(&f) { structs.push(f) });
     if structs.is_empty() {
         crate::incremental::settle_whole("lists in two parts", false);
         return;
@@ -773,7 +775,8 @@ impl Renamed {
         match e {
             Expr::Variable(v) => self.name(v),
             Expr::Call { name, .. } => self.name(name),
-            Expr::Sizeof(ty) | Expr::Cast { ty, .. } | Expr::ArrayLit { elem: Some(ty), .. } => self.ty(ty),
+            Expr::Sizeof(ty) | Expr::Cast { ty, .. } => self.ty(ty),
+            Expr::ArrayLit { elem: Some(ty), .. } => self.ty(ty),
             Expr::StructLit { name: Some(name), .. } => {
                 if *name == self.old {
                     *name = self.new.clone();
@@ -949,10 +952,10 @@ impl Split<'_> {
             }
             IRNode::Eval(Expr::Method { receiver, method, args }) if matches!(&*receiver, Expr::Variable(v) if lists.lists.contains(v)) => {
                 let Expr::Variable(list) = &*receiver else { unreachable!("a list's variable") };
-                let on = |hot: bool, args: Vec<Expr>| IRNode::Eval(Expr::Method { receiver: Part::new(Expr::Variable(part_name(list, hot).into())), method: method.clone(), args });
+                let on = |hot: bool, args: Vec<Expr>| IRNode::Eval(Expr::Method { receiver: Part::new(Expr::Variable(part_name(list, hot).into())), method: method.clone(), args: args.into() });
                 let Some(Expr::StructLit { fields, at, .. }) = args.first() else {
-                    out.push(on(true, args.clone()));
-                    out.push(on(false, args));
+                    out.push(on(true, args.clone().into()));
+                    out.push(on(false, args.into()));
                     return;
                 };
                 // (each value worked out in the order written, where it could matter)

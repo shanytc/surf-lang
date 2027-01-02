@@ -351,7 +351,7 @@ pub fn list_spellings(mut tokens: Vec<Tok>, theirs: bool) -> (Vec<Tok>, bool) {
         rest = more;
     }
     parts.push(std::sync::Mutex::new(rest));
-    let next = std::sync::atomic::AtomicUsize::new(0);
+    let next = crate::fast::next();
     let made = crate::fast::abreast(threads, |_| {
         let mut made = Vec::new();
         loop {
@@ -369,7 +369,7 @@ pub fn list_spellings(mut tokens: Vec<Tok>, theirs: bool) -> (Vec<Tok>, bool) {
         // (those parts that have what that looks for)
         let looked_for = |own: &[Tok]| own.iter().any(|t| matches!(word(Some(t)), Some("List" | "append")));
         let parts: Vec<std::sync::Mutex<&mut Vec<Tok>>> = made.iter_mut().map(|(_, own, _)| std::sync::Mutex::new(own)).collect();
-        let next = std::sync::atomic::AtomicUsize::new(0);
+        let next = crate::fast::next();
         crate::fast::abreast(threads, |_| {
             while let Some(part) = parts.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
                 let mut own = part.lock().unwrap();

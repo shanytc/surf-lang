@@ -8,8 +8,10 @@ use std::sync::OnceLock;
 
 mod piece;
 mod room;
+mod rows;
 pub use piece::{Piece, Placed, assemble_pieces, piece};
 pub use room::assemble_in_room;
+pub use rows::{At, LABEL, NO, Opd, Other, Row, Rows, first, kind, word};
 
 /// The object for assembly `text`, or what in it isn't known here.
 pub fn assemble(text: &str) -> Result<Vec<u8>, String> {
@@ -25,13 +27,13 @@ pub fn assemble_like<'t>(text: &'t str, like: Option<&'t [u8]>) -> Result<Vec<u8
 
 // ---- operands ----
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Reg {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reg {
     /// 1, 2, 4 or 8 bytes; 16 for an xmm register, 32 for a ymm one
-    size: u8,
-    n: u8,
+    pub size: u8,
+    pub n: u8,
     /// `sil`, `dil`, `bpl`, `spl`: with a REX prefix only (without one it's `dh`...)
-    rex: bool,
+    pub rex: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1324,6 +1326,7 @@ impl<'t> Assembler<'t> {
         // (a few needn't be, once what aligns the code around them has settled: each is made short again if
         // all the short ones still reach)
         let mut tries = 1_000_000 / self.points.len().max(1);
+        let mut before = before_each(&self.points, &places, length, ahead);
         for i in 0..self.points.len() {
             let What::Jump(cond, symbol, true) = self.points[i].what else { continue };
             let Where::Point(target) = to[symbol as usize] else { continue };
@@ -1337,14 +1340,11 @@ impl<'t> Assembler<'t> {
             }
             tries -= 1;
             self.points[i].what = What::Jump(cond, symbol, false);
-            let shorter = lay(&self.points, &mut places, ahead);
-            if (0..self.points.len()).all(|k| reaches(&self.points, &places, &to, k)) {
-                length = shorter;
-            } else {
+            if !shortened(&self.points, &mut places, &mut before, &to, i, ahead.0) {
                 self.points[i].what = What::Jump(cond, symbol, true);
-                lay(&self.points, &mut places, ahead);
             }
         }
+        length = before[self.points.len()];
         Ok((places, length + self.code.len() as u32))
     }
 
@@ -1425,9 +1425,6 @@ impl<'t> Assembler<'t> {
         // (IMAGE_REL_AMD64_ADDR64)
         let addresses: Vec<(u32, u32, u16)> = self.data_fixups.iter().map(|f| (f.at, f.symbol, 1)).collect();
         addresses.iter().for_each(|(_, symbol, _)| used[*symbol as usize] = true);
-        if relocations.len() >= 0xffff || addresses.len() >= 0xffff {
-            return Err("more addresses than an object's section says how many of".to_string());
-        }
 
         // the symbols other objects see, and those the addresses are of
         let mut names: Vec<u8> = Vec::new();
@@ -1477,7 +1474,10 @@ impl<'t> Assembler<'t> {
         ];
         let sections = &sections[..if self.fixed.is_empty() { 3 } else { 4 }];
         let headers = 20 + 40 * sections.len();
-        let size: usize = sections.iter().map(|(_, bytes, _, places, _)| bytes.len() + 10 * places.len()).sum();
+        // (IMAGE_SCN_LNK_NRELOC_OVFL: with more addresses than two bytes can say, how many there are is in an entry of its own
+        // before them, that counts itself)
+        let many = |places: &[(u32, u32, u16)]| places.len() >= 0xffff;
+        let size: usize = sections.iter().map(|(_, bytes, _, places, _)| bytes.len() + 10 * (places.len() + usize::from(many(places)))).sum();
         let mut out: Vec<u8> = Vec::with_capacity(headers + size + table.len() + names.len() + 4);
         out.extend(0x8664u16.to_le_bytes());
         out.extend((sections.len() as u16).to_le_bytes());
@@ -1490,13 +1490,18 @@ impl<'t> Assembler<'t> {
             out.extend(*name);
             let start = if bytes.is_empty() { 0 } else { at };
             let list = if places.is_empty() { 0 } else { at + bytes.len() };
-            for v in [0, 0, *length, start as u32, list as u32, 0, places.len() as u32, *flags] {
+            let (listed, flags) = if many(places) { (0xffff, *flags | 0x0100_0000) } else { (places.len() as u32, *flags) };
+            for v in [0, 0, *length, start as u32, list as u32, 0, listed, flags] {
                 out.extend(v.to_le_bytes());
             }
-            at += bytes.len() + 10 * places.len();
+            at += bytes.len() + 10 * (places.len() + usize::from(many(places)));
         }
         for (_, bytes, _, places, _) in sections {
             out.extend(*bytes);
+            if many(places) {
+                out.extend((places.len() as u32 + 1).to_le_bytes());
+                out.extend([0; 6]);
+            }
             for (at, symbol, kind) in *places {
                 out.extend(at.to_le_bytes());
                 out.extend(numbers[*symbol as usize].to_le_bytes());
@@ -1514,22 +1519,82 @@ impl<'t> Assembler<'t> {
 /// (`from`: where the code is; `start`: how many bytes come first.)
 fn lay(points: &[Point], places: &mut [u32], (from, start): (u32, u32)) -> u32 {
     let mut more = start;
-    for (i, (point, place)) in points.iter().zip(places).enumerate() {
-        *place = point.at + more;
-        more += match point.what {
-            What::Label => 0,
-            What::Room(first, last) => {
-                let size = |points: &[Point]| points[points.len() - 1].at - points[0].at + points[..points.len() - 1].iter().map(|p| if let What::Jump(cond, _, long) = p.what { jump_size(cond, long) } else { 0 }).sum::<u32>();
-                let (first, last) = (i + first as usize, i + last as usize);
-                let by = room::moved(from + *place + size(&points[i..=first]), size(&points[first..=last]));
-                *place += by;
-                by
-            }
-            What::Align(n) => place.next_multiple_of(n) - *place,
-            What::Jump(cond, _, long) => jump_size(cond, long),
-        };
+    for (i, place) in places.iter_mut().enumerate() {
+        (*place, more) = laid(points, i, more, from);
     }
     more
+}
+
+/// Where point `i` is, if the jumps and what aligns the code before it add `more` bytes, and how many they are with its own.
+fn laid(points: &[Point], i: usize, more: u32, from: u32) -> (u32, u32) {
+    let point = &points[i];
+    let place = point.at + more;
+    let adds = match point.what {
+        What::Label => 0,
+        What::Room(first, last) => {
+            let size = |points: &[Point]| points[points.len() - 1].at - points[0].at + points[..points.len() - 1].iter().map(|p| if let What::Jump(cond, _, long) = p.what { jump_size(cond, long) } else { 0 }).sum::<u32>();
+            let (first, last) = (i + first as usize, i + last as usize);
+            let by = room::moved(from + place + size(&points[i..=first]), size(&points[first..=last]));
+            return (place + by, more + by);
+        }
+        What::Align(n) => place.next_multiple_of(n) - place,
+        What::Jump(cond, _, long) => jump_size(cond, long),
+    };
+    (place, more + adds)
+}
+
+/// How many bytes the jumps and what aligns the code add to it before each of `points`, as `lay` put them in `places`; and, last,
+/// `length`, how many they all do.
+fn before_each(points: &[Point], places: &[u32], length: u32, (_, start): (u32, u32)) -> Vec<u32> {
+    let mut before = Vec::with_capacity(points.len() + 1);
+    let mut more = start;
+    for (point, place) in points.iter().zip(places) {
+        before.push(more);
+        // (what a loop kept in a line is moved by is in its place already)
+        more = match point.what {
+            What::Label => more,
+            What::Room(..) => place - point.at,
+            What::Align(n) => more + place.next_multiple_of(n) - place,
+            What::Jump(cond, _, long) => more + jump_size(cond, long),
+        };
+    }
+    debug_assert_eq!(more, length);
+    before.push(more);
+    before
+}
+
+/// Lay the code again now that jump `i` is a short one, as `lay` would, if it and all the others that are still reach where they go;
+/// else `places` and `before` (see `before_each`) are left as they were. Only from there to where nothing has moved any more, mostly
+/// what's aligned next: each of a program's jumps is tried, and there are thousands.
+fn shortened(points: &[Point], places: &mut [u32], before: &mut [u32], to: &[Where], i: usize, from: u32) -> bool {
+    // (the last thing that aligns the code before it goes by how long a loop it's in is, maybe)
+    let aligned = points[..i].iter().rposition(|p| matches!(p.what, What::Room(..) | What::Align(_)));
+    let start = aligned.filter(|k| matches!(points[*k].what, What::Room(_, last) if k + last as usize > i)).unwrap_or(i);
+    let mut was: Vec<(u32, u32)> = Vec::new();
+    let mut more = before[start];
+    let mut end = start;
+    while end < points.len() && (end <= i || before[end] != more) {
+        was.push((places[end], before[end]));
+        before[end] = more;
+        (places[end], more) = laid(points, end, more, from);
+        end += 1;
+    }
+    let length = before[points.len()];
+    if end == points.len() {
+        before[end] = more;
+    }
+    // (those that go there or come from there: a short one is no further off than a short jump reaches, as it was)
+    let far = 130;
+    let first = points[..start].iter().enumerate().rev().take_while(|(k, _)| places[*k] + far >= was[0].0).last().map_or(start, |(k, _)| k);
+    let last = was[was.len() - 1].0 + far;
+    let all = (first..end).chain((end..points.len()).take_while(|k| places[*k] <= last)).all(|k| reaches(points, places, to, k));
+    if !all {
+        for (k, (place, more)) in (start..end).zip(was) {
+            (places[k], before[k]) = (place, more);
+        }
+        before[points.len()] = length;
+    }
+    all
 }
 
 /// Whether point `i` isn't a short jump to somewhere too far for one.

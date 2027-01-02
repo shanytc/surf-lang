@@ -299,7 +299,7 @@ impl Row<'_> {
         if list.bare
             && let Some(at) = nodes.iter().position(|n| matches!(n, IRNode::VarDecl(locals) if locals.iter().any(|l| l.name == list.name)))
         {
-            let new = Expr::ArrayLit { elems: Vec::new(), len: 0, repeat: false, elem: None, at: 0 };
+            let new = Expr::ArrayLit { elems: Vec::new().into(), len: 0, repeat: false, elem: None, at: 0 };
             nodes.insert(at + 1, IRNode::Assign { name: list.name.clone(), value: new });
         }
         for n in nodes {
@@ -363,7 +363,7 @@ impl Row<'_> {
                 Expr::Bounds { index, at } => ("at_index", vec![(**index).clone(), Expr::Literal(Literal::String(at.clone()))]),
                 index => ("get", vec![index.clone()]),
             };
-            *e = Expr::Method { receiver: Part::new(list()), method: method.into(), args };
+            *e = Expr::Method { receiver: Part::new(list()), method: method.into(), args: args.into() };
             if let Expr::Method { args, .. } = e {
                 self.expr(&mut args[0]);
             }

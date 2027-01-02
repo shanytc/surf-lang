@@ -14,6 +14,7 @@ use crate::frontend::names::Name;
 use super::ast::Part;
 use super::list_loops::{assigned, param};
 use super::optimize::children;
+use super::within::{LOOP, Within};
 use super::{Expr, IRNode, Literal, Local, Token, Type};
 use crate::fast::{HashMap, HashSet};
 use crate::shared::VAR_NAME_EXTENSION;
@@ -27,10 +28,11 @@ pub fn is_start(name: &str) -> bool {
 }
 
 /// The counts of the program `nodes`, lowered, kept as the places they began at.
-pub fn streaks(nodes: &mut [IRNode]) {
-    crate::fast::parts_mut(nodes, |part| {
+pub fn streaks(nodes: &mut [IRNode], within: &Within) {
+    // (nothing's kept but what a loop counts)
+    within.each(nodes, LOOP, |part| {
         for node in part {
-            if let IRNode::Function { name, params, body, .. } = node
+            if let IRNode::Function { name, params, body, .. } = &mut **node
                 && !name.starts_with("__sf_")
             {
                 let mut given = Given::default();

@@ -318,7 +318,7 @@ fn send(f: &mut Func, head: B, outside: &[B], b: B, at: usize, mark: Ins, way: W
 /// Those of `spilled`, values that found no register, that are the loop's and not the scout's: each is written to the
 /// frame where the scout's code is entered, read from there in it, and read back where it's left, so the loop has it in a
 /// register. Whether there were any (`live`: what's needed at the end of each block).
-pub(super) fn put_aside(f: &mut Func, live: &[Bits], spilled: &[V]) -> bool {
+pub(super) fn put_aside(f: &mut Func, live: &Live, spilled: &[V]) -> bool {
     let mut any = false;
     for n in 0..f.scouts.len() {
         let (entry, mut own) = f.scouts[n].clone();
@@ -333,7 +333,7 @@ pub(super) fn put_aside(f: &mut Func, live: &[Bits], spilled: &[V]) -> bool {
         let aside: Vec<V> = spilled
             .iter()
             .copied()
-            .filter(|v| !f.float[*v] && !f.unspillable[*v] && leaves.iter().any(|(b, _)| has(&live[*b], *v)))
+            .filter(|v| !f.float[*v] && !f.unspillable[*v] && leaves.iter().any(|(b, _)| live.has(*b, *v)))
             .filter(|v| !own.iter().any(|b| f.blocks[*b].ins.iter().any(|x| x.writes(*v))))
             .collect();
         if aside.is_empty() || leaves.is_empty() {

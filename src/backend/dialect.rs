@@ -38,17 +38,21 @@ pub struct Dialect {
 
 /// The name of function `name` in assembly, after what all begin with (see `Dialect::function_symbol`).
 pub fn plain_name(name: &str) -> String {
-    name
-        .chars()
-        .map(|c| match c {
-            '<' => "_of_".to_string(),
-            '>' => "_".to_string(),
-            '*' => "ptr_".to_string(),
-            crate::frontend::clib::OWN => String::new(),
-            '[' | ']' | ';' | ' ' | ',' | '(' | ')' | '-' => "_".to_string(),
-            c => c.to_string(),
-        })
-        .collect()
+    // (most are as they are)
+    if name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return name.to_string();
+    }
+    let mut plain = String::with_capacity(name.len() + 16);
+    for c in name.chars() {
+        match c {
+            '<' => plain.push_str("_of_"),
+            '>' | '[' | ']' | ';' | ' ' | ',' | '(' | ')' | '-' => plain.push('_'),
+            '*' => plain.push_str("ptr_"),
+            crate::frontend::clib::OWN => {}
+            c => plain.push(c),
+        }
+    }
+    plain
 }
 
 impl Dialect {
@@ -311,14 +315,19 @@ impl Dialect {
             Syntax::Fasm => format!("align {start}\n"),
         };
         // (short lines: MASM limits their length)
+        text.reserve(symbol.len() + 2 + 5 * all.len() + 9 * (all.len() / 16 + 1));
         for (i, line) in all.chunks(16).enumerate() {
-            let values: Vec<String> = line.iter().map(u8::to_string).collect();
-            let label = match (i, self.syntax) {
-                (0, Syntax::Nasm) => format!("{symbol}: "),
-                (0, _) => format!("{symbol} "),
-                _ => "    ".to_string(),
-            };
-            text.push_str(&format!("{label}db {}\n", values.join(", ")));
+            text.push_str(if i == 0 { symbol } else { "   " });
+            text.push_str(if i == 0 && self.syntax == Syntax::Nasm { ": db " } else { " db " });
+            for (i, byte) in line.iter().enumerate() {
+                text.push_str(if i == 0 { "" } else { ", " });
+                for (least, by) in [(100, 100), (10, 10), (0, 1)] {
+                    if *byte >= least {
+                        text.push(char::from(b'0' + byte / by % 10));
+                    }
+                }
+            }
+            text.push('\n');
         }
         text
     }

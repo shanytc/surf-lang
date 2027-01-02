@@ -84,13 +84,16 @@ pub fn leave_never_run(program: &mut [IRNode]) -> Vec<IRNode> {
             }
         }
     }
-    let mut left = Vec::new();
-    for node in program {
-        if let IRNode::Function { body, .. } = node {
-            within(body, &mut left);
+    let left = crate::fast::parts_mut(program, |part| {
+        let mut left = Vec::new();
+        for node in part {
+            if let IRNode::Function { body, .. } = node {
+                within(body, &mut left);
+            }
         }
-    }
-    left
+        left
+    });
+    left.into_iter().flatten().collect()
 }
 
 /// Leave out the bodies of the methods of the libraries' structs that nothing in `program`, as it was read, comes to call:

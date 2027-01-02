@@ -92,6 +92,15 @@ struct Global {
     at: u32,
 }
 
+/// What a variable of the file's starts with, where that's long: `{...}`, read once all that's declared in the file is known.
+struct Table {
+    /// which of the file's
+    global: usize,
+    ty: Ty,
+    start: usize,
+    pack: i64,
+}
+
 /// What a `break` is out of: a loop, or a `switch` (whose end is a label).
 enum Target {
     Loop(u32),
@@ -110,6 +119,8 @@ struct Made {
 struct Reader<'a> {
     words: &'a Words,
     toks: &'a [Tok],
+    /// (in the whole file's: see `braces`)
+    braces: Vec<u32>,
     i: usize,
     types: Types<'a>,
     /// the file's, for a function's
@@ -133,6 +144,7 @@ struct Reader<'a> {
 
     // ---- the file's ----
     bodies: Vec<Body>,
+    tables: Vec<Table>,
     /// the functions written in the file
     own: HashSet<u32>,
     /// those to be called, never put in place of their calls (`__attribute__((noinline))`), and whether the declaration being read says so
@@ -210,6 +222,7 @@ impl<'a> Reader<'a> {
         Reader {
             words,
             toks,
+            braces: Vec::new(),
             i: 0,
             types,
             file,
@@ -229,6 +242,7 @@ impl<'a> Reader<'a> {
             pack: 0,
             vector: None,
             bodies: Vec::new(),
+            tables: Vec::new(),
             own: HashSet::default(),
             apart: HashSet::default(),
             says_apart: false,
@@ -693,8 +707,8 @@ fn told(pp: &Preprocessor, problems: Vec<Problem>) -> CompileError {
     let mut starts: HashMap<usize, usize> = HashMap::default();
     let mut end = 0;
     for p in &problems {
-        let f = pp.file_at(p.at);
-        let file = &pp.files[f];
+        let f = pp.known.file_at(p.at);
+        let file = &pp.known.files[f];
         let start = *starts.entry(f).or_insert_with(|| {
             let text = String::from_utf8_lossy(file.text);
             sources.add(&file.name, &text);
@@ -772,7 +786,9 @@ pub fn read(name: &str, path: &Path, text: &str, o: &Options) -> Result<Program,
             program.add(own);
         }
     }
+    crate::fast::done("C: with what's Surf's own");
     program.leave_unreached();
+    crate::fast::done("C: what's reached found");
     Ok(program)
 }
 
@@ -792,16 +808,20 @@ fn read_file(name: &str, path: &Path, text: &str, o: &Options) -> Result<(Progra
     }
     let end = pp.out.last().map_or(0, |t| t.at);
     pp.out.push(Tok { at: end, v: 0, k: K::End, flags: 0 });
-    program(&pp, library, o).map_err(|mut problems| {
+    let made = program(&pp, library, o).map_err(|mut problems| {
         problems.sort_by_key(|p| p.at);
         problems.truncate(MOST_PROBLEMS);
         told(&pp, problems)
-    })
+    });
+    let words: Vec<Arc<Vec<Tok>>> = pp.known.files.drain(..).map(|f| f.toks).collect();
+    crate::fast::given_back((words, std::mem::take(&mut pp.out)));
+    crate::fast::left(pp);
+    made
 }
 
 /// `bodies` without those of Surf's own headers that nothing in the program names.
 fn named_bodies(pp: &Preprocessor, bodies: Vec<Body>) -> Vec<Body> {
-    let ours: Vec<bool> = bodies.iter().map(|b| pp.files[pp.file_at(b.at)].name.starts_with('<')).collect();
+    let ours: Vec<bool> = bodies.iter().map(|b| pp.known.files[pp.known.file_at(b.at)].name.starts_with('<')).collect();
     if !ours.contains(&true) {
         return bodies;
     }
@@ -823,17 +843,39 @@ fn named_bodies(pp: &Preprocessor, bodies: Vec<Body>) -> Vec<Body> {
             }
         }
     };
+    // (the program itself first, by several threads)
+    let mut rest: Vec<&[Tok]> = Vec::new();
     for (i, b) in bodies.iter().enumerate() {
         if ours[i] {
-            look(&pp.out[from..b.start], &mut todo, &mut named);
+            rest.push(&pp.out[from..b.start]);
             from = b.end;
         }
     }
-    look(&pp.out[from..], &mut todo, &mut named);
+    rest.push(&pp.out[from..]);
+    for part in rest {
+        let found = crate::fast::parts_of(part, 1 << 14, |some| {
+            let (mut todo, mut named) = (Vec::new(), vec![false; bodies.len()]);
+            look(some, &mut todo, &mut named);
+            todo
+        });
+        todo.extend(found.into_iter().flatten().filter(|i| !std::mem::replace(&mut named[*i], true)));
+    }
     while let Some(i) = todo.pop() {
         look(&pp.out[bodies[i].start..bodies[i].end], &mut todo, &mut named);
     }
     bodies.into_iter().enumerate().filter(|(i, _)| !ours[*i] || named[*i]).map(|(_, b)| b).collect()
+}
+
+/// Where the `{` and `}` among `toks` are: a function's body is gone over by them alone.
+fn braces(toks: &[Tok]) -> Vec<u32> {
+    let pieces = crate::fast::threads(toks.len(), 1 << 15);
+    let each = toks.len().div_ceil(pieces);
+    let found = crate::fast::abreast(pieces, |k| {
+        let first = (k * each).min(toks.len());
+        let some = toks[first..(first + each).min(toks.len())].iter().enumerate();
+        some.filter(|(_, t)| t.is(P::LBrace) || t.is(P::RBrace)).map(|(i, _)| (first + i) as u32).collect::<Vec<u32>>()
+    });
+    found.concat()
 }
 
 /// The program the tokens of `pp` are, and whether it needs `prints`' functions.
@@ -845,6 +887,7 @@ fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, u8)
         file.own.extend(pp.out.iter().filter(|t| t.k == K::Ident && o.own.iter().any(|name| name == pp.words.text(t.v))).map(|t| t.v));
     }
     file.library = library;
+    file.braces = braces(&pp.out);
     while file.tok().k != K::End && problems.len() < MOST_PROBLEMS {
         let start = file.i;
         if let Err(p) = file.declaration() {
@@ -864,16 +907,36 @@ fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, u8)
         return Err(problems);
     }
     let bodies = named_bodies(pp, std::mem::take(&mut file.bodies));
+    let tables = std::mem::take(&mut file.tables);
     let file = file;
-    // (each thread has the next ones: a big function takes as long as many small ones)
-    let next = std::sync::atomic::AtomicUsize::new(0);
+    // (the long tables first, a few at a time)
+    let next_table = crate::fast::next();
+    // (each thread has the next ones: a big function takes as long as many small ones, and those are begun first)
+    let next = crate::fast::next();
     let tokens: usize = bodies.iter().map(|b| b.end - b.start).sum();
+    let mut order: Vec<usize> = (0..bodies.len()).collect();
+    order.sort_by_key(|i| {
+        let long = bodies[*i].end - bodies[*i].start;
+        std::cmp::Reverse(if long > tokens / 64 { long } else { 0 })
+    });
+    if tokens > 100_000 {
+        crate::fast::weighed(bodies.len(), tokens);
+    }
     let read = crate::fast::abreast(crate::fast::threads(tokens, 4000).min(bodies.len().max(1)), |_| {
         let mut r = Reader::within_file(&file);
         let (mut made, mut wrong) = (Vec::new(), Vec::new());
+        let mut values = Vec::new();
+        while let first = next_table.fetch_add(4, std::sync::atomic::Ordering::Relaxed)
+            && first < tables.len()
+        {
+            for (i, table) in tables.iter().enumerate().skip(first).take(4) {
+                values.push((i, r.table(table).ok()));
+            }
+        }
+        r.out.clear();
         loop {
-            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let Some(b) = bodies.get(i) else { break };
+            let Some(&i) = order.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) else { break };
+            let b = &bodies[i];
             match r.body(b) {
                 Ok(f) => made.push((i, f)),
                 Err(p) => wrong.push(*p),
@@ -889,18 +952,26 @@ fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, u8)
             let (at, elsewhere) = (g.at, g.elsewhere);
             found.push((r.finished(g), elsewhere, at));
         }
-        (made, wrong, found, std::mem::take(&mut r.texts), std::mem::take(&mut r.outside), std::mem::take(&mut r.doubles), r.formatter, std::mem::take(&mut r.entries), std::mem::take(&mut r.sorted))
+        (made, values, wrong, found, std::mem::take(&mut r.texts), std::mem::take(&mut r.outside), std::mem::take(&mut r.doubles), r.formatter, std::mem::take(&mut r.entries), std::mem::take(&mut r.sorted))
     });
     crate::fast::done("C: functions read");
     let mut file = file;
     let mut made: Vec<Option<Made>> = bodies.iter().map(|_| None).collect();
     let mut globals: Vec<(Local, bool, u32)> = Vec::new();
-    for (functions, wrong, found, texts, outside, doubles, formatter, entries, sorted) in read {
+    let mut again: Vec<usize> = Vec::new();
+    for (functions, values, wrong, found, texts, outside, doubles, formatter, entries, sorted) in read {
         file.sorted.extend(sorted);
         file.formatter |= formatter;
         file.entries.extend(entries);
         file.doubles.extend(doubles);
         functions.into_iter().for_each(|(i, f)| made[i] = Some(f));
+        for (i, value) in values {
+            let global = &mut file.globals[tables[i].global];
+            match value {
+                Some((bytes, places)) => (global.bytes, global.places) = (Some(bytes), places),
+                None => again.push(i),
+            }
+        }
         problems.extend(wrong);
         globals.extend(found);
         file.texts.extend(texts);
@@ -910,6 +981,13 @@ fn program(pp: &Preprocessor, library: u32, o: &Options) -> Result<(Program, u8)
     }
     if !problems.is_empty() {
         return Err(problems);
+    }
+    // (one that has others' values in it, or something wrong)
+    again.sort_unstable();
+    file.tables = tables.into_iter().enumerate().filter(|(i, _)| again.binary_search(i).is_ok()).map(|(_, table)| table).collect();
+    while let Some(table) = file.tables.first() {
+        let name = file.globals[table.global].name;
+        file.table_of(name).map_err(|p| vec![*p])?;
     }
     for g in std::mem::take(&mut file.globals) {
         let (at, elsewhere) = (g.at, g.elsewhere);
@@ -1048,43 +1126,75 @@ impl Program {
     /// Leaves out the functions and variables that nothing `main` comes to names, and has `main` name the functions
     /// whose addresses the variables left start with: that's where the steps from here on look for them.
     fn leave_unreached(&mut self) {
-        let mut functions: HashMap<Name, usize> = HashMap::default();
-        let mut variables: HashMap<Name, &Local> = HashMap::default();
+        // (each has a number: a function's its place, a variable's one after those, in `variables`)
+        let mut numbers: HashMap<Name, usize> = HashMap::default();
+        let mut variables: Vec<&Local> = Vec::new();
+        numbers.reserve(self.nodes.len());
         for (i, n) in self.nodes.iter().enumerate() {
             match n {
-                IRNode::Function { name, .. } => _ = functions.insert(*name, i),
-                IRNode::VarDecl(vars) => variables.extend(vars.iter().map(|v| (v.name, v))),
+                IRNode::Function { name, .. } => _ = numbers.insert(*name, i),
+                IRNode::VarDecl(vars) => variables.extend(vars),
                 _ => {}
             }
         }
-        if !functions.contains_key("main") {
-            return;
+        let first = self.nodes.len();
+        numbers.reserve(variables.len());
+        for (i, v) in variables.iter().enumerate() {
+            let number = numbers.entry(v.name).or_insert(first + i);
+            if *number >= first {
+                *number = first + i;
+            }
         }
-        let mut reached: HashSet<Name> = HashSet::from_iter(["main".into()]);
-        let mut in_data: Vec<Name> = Vec::new();
-        let mut todo: Vec<Name> = vec!["main".into()];
-        while let Some(name) = todo.pop() {
-            if let Some(i) = functions.get(&name) {
-                let IRNode::Function { body, .. } = &self.nodes[*i] else { continue };
+        let Some(main) = numbers.get("main").copied().filter(|i| *i < first) else { return };
+        // (and what it says something of that isn't here, after those)
+        let mut count = first + variables.len();
+        for name in self.functions.iter().map(|(name, ..)| *name).chain(self.outside.iter().map(|(name, _)| *name)) {
+            numbers.entry(name).or_insert_with(|| {
+                count += 1;
+                count - 1
+            });
+        }
+        // (what each function names, once each, in the order it does)
+        let named = |n: &IRNode, seen: &mut HashSet<Name>| {
+            let mut all: Vec<u32> = Vec::new();
+            if let IRNode::Function { body, .. } = n {
+                seen.clear();
                 super::optimize::names(body, &mut |name| {
-                    if reached.insert(*name) {
-                        todo.push(*name);
+                    if seen.insert(*name) {
+                        all.extend(numbers.get(name).map(|number| *number as u32));
                     }
                 });
-            } else if let Some(Local { data: Some(Data::Addresses(at)), .. }) = variables.get(&name) {
+            }
+            all
+        };
+        let named = crate::fast::parts(&self.nodes, |part| {
+            let mut seen = HashSet::default();
+            part.iter().map(|n| named(n, &mut seen)).collect::<Vec<Vec<u32>>>()
+        });
+        let named: Vec<&Vec<u32>> = named.iter().flatten().collect();
+        let mut reached = vec![false; count];
+        let (mut in_data, mut there): (Vec<Name>, HashSet<Name>) = Default::default();
+        let mut todo: Vec<usize> = vec![main];
+        reached[main] = true;
+        while let Some(i) = todo.pop() {
+            if i < first {
+                todo.extend(named[i].iter().map(|n| *n as usize).filter(|n| !std::mem::replace(&mut reached[*n], true)));
+            } else if let Some(Local { data: Some(Data::Addresses(at)), .. }) = variables.get(i - first) {
                 for (name, _) in at {
-                    if functions.contains_key(name) && !in_data.contains(name) {
+                    let Some(n) = numbers.get(name).copied() else { continue };
+                    if n < first && there.insert(*name) {
                         in_data.push(*name);
                     }
-                    if reached.insert(*name) {
-                        todo.push(*name);
+                    if !std::mem::replace(&mut reached[n], true) {
+                        todo.push(n);
                     }
                 }
             }
         }
+        let is_reached = |name: &Name| numbers.get(name).is_some_and(|n| reached[*n]);
         for n in &mut self.nodes {
             match n {
-                IRNode::VarDecl(vars) => vars.retain(|v| reached.contains(&v.name)),
+                IRNode::VarDecl(vars) => vars.retain(|v| is_reached(&v.name)),
                 IRNode::Function { name, body, .. } if name == "main" => {
                     let named = in_data.iter().map(|f| IRNode::Eval(super::Expr::Call { name: super::lower::FN_ADDRESS.into(), args: vec![super::Expr::Literal(super::Literal::String(*f))] }));
                     body.splice(0..0, named);
@@ -1092,9 +1202,9 @@ impl Program {
                 _ => {}
             }
         }
-        self.nodes.retain(|n| !matches!(n, IRNode::Function { name, .. } if !reached.contains(name)));
-        self.functions.retain(|(name, ..)| reached.contains(name));
-        self.outside.retain(|(name, _)| reached.contains(name));
+        self.nodes.retain(|n| !matches!(n, IRNode::Function { name, .. } if !is_reached(name)));
+        self.functions.retain(|(name, ..)| is_reached(name));
+        self.outside.retain(|(name, _)| is_reached(name));
     }
 
     /// Whether it's too big for what's made ahead of Surf's runtime (see `lower::is_big`).

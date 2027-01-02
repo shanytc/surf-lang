@@ -607,6 +607,21 @@ thread_local! {
     static OBJECTS: std::cell::RefCell<(bool, Option<Vec<Vec<u8>>>)> = const { std::cell::RefCell::new((false, None)) };
 }
 
+thread_local! {
+    static UNCUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A big program's own code goes in one object too, not in one for each thread to put together: for tests, which compare it with
+/// what's made of its assembly. (Each object starts where a cache line does, which is all that differs.)
+pub fn leave_uncut(whole: bool) {
+    UNCUT.set(whole);
+}
+
+/// Whether it does.
+pub(crate) fn is_uncut() -> bool {
+    UNCUT.get()
+}
+
 /// Whether the program made next on this thread may be made as objects (see `made_objects`), with no assembly.
 pub fn want_objects(wanted: bool) {
     OBJECTS.set((wanted, None));
@@ -682,6 +697,11 @@ fn write_program(exe: &Path, program: &[u8]) -> std::io::Result<()> {
         }
         _ => std::fs::write(exe, program),
     }
+}
+
+/// The bytes of the program made of `objects`, those of the program compiled last on this thread (for tests).
+pub fn program_of(objects: &[Vec<u8>], libs: &[String]) -> Result<Vec<u8>, String> {
+    linked(objects, crate::ready::linked().as_ref(), None, small_c(libs), Path::new("program.exe"))
 }
 
 /// The bytes of the program `exe` made of `objects`.

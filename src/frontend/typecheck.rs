@@ -297,7 +297,7 @@ pub(crate) fn errors(
                 rest = more;
             }
         }
-        let next = std::sync::atomic::AtomicUsize::new(0);
+        let next = crate::fast::next();
         let made = crate::fast::abreast(threads, |i| {
             let types = own[i].lock().unwrap().take().expect("one each");
             let checker = base_of.on(&types);
@@ -482,7 +482,7 @@ impl Checker<'_> {
                     && !matches!(place, Expr::Unary { op: Token::Star, expr } if self.written_pointer(expr).is_some()) =>
             {
                 let Expr::StructLit { at, .. } = &**value else { return None };
-                self.anonymous(&self.types.of(place), *at, *span)
+                self.anonymous(&self.types.of(place), *at as usize, *span)
             }
             // `s[i] = c`: a string never changes
             Check::IntoPlace { place: Expr::Unary { op: Token::Star, expr }, span, .. }
@@ -852,7 +852,7 @@ impl Checker<'_> {
     /// The error for `value` (at `span`) going where `expected` is needed, if it doesn't fit.
     fn mismatch(&self, expected: &Ty, value: &Expr, span: Span) -> Option<Diagnostic> {
         if let Expr::StructLit { name: None, at, .. } = value {
-            return self.anonymous(expected, *at, span);
+            return self.anonymous(expected, *at as usize, span);
         }
         // a tuple written out where one of as many values goes: each value where its own goes
         // (`(1, 2)` where a `(float, int)` does: see `maps::given`)
@@ -2688,6 +2688,9 @@ impl Checker<'_> {
                     .label(span, "a vector")
                     .help(format!("a comparison of vectors gives a mask: `{0}.any()` says whether any lane is set, `{0}.all()` whether every one is", parenthesized(&self.text(span))))),
             };
+        }
+        if ty.is_float() && op == Some(&Token::Tilde) {
+            return Some(Diagnostic::error("`~` works on ints, not floats").label(span, "this is a float").help("to drop the fraction, write `int(x)`"));
         }
         if ty == Ty::U128 && op == Some(&Token::Minus) {
             return Some(

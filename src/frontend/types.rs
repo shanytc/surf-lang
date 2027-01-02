@@ -293,7 +293,10 @@ impl Ty {
     pub fn resolved(&self) -> Ty {
         match self {
             Ty::Unknown => Ty::Int,
-            Ty::Ptr(t) => Ty::Ptr(kept(t.resolved())),
+            Ty::Ptr(t) => match t.resolved() {
+                same if same == **t => *self,
+                other => Ty::Ptr(kept(other)),
+            },
             t => t.clone(),
         }
     }
@@ -543,7 +546,9 @@ fn int_constant(e: &Expr, numbers: &HashMap<Name, i64>) -> Option<i64> {
         Expr::Unary { op: Token::Minus, expr } => int_constant(expr, numbers)?.checked_neg(),
         Expr::Variable(v) => numbers.get(v).copied(),
         Expr::Binary { left, op, right } => {
-            let (a, b) = (int_constant(left, numbers)?, int_constant(right, numbers)?);
+            // (the right one first: it's the short one in `a + b + c + ...`, and mostly no number)
+            let b = int_constant(right, numbers)?;
+            let a = int_constant(left, numbers)?;
             match op {
                 Token::Plus => a.checked_add(b),
                 Token::Minus => a.checked_sub(b),
@@ -600,6 +605,8 @@ pub struct Types {
     /// where functions are looked at on several threads (see `apart`): what `vars` and `fixed` say of the
     /// parameters and globals, which each thread sees and none changes
     outer: Option<Arc<Outer>>,
+    /// whether the variables are looked up there as another thread's, or what's known already (see `found`)
+    apart: bool,
     /// `auto` variables and their initial values
     autos: HashMap<Name, Expr>,
     changed: bool,
@@ -635,6 +642,9 @@ pub struct Types {
     /// the types of the parts of the expression being worked out, known already from looking at
     /// it as a vector (by where each part is: it's there for as long as they're kept)
     known: std::cell::RefCell<Vec<(usize, Ty)>>,
+    /// the same of each part of a long row of operators being lowered (see `keep_row`), and whether there is one
+    row: std::cell::RefCell<HashMap<usize, Ty>>,
+    in_row: std::cell::Cell<bool>,
     /// variables given a map written out (`HashMap::default()`, see `maps::LITERAL`) of no type
     /// written: of the type of what's put in them first (see `new_map`)
     new_maps: HashSet<Name>,
@@ -674,6 +684,20 @@ const LEAST: usize = 200;
 /// How many changed functions are looked at again one after the other, where all of the program's can be on several threads.
 const AGAIN: usize = 12;
 
+/// The variables declared in `body`, added to `all`: whether each has all of its type written.
+fn all_declared(body: &[IRNode], all: &mut Vec<Entry>) -> bool {
+    body.iter().all(|n| match n {
+        IRNode::VarDecl(locals) => locals.iter().all(|local| {
+            let entry = Entry::declared(local.name, &local.ty);
+            all.push(entry);
+            entry.whole
+        }),
+        IRNode::If { then_branch, else_branch, .. } => all_declared(then_branch, all) && all_declared(else_branch.as_deref().unwrap_or(&[]), all),
+        IRNode::Loop { body, step, .. } => all_declared(body, all) && all_declared(step, all),
+        _ => true,
+    })
+}
+
 /// Whether `node` is a lambda's function.
 fn is_lambda(node: &IRNode) -> bool {
     matches!(node, IRNode::Function { name, .. } if name.starts_with("__sf_lambda"))
@@ -688,10 +712,8 @@ pub struct Known {
 
 /// What a program was as its types were worked out: a number for each function, and one for its globals, that's another if
 /// anything in it is.
-struct Marks {
-    functions: HashMap<Name, u64>,
-    globals: u64,
-}
+#[derive(PartialEq)]
+struct Marks(Vec<(Option<Name>, u64)>);
 
 impl Marks {
     fn of(nodes: &[IRNode]) -> Marks {
@@ -704,15 +726,22 @@ impl Marks {
             };
             part.iter().map(mark).collect::<Vec<_>>()
         });
-        let mut marks = Marks { functions: HashMap::default(), globals: 0 };
-        marks.functions.reserve(nodes.len());
-        for (name, mark) in found.into_iter().flatten() {
+        let mut all = Vec::with_capacity(nodes.len());
+        found.into_iter().for_each(|part| all.extend(part));
+        Marks(all)
+    }
+
+    /// Each function's, and the globals'.
+    fn each(&self) -> (HashMap<Name, u64>, u64) {
+        let (mut functions, mut globals) = (HashMap::default(), 0u64);
+        functions.reserve(self.0.len());
+        for (name, mark) in &self.0 {
             match name {
-                Some(name) => _ = marks.functions.insert(name, mark),
-                None => marks.globals = marks.globals.rotate_left(5) ^ mark,
+                Some(name) => _ = functions.insert(*name, *mark),
+                None => globals = globals.rotate_left(5) ^ mark,
             }
         }
-        marks
+        (functions, globals)
     }
 }
 
@@ -720,7 +749,7 @@ impl Known {
     /// The types of the program, `nodes` as it is now, for several threads to have.
     pub fn types(&mut self, nodes: &[IRNode], defs: &Defs) -> &Types {
         let marks = Marks::of(nodes);
-        let after = self.found.take().and_then(|(types, before)| types.after(nodes, defs, &before, &marks));
+        let after = self.found.take().and_then(|(types, before)| if before == marks { Some(types.still(defs)) } else { types.after(nodes, defs, &before, &marks) });
         #[cfg(debug_assertions)]
         if let Some(after) = &after {
             after.is_as(&Types::infer_with(nodes, HashMap::default(), defs));
@@ -740,16 +769,103 @@ impl Known {
 
     /// `types`, the last time they're asked for.
     pub fn last(mut self, nodes: &[IRNode], defs: &Defs) -> Types {
+        // (never asked for before: there's nothing to compare the program with)
+        if self.found.is_none() {
+            let mut types = Types::infer_with(nodes, HashMap::default(), defs);
+            types.share();
+            return types;
+        }
         self.types(nodes, defs);
         self.found.expect("just worked out").0
     }
 }
 
-/// See `Types::outer`.
-#[derive(Debug, Default)]
+/// See `Types::outer`: the type of each variable, and whether all of it is written. They're spread over some tables by their
+/// names, so that as many threads can put them there.
+#[derive(Debug, Default, Clone)]
 struct Outer {
-    vars: HashMap<Name, Ty>,
-    fixed: HashSet<Name>,
+    parts: [HashMap<Name, (Ty, bool)>; PARTS],
+}
+
+/// How many tables a program's variables are spread over.
+const PARTS: usize = 16;
+
+/// A variable for `Outer`: its type (`Unknown`: nothing said of it), whether all of that is written, and the table it's in.
+#[derive(Clone, Copy)]
+struct Entry {
+    name: Name,
+    ty: Ty,
+    whole: bool,
+    part: u8,
+}
+
+impl Entry {
+    fn new(name: Name, ty: Ty, whole: bool) -> Entry {
+        Entry { name, ty, whole, part: name.part(PARTS) as u8 }
+    }
+
+    /// Variable `name`, declared as a `declared`.
+    fn declared(name: Name, declared: &Type) -> Entry {
+        Entry::new(name, Ty::from_declared(declared), !declared.has_holes())
+    }
+
+    /// What `vars` and `fixed` have (see `Types`), which is taken out of them.
+    fn taken(vars: &mut HashMap<Name, Ty>, fixed: &mut HashSet<Name>) -> Vec<Entry> {
+        let mut all: Vec<Entry> = Vec::with_capacity(vars.len());
+        all.extend(vars.drain().map(|(name, ty)| Entry::new(name, ty, fixed.remove(&name))));
+        all.extend(fixed.drain().map(|name| Entry::new(name, Ty::Unknown, true)));
+        all
+    }
+}
+
+impl Outer {
+    /// The type of `name`, if it's known.
+    #[inline]
+    fn ty<N: Named + ?Sized>(&self, name: &N) -> Option<Ty> {
+        name.found_in_part(&self.parts).map(|(ty, _)| *ty).filter(|ty| *ty != Ty::Unknown)
+    }
+
+    /// Whether all of the type of `name` is written.
+    fn is_fixed(&self, name: &str) -> bool {
+        name.found_in_part(&self.parts).is_some_and(|(_, whole)| *whole)
+    }
+
+    fn remove(&mut self, name: &Name) -> Option<Ty> {
+        self.parts[name.part(PARTS)].remove(name).map(|(ty, _)| ty).filter(|ty| *ty != Ty::Unknown)
+    }
+
+    /// `found` put there too, each list in its order. Whether none of it was of another type before.
+    fn add(&mut self, found: &[Vec<Entry>]) -> bool {
+        /// (how many are worth a thread)
+        const WORTH: usize = 1500;
+        let count: usize = found.iter().map(Vec::len).sum();
+        let fill = |part: usize, all: &mut HashMap<Name, (Ty, bool)>| {
+            let mut same = true;
+            // (a sixteenth of them and some more: they aren't spread out just as evenly)
+            all.reserve(count / PARTS + count / (8 * PARTS));
+            for entry in found.iter().flatten().filter(|entry| usize::from(entry.part) == part) {
+                match all.entry(entry.name) {
+                    std::collections::hash_map::Entry::Vacant(place) => _ = place.insert((entry.ty, entry.whole)),
+                    std::collections::hash_map::Entry::Occupied(mut before) => {
+                        let (ty, whole) = before.get_mut();
+                        if entry.ty != Ty::Unknown {
+                            same &= *ty == entry.ty || *ty == Ty::Unknown;
+                            *ty = entry.ty;
+                        }
+                        *whole |= entry.whole;
+                    }
+                }
+            }
+            same
+        };
+        let threads = crate::fast::threads(count, WORTH).min(PARTS);
+        if threads < 2 {
+            return (0..PARTS).fold(true, |same, part| fill(part, &mut self.parts[part]) && same);
+        }
+        let mut parts: Vec<(usize, &mut HashMap<Name, (Ty, bool)>)> = self.parts.iter_mut().enumerate().collect();
+        let same = crate::fast::parts_mut_with(&mut parts, threads, |_| (), |(), parts| parts.iter_mut().fold(true, |same, (part, all)| fill(*part, all) && same));
+        !same.contains(&false)
+    }
 }
 
 /// What a function of the runtime's takes and gives (see `Types::head`).
@@ -801,9 +917,9 @@ impl Types {
     /// say something of what others see: it's all to be done in order then).
     fn build_at(nodes: &[IRNode], autos: &HashMap<Name, Expr>, defs: &Defs, written: bool, apart: bool) -> Option<Types> {
         let autos = autos.clone();
-        // (what's been lowered has no vectors, nor operators of structs)
+        // (what's been lowered has no vectors, nor operators of structs: they're calls by then)
         let vectors = written && super::vectors::used(nodes, defs);
-        let mut t = Types { autos, defs: Arc::new(defs.clone()), written, vectors: vectors || super::operators::used(defs), ..Types::default() };
+        let mut t = Types { autos, defs: Arc::new(defs.clone()), written, vectors: written && (vectors || super::operators::used(defs)), ..Types::default() };
         if written {
             Arc::make_mut(&mut t.defs).vectors = Some(vectors);
         }
@@ -817,45 +933,65 @@ impl Types {
         let (mut params_of, mut returns, mut fixed_returns) = (HashMap::default(), HashMap::default(), HashSet::default());
         // (a big program's names put together on several threads)
         let signatures = crate::fast::parts(nodes, |part| {
-            let functions = part.iter().filter_map(|n| match n {
-                IRNode::Function { name, params, return_type, .. } => {
-                    let scoped: Vec<(Name, Ty, bool)> = params.iter().map(|(p, ty)| ([name, "_", p, VAR_NAME_EXTENSION].concat().into(), Ty::from_declared(ty), !ty.has_holes())).collect();
-                    Some((name.clone(), scoped.iter().map(|(p, ..)| p.clone()).collect::<Vec<Name>>(), scoped, name.clone(), Ty::from_declared(return_type), (!return_type.has_holes()).then(|| name.clone())))
+            let (mut vars, mut functions, mut takes) = (Vec::new(), Vec::with_capacity(part.len()), Vec::with_capacity(part.len()));
+            for n in part {
+                match n {
+                    IRNode::Function { name, params, return_type, .. } => {
+                        let from = vars.len();
+                        vars.extend(params.iter().map(|(p, ty)| Entry::declared([name, "_", p, VAR_NAME_EXTENSION].concat().into(), ty)));
+                        takes.push((*name, vars[from..].iter().map(|entry| entry.name).collect::<Vec<Name>>()));
+                        functions.push((*name, Ty::from_declared(return_type), !return_type.has_holes()));
+                    }
+                    // global variables
+                    IRNode::VarDecl(locals) => vars.extend(locals.iter().map(|local| Entry::declared(local.name, &local.ty))),
+                    _ => {}
                 }
-                _ => None,
-            });
-            functions.collect::<Vec<_>>()
+            }
+            (vars, functions, takes)
         });
-        let count: usize = signatures.iter().map(Vec::len).sum();
-        let (mut names, mut typed, mut whole, mut gives) = (Vec::with_capacity(count), Vec::with_capacity(2 * count), Vec::with_capacity(2 * count), Vec::with_capacity(count));
-        for (name, params, scoped, again, result, fixed) in signatures.into_iter().flatten() {
-            whole.extend(scoped.iter().filter(|(.., whole)| *whole).map(|(var, ..)| var.clone()));
-            typed.extend(scoped.into_iter().filter(|(_, ty, _)| *ty != Ty::Unknown).map(|(var, ty, _)| (var, ty)));
-            names.push((name, params));
-            gives.push((again, result, fixed));
+        let count: usize = signatures.iter().map(|(_, functions, _)| functions.len()).sum();
+        let (mut vars, mut functions, mut takes) = (Vec::with_capacity(signatures.len()), Vec::with_capacity(signatures.len()), Vec::with_capacity(signatures.len()));
+        for (v, f, p) in signatures {
+            vars.push(v);
+            functions.push(f);
+            takes.push(p);
         }
+        // (a program whose functions are looked at on several threads has them where each of those sees them)
+        let apart = apart && t.autos.is_empty() && crate::fast::threads(count, LEAST) > 1;
+        // (where all types are written nothing in the functions says more of them: in C's programs, and in many that are lowered)
+        let settled = apart && t.fields.is_empty() && (defs.c || !written) && vars.iter().flatten().all(|entry| entry.whole) && functions.iter().flatten().all(|(name, _, whole)| *whole && !name.starts_with("__sf_lambda"));
         // (each a table of its own)
-        crate::fast::together(count, 4, |at_once| {
-            let vars = &mut t.vars;
-            at_once.start(move || vars.extend(typed));
-            let fixed = &mut t.fixed;
-            at_once.start(move || fixed.extend(whole));
+        let mut outer = Outer::default();
+        crate::fast::together(count, 3, |at_once| {
             let params_of = &mut params_of;
-            at_once.start(move || params_of.extend(names));
-            returns.reserve(count);
-            fixed_returns.reserve(count);
-            for (name, result, fixed) in gives {
-                returns.insert(name, result);
-                fixed_returns.extend(fixed);
-            }
-        });
-        for n in nodes {
-            // global variables
-            if let IRNode::VarDecl(locals) = n {
-                for local in locals {
-                    t.declare(&local.name, &local.ty);
+            at_once.start(move || {
+                params_of.reserve(count);
+                params_of.extend(takes.into_iter().flatten());
+            });
+            let (returns, fixed_returns, functions) = (&mut returns, &mut fixed_returns, &functions);
+            at_once.start(move || {
+                returns.reserve(count);
+                returns.extend(functions.iter().flatten().map(|(name, gives, _)| (*name, *gives)));
+            });
+            at_once.start(move || {
+                fixed_returns.reserve(count);
+                fixed_returns.extend(functions.iter().flatten().filter(|(.., whole)| *whole).map(|(name, ..)| *name));
+            });
+            if apart {
+                outer.add(&vars);
+            } else {
+                for entry in vars.iter().flatten() {
+                    if entry.ty != Ty::Unknown {
+                        t.vars.insert(entry.name, entry.ty);
+                    }
+                    if entry.whole {
+                        t.fixed.insert(entry.name);
+                    }
                 }
             }
+        });
+        if apart {
+            t.outer = Some(Arc::new(outer));
         }
 
         (t.params, t.returns, t.fixed_returns) = (Arc::new(params_of), Arc::new(returns), Arc::new(fixed_returns));
@@ -876,7 +1012,7 @@ impl Types {
         let alone = !nodes.iter().any(|n| is_lambda(n));
         t.look(nodes, alone);
         if let Some(tied) = &tied
-            && !t.apart(all, tied)
+            && !t.apart(all, tied, settled)
         {
             return None;
         }
@@ -887,7 +1023,7 @@ impl Types {
     /// Whether these are what `anew` are, worked out from nothing.
     #[cfg(debug_assertions)]
     fn is_as(&self, anew: &Types) {
-        for (var, ty) in anew.vars.iter().chain(anew.outer.iter().flat_map(|o| &o.vars)) {
+        for (var, ty) in anew.vars.iter().chain(anew.outer.iter().flat_map(|o| o.parts.iter().flatten().map(|(var, (ty, _))| (var, ty)))) {
             assert!(self.var_now(var) == *ty, "internal error: `{var}` is a {:?}, not a {ty:?}", self.var_now(var));
             assert!(self.is_fixed(var) == anew.is_fixed(var), "internal error: whether the type of `{var}` is written");
         }
@@ -954,26 +1090,37 @@ impl Types {
         }
     }
 
-    /// These types for the program `nodes`, some of whose functions are other than they were when these were worked out: those
-    /// are looked at again, and no others. `None` if that isn't all there is to do: if one says another thing than before of
-    /// what others see, or so many are that it's done sooner on several threads.
-    fn after(mut self, nodes: &[IRNode], defs: &Defs, before: &Marks, now: &Marks) -> Option<Types> {
-        if before.globals != now.globals {
-            return None;
-        }
-        let changed: Vec<&IRNode> = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if before.functions.get(name) != now.functions.get(name))).collect();
-        if changed.len() > if crate::fast::threads(nodes.len(), LEAST) > 1 { AGAIN } else { LEAST } {
-            return None;
-        }
-        // (what's known, all in one place, which nothing found from here on changes)
-        let mut outer = self.outer.take().map_or_else(Outer::default, |all| Arc::try_unwrap(all).unwrap_or_else(|all| Outer { vars: all.vars.clone(), fixed: all.fixed.clone() }));
-        outer.vars.extend(self.vars.drain());
-        outer.fixed.extend(self.fixed.drain());
+    /// These types for the same program, whose structs and the like are `defs` now.
+    fn still(mut self, defs: &Defs) -> Types {
         self.made.borrow_mut().clear();
         self.known.borrow_mut().clear();
         let vectors = self.defs.vectors;
         self.defs = Arc::new(Defs { vectors, ..defs.clone() });
-        for gone in before.functions.keys().filter(|name| !now.functions.contains_key(*name)) {
+        self.hints = true;
+        self.finish_fields();
+        self
+    }
+
+    /// These types for the program `nodes`, some of whose functions are other than they were when these were worked out: those
+    /// are looked at again, and no others. `None` if that isn't all there is to do: if one says another thing than before of
+    /// what others see, or so many are that it's done sooner on several threads.
+    fn after(mut self, nodes: &[IRNode], defs: &Defs, before: &Marks, now: &Marks) -> Option<Types> {
+        let ((before, before_globals), (now, now_globals)) = (before.each(), now.each());
+        if before_globals != now_globals {
+            return None;
+        }
+        let changed: Vec<&IRNode> = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if before.get(name) != now.get(name))).collect();
+        if changed.len() > if crate::fast::threads(nodes.len(), LEAST) > 1 { AGAIN } else { LEAST } {
+            return None;
+        }
+        // (what's known, all in one place, which nothing found from here on changes)
+        let mut outer = self.outer.take().map_or_else(Outer::default, |all| Arc::try_unwrap(all).unwrap_or_else(|all| Outer::clone(&all)));
+        outer.add(&[Entry::taken(&mut self.vars, &mut self.fixed)]);
+        self.made.borrow_mut().clear();
+        self.known.borrow_mut().clear();
+        let vectors = self.defs.vectors;
+        self.defs = Arc::new(Defs { vectors, ..defs.clone() });
+        for gone in before.keys().filter(|name| !now.contains_key(*name)) {
             Arc::make_mut(&mut self.params).remove(gone);
             Arc::make_mut(&mut self.returns).remove(gone);
             Arc::make_mut(&mut self.fixed_returns).remove(gone);
@@ -984,15 +1131,11 @@ impl Types {
             for (param, declared) in params {
                 let (var, ty) = (Name::from([name, "_", param, VAR_NAME_EXTENSION].concat()), Ty::from_declared(declared));
                 let whole = !declared.has_holes();
-                match outer.vars.get(&var) {
-                    Some(known) if whole && *known != ty => return None,
-                    Some(_) => {}
-                    None if ty != Ty::Unknown => _ = outer.vars.insert(var, ty),
-                    None => {}
+                let known = outer.ty(&var);
+                if known.is_some_and(|known| whole && known != ty) {
+                    return None;
                 }
-                if whole {
-                    outer.fixed.insert(var);
-                }
+                outer.add(&[vec![Entry::new(var, known.unwrap_or(ty), whole)]]);
                 scoped.push(var);
             }
             let (gives, whole) = (Ty::from_declared(return_type), !return_type.has_holes());
@@ -1020,10 +1163,9 @@ impl Types {
                 &mut |n| {
                     let IRNode::VarDecl(locals) = n else { return };
                     for Local { name: var, .. } in locals {
-                        if let Some(ty) = outer.vars.remove(var).filter(|_| !own) {
+                        if let Some(ty) = outer.remove(var).filter(|_| !own) {
                             seen.push((*var, ty));
                         }
-                        outer.fixed.remove(var);
                         self.hinted.remove(var);
                         self.new_maps.remove(var);
                         self.new_sets.remove(var);
@@ -1033,7 +1175,7 @@ impl Types {
                 &mut |_| {},
             );
         }
-        self.outer = Some(Arc::new(outer));
+        (self.outer, self.apart) = (Some(Arc::new(outer)), true);
         for node in &changed {
             if let IRNode::Function { body, .. } = node {
                 self.declare_locals(body);
@@ -1045,12 +1187,11 @@ impl Types {
         if seen.iter().any(|(var, ty)| self.vars.get(var) != Some(ty)) {
             return None;
         }
-        let same = |(var, ty): (&Name, &Ty)| outer.vars.get(var).is_none_or(|known| known == ty);
+        let same = |(var, ty): (&Name, &Ty)| outer.ty(var).is_none_or(|known| known == *ty);
         if !self.vars.iter().all(same) || !Arc::ptr_eq(&returns, &self.returns) && returns != self.returns || fields != self.fields {
             return None;
         }
-        outer.vars.extend(self.vars.drain());
-        outer.fixed.extend(self.fixed.drain());
+        outer.add(&[Entry::taken(&mut self.vars, &mut self.fixed)]);
         self.outer = Some(Arc::new(outer));
         self.finish_fields();
         Some(self)
@@ -1088,15 +1229,19 @@ impl Types {
 
     /// The program's functions but those `tied`, which are done, each looked at on its own, on several threads: right if none
     /// finds out anything others can see, which is so where parameters, results and globals have their types written. If one
-    /// does, nothing is kept, and it's all to be done in order. Whether it was done.
-    fn apart(&mut self, nodes: &[IRNode], tied: &[bool]) -> bool {
+    /// does, nothing is kept, and it's all to be done in order. Whether it was done. (If all is `settled`, one whose own variables have
+    /// their types written has nothing to say.)
+    fn apart(&mut self, nodes: &[IRNode], tied: &[bool], settled: bool) -> bool {
         let functions: Vec<(&Name, &Vec<IRNode>)> =
             nodes.iter().zip(tied).filter_map(|(n, tied)| match n { IRNode::Function { name, body, .. } if !tied => Some((name, body)), _ => None }).collect();
         let threads = crate::fast::threads(functions.len(), LEAST);
         let optionals = self.defs.optionals.read().unwrap().len();
-        let outer = Arc::new(Outer { vars: std::mem::take(&mut self.vars), fixed: std::mem::take(&mut self.fixed) });
+        let mut outer = self.outer.take().map_or_else(Outer::default, |all| Arc::try_unwrap(all).expect("no thread yet"));
+        outer.add(&[Entry::taken(&mut self.vars, &mut self.fixed)]);
+        let outer = Arc::new(outer);
         let start = |t: &Types| Types {
             outer: Some(outer.clone()),
+            apart: true,
             defs: t.defs.clone(),
             returns: t.returns.clone(),
             fixed_returns: t.fixed_returns.clone(),
@@ -1111,17 +1256,28 @@ impl Types {
         };
         // (each thread takes the next few functions as it's done with some: some are a hundred times as long as others)
         let few = (functions.len() / (threads * 32)).clamp(1, 16);
-        let next = std::sync::atomic::AtomicUsize::new(0);
+        let next = crate::fast::next();
         let shared = std::sync::atomic::AtomicBool::new(false);
         let starts: Vec<Mutex<Option<Types>>> = (0..threads).map(|_| Mutex::new(Some(start(self)))).collect();
         let found = crate::fast::abreast(threads, |i| {
             let mut t = starts[i].lock().unwrap().take().expect("one each");
+            let mut declared: Vec<Entry> = Vec::new();
             loop {
                 let from = next.fetch_add(few, Ordering::Relaxed);
                 if from >= functions.len() || shared.load(Ordering::Relaxed) {
-                    return t;
+                    t.outer = None;
+                    return (Entry::taken(&mut t.vars, &mut t.fixed), declared, t);
                 }
                 for (name, body) in &functions[from..functions.len().min(from + few)] {
+                    if settled {
+                        let before = declared.len();
+                        if all_declared(body, &mut declared) {
+                            #[cfg(debug_assertions)]
+                            t.says_nothing(name, body);
+                            continue;
+                        }
+                        declared.truncate(before);
+                    }
                     t.declare_locals(body);
                     t.current = Some((*name).clone());
                     for hints in [false, true] {
@@ -1167,44 +1323,35 @@ impl Types {
         }
         drop(made);
         drop(starts);
+        let mut outer = Arc::try_unwrap(outer).expect("no thread left");
         if kept {
-            let mut found = found;
-            for t in &mut found {
-                t.outer = None;
-            }
-            let Outer { vars, fixed } = Arc::try_unwrap(outer).expect("no thread left");
-            (self.vars, self.fixed) = (vars, fixed);
-            let (mut vars, mut fixed) = (Vec::with_capacity(found.len()), Vec::with_capacity(found.len()));
-            for t in found {
-                vars.push(t.vars);
-                fixed.push(t.fixed);
+            let mut vars = Vec::with_capacity(2 * found.len());
+            for (own, declared, t) in found {
+                vars.extend([own, declared]);
                 self.hinted.extend(t.hinted);
                 self.new_maps.extend(t.new_maps);
                 self.new_sets.extend(t.new_sets);
                 self.new_generics.extend(t.new_generics);
             }
-            crate::fast::together(functions.len(), 2, |at_once| {
-                let all = &mut self.fixed;
-                at_once.start(move || {
-                    all.reserve(fixed.iter().map(|f| f.len()).sum());
-                    fixed.into_iter().for_each(|f| all.extend(f));
-                });
-                self.vars.reserve(vars.iter().map(|v| v.len()).sum());
-                for (var, ty) in vars.into_iter().flatten() {
-                    // (copies of a function have its variables' names, and find them the same: see `known::copied`)
-                    match self.vars.entry(var) {
-                        std::collections::hash_map::Entry::Occupied(before) => kept &= *before.get() == ty,
-                        std::collections::hash_map::Entry::Vacant(place) => _ = place.insert(ty),
-                    }
-                }
-            });
+            // (copies of a function have its variables' names, and find them the same: see `known::copied`)
+            kept = outer.add(&vars);
             self.hints = true;
-        } else {
-            drop(found);
-            let Outer { vars, fixed } = Arc::try_unwrap(outer).expect("no thread left");
-            (self.vars, self.fixed) = (vars, fixed);
         }
+        self.outer = Some(Arc::new(outer));
         kept
+    }
+
+    /// Nothing in function `name`, whose variables have their types written as all of the program's have, says more of any: looked at
+    /// only where the compiler checks itself.
+    #[cfg(debug_assertions)]
+    fn says_nothing(&mut self, name: &Name, body: &[IRNode]) {
+        self.declare_locals(body);
+        self.current = Some(*name);
+        for hints in [false, true] {
+            (self.hints, self.changed) = (hints, false);
+            body.iter().for_each(|stmt| self.stmt(name, stmt));
+            assert!(!self.changed, "internal error: a look at `{name}` finds more than is written");
+        }
     }
 
     /// The fields' types, as worked out.
@@ -1248,6 +1395,11 @@ impl Types {
         if !declared.has_holes() {
             self.fixed.insert(var.into());
         }
+    }
+
+    /// Whether variable `var` of `current`'s is one of its parameters, which others see too.
+    fn is_seen(&self, current: &str, var: &str) -> bool {
+        self.apart && self.params.get(current).is_some_and(|p| p.iter().any(|p| p == var))
     }
 
     fn declare_locals(&mut self, body: &[IRNode]) {
@@ -1846,7 +1998,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         }
         if let Some((name, call)) = self.map_property(&of, field) {
             return Some(if call {
-                self.of(&Expr::Method { receiver: Part::new(base.clone()), method: name.into(), args: Vec::new() })
+                self.of(&Expr::Method { receiver: Part::new(base.clone()), method: name.into(), args: Vec::new().into() })
             } else {
                 self.of(&Expr::Field { base: Part::new(base.clone()), field: name.into() })
             });
@@ -2002,8 +2154,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
 
     /// `var`, for what gives `name` its type.
     fn var_now<N: Named + ?Sized>(&self, name: &N) -> Ty {
-        let found = name.found_in(&self.vars).or_else(|| name.found_in(&self.outer.as_ref()?.vars));
-        found.cloned().or_else(|| name.found_in(&self.made.borrow()).cloned()).or_else(|| self.head_var(name.text())).unwrap_or(Ty::Unknown)
+        let found = name.found_in(&self.vars).copied().or_else(|| self.outer.as_ref()?.ty(name));
+        found.or_else(|| name.found_in(&self.made.borrow()).cloned()).or_else(|| self.head_var(name.text())).unwrap_or(Ty::Unknown)
     }
 
     /// A variable of type `ty` that a code generator makes for code it writes itself (the sums of
@@ -2074,28 +2226,35 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         if let Some(head) = self.head(func) {
             return head.returns;
         }
-        if let Some(said) = super::clib::declared(func).filter(|_| !self.returns.contains_key(func)) {
-            return Ty::from_declared(&said);
+        if let Some(t) = self.returns.get(func) {
+            return t.clone();
         }
-        match self.returns.get(func) {
-            Some(t) => t.clone(),
-            None if matches!(func, "__sf_block" | "__sf_str_new") || super::clib::gives_pointer(func) => Ty::ptr_to(Ty::Unknown),
-            None if super::clib::gives_text(func) => Ty::ptr_to(Ty::U8),
+        if let Some(said) = super::clib::declared(func, Ty::from_declared) {
+            return said;
+        }
+        match func {
+            _ if matches!(func, "__sf_block" | "__sf_str_new") || super::clib::gives_pointer(func) => Ty::ptr_to(Ty::Unknown),
+            _ if super::clib::gives_text(func) => Ty::ptr_to(Ty::U8),
             // (a thread's handle, and which thread this is: as big as an address, see `threads.sf`)
-            None if matches!(func, "GetCommandLineW" | "CreateThread" | "pthread_self" | "__sf_atomic_load_ptr" | "__sf_atomic_cas_ptr") => Ty::ptr_to(Ty::U8),
+            _ if matches!(func, "GetCommandLineW" | "CreateThread" | "pthread_self" | "__sf_atomic_load_ptr" | "__sf_atomic_cas_ptr") => Ty::ptr_to(Ty::U8),
             // a string made of pieces (`f"..."`, `format!`), and a line the user types
             // (and a value of any type shown, in the library's messages: see `Lowering::call`)
-            None if func == super::strings::FORMAT || func == "__sf_shown" || super::strings::reads_a_line(func) => Ty::Str,
-            None if func == "parseFloat" => Ty::Float,
+            _ if func == super::strings::FORMAT || func == "__sf_shown" || super::strings::reads_a_line(func) => Ty::Str,
+            _ if func == "parseFloat" => Ty::Float,
             // Python's round() gives an int
-            None if func == "round" => Ty::Int,
-            None if c_double_function(func).is_some() => Ty::Float,
-            None => Ty::Int,
+            _ if func == "round" => Ty::Int,
+            _ if c_double_function(func).is_some() => Ty::Float,
+            _ => Ty::Int,
         }
     }
 
     /// Type of an expression.
     pub fn of(&self, e: &Expr) -> Ty {
+        if self.in_row.get()
+            && let Some(t) = self.row.borrow().get(&(e as *const Expr as usize))
+        {
+            return *t;
+        }
         if !self.vectors {
             return self.of_value(e);
         }
@@ -2104,6 +2263,46 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             return *t;
         }
         self.vector_type(e)
+    }
+
+    /// If `e` is a long row of operators (`a + b + c + ...`, each with all those before it on its left), what each of them gives is
+    /// worked out once, the first one first, and kept until `forget_row`: asked for anew at each of them, a sum of two thousand
+    /// numbers would be gone through two thousand times. Whether it's for the caller to forget it. (Nothing of `e` may change while
+    /// it's kept, nor what its variables are: what's known goes by where each part is.)
+    pub fn keep_row(&self, e: &Expr) -> bool {
+        const LONG: usize = 24;
+        let place = |e: &Expr| e as *const Expr as usize;
+        let inside = self.in_row.get();
+        if inside && self.row.borrow().contains_key(&place(e)) {
+            return false;
+        }
+        let mut row = Vec::new();
+        let mut at = e;
+        loop {
+            at = match at {
+                Expr::At { expr, .. } => expr,
+                Expr::Binary { left, .. } => {
+                    row.push(at);
+                    left
+                }
+                _ => break,
+            };
+        }
+        if row.len() < LONG {
+            return false;
+        }
+        self.in_row.set(true);
+        for part in row.into_iter().rev() {
+            let t = self.of(part);
+            self.row.borrow_mut().insert(place(part), t);
+        }
+        !inside
+    }
+
+    /// See `keep_row`.
+    pub fn forget_row(&self) {
+        self.in_row.set(false);
+        self.row.borrow_mut().clear();
     }
 
     /// What `e` is, looked at as a vector first (see `vectors`): an operator with a vector on
@@ -2644,7 +2843,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 match self.method_target(&receiver_ty, method) {
                     MethodTarget::Struct { method, .. } => self.returns(&method.function),
                     MethodTarget::Inherited { sig, .. } | MethodTarget::Dynamic { sig, .. } => Ty::from_declared(&sig.returns),
-                    MethodTarget::Float => self.of(&super::runtime::float_method((**receiver).clone(), method, args.clone())),
+                    MethodTarget::Float => self.of(&super::runtime::float_method((**receiver).clone(), method, args.clone().into())),
                     MethodTarget::Len => Ty::Int,
                     MethodTarget::Text(m) => m.gives.ty(),
                     MethodTarget::Enum(field) => self.enum_field(&receiver_ty, &field).unwrap_or(Ty::Unknown),
@@ -2689,7 +2888,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             var.strip_prefix(current).is_some_and(|rest| rest.starts_with('_')) && !var.match_indices('_').any(|(i, _)| i > current.len() && var[i..] != *VAR_NAME_EXTENSION && self.params.contains_key(&var[..i]))
         };
         match (&self.current, var) {
-            (Some(current), Some(var)) if (own(current, var) || super::known::copied(current).is_some_and(|of| own(of, var))) && !self.outer.as_ref().is_some_and(|_| self.params.get(current).is_some_and(|p| p.iter().any(|p| p == var))) => self.found_here = true,
+            (Some(current), Some(var)) if (own(current, var) || super::known::copied(current).is_some_and(|of| own(of, var))) && !self.is_seen(current, var) => self.found_here = true,
             _ => {
                 self.found_here = true;
                 self.found_shared += 1;
@@ -2699,14 +2898,17 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
 
     /// Whether variable `var`'s whole type is written.
     fn is_fixed(&self, var: &str) -> bool {
-        self.fixed.contains(var) || self.outer.as_ref().is_some_and(|o| o.fixed.contains(var)) || self.head_var(var).is_some()
+        self.fixed.contains(var) || self.outer.as_ref().is_some_and(|o| o.is_fixed(var)) || self.head_var(var).is_some()
     }
 
     /// The types, once they're worked out, for several threads to have at little cost (see `another`).
     pub fn share(&mut self) {
         if self.outer.is_none() {
-            self.outer = Some(Arc::new(Outer { vars: std::mem::take(&mut self.vars), fixed: std::mem::take(&mut self.fixed) }));
+            let mut outer = Outer::default();
+            outer.add(&[Entry::taken(&mut self.vars, &mut self.fixed)]);
+            self.outer = Some(Arc::new(outer));
         }
+        self.apart = true;
     }
 
     /// These types for another thread.
@@ -2719,6 +2921,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             fixed_returns: self.fixed_returns.clone(),
             params: self.params.clone(),
             outer: self.outer.clone(),
+            apart: self.apart,
             autos: self.autos.clone(),
             defs: self.defs.clone(),
             fields: self.fields.clone(),

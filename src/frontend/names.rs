@@ -5,6 +5,7 @@
 use super::types::Ty;
 use crate::fast::{HashMap, HashSet};
 use std::cell::RefCell;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 thread_local! {
@@ -19,6 +20,8 @@ struct Text {
     text: &'static str,
     /// see `Name::kinds`
     kinds: AtomicU32,
+    /// the struct of this name as a type, for what points to one (see `kept`)
+    a_struct: OnceLock<&'static Ty>,
 }
 
 /// (in `Text::kinds`: they're worked out)
@@ -29,13 +32,13 @@ impl Text {
     fn of(text: &'static str) -> Text {
         let mut hash = crate::fast::Fast::default();
         std::hash::Hasher::write(&mut hash, text.as_bytes());
-        Text { hash: hash.before(END), text, kinds: AtomicU32::new(0) }
+        Text { hash: hash.before(END), text, kinds: AtomicU32::new(0), a_struct: OnceLock::new() }
     }
 }
 
 /// What a `str`'s hash ends with.
 const END: u64 = 0xff;
-static NONE: Text = Text { hash: END, text: "", kinds: AtomicU32::new(0) };
+static NONE: Text = Text { hash: END, text: "", kinds: AtomicU32::new(0), a_struct: OnceLock::new() };
 
 /// A struct's, an enum's or a trait's name.
 #[derive(Clone, Copy)]
@@ -44,6 +47,13 @@ pub struct Name(&'static Text);
 impl Name {
     pub fn as_str(&self) -> &'static str {
         self.0.text
+    }
+
+    /// Which of `count` tables (a power of two) the name is in, where names are spread over some.
+    #[inline]
+    pub fn part(&self, count: usize) -> usize {
+        // (a map finds its place by other bits)
+        (self.0.hash >> 48) as usize & (count - 1)
     }
 
     /// What `of` says of the name's text (31 bits), asked once: a program's words are looked through again and again (see
@@ -211,6 +221,14 @@ impl std::fmt::Debug for Name {
 pub trait Named {
     fn text(&self) -> &str;
     fn found_in<'m, V>(&self, map: &'m HashMap<Name, V>) -> Option<&'m V>;
+    /// The same of several maps, each name in the one `Name::part` says.
+    fn found_in_part<'m, V>(&self, maps: &'m [HashMap<Name, V>]) -> Option<&'m V> {
+        let text = self.text();
+        // SAFETY: as in `of_both`: this name is gone when this function ends.
+        let text = Text::of(unsafe { std::mem::transmute::<&str, &'static str>(text) });
+        let name = Name(unsafe { std::mem::transmute::<&Text, &'static Text>(&text) });
+        maps[name.part(maps.len())].get(&name)
+    }
 }
 
 impl Named for Name {
@@ -221,6 +239,10 @@ impl Named for Name {
     #[inline]
     fn found_in<'m, V>(&self, map: &'m HashMap<Name, V>) -> Option<&'m V> {
         map.get(self)
+    }
+    #[inline]
+    fn found_in_part<'m, V>(&self, maps: &'m [HashMap<Name, V>]) -> Option<&'m V> {
+        maps[self.part(maps.len())].get(self)
     }
 }
 
@@ -255,6 +277,10 @@ impl<T: Named + ?Sized> Named for &T {
     fn found_in<'m, V>(&self, map: &'m HashMap<Name, V>) -> Option<&'m V> {
         (**self).found_in(map)
     }
+    #[inline]
+    fn found_in_part<'m, V>(&self, maps: &'m [HashMap<Name, V>]) -> Option<&'m V> {
+        (**self).found_in_part(maps)
+    }
 }
 
 /// What `map` has for the names `a` and `b`, which needn't be kept for it.
@@ -277,6 +303,15 @@ pub fn kept(ty: Ty) -> &'static Ty {
         Ty::I64 => &Ty::I64,
         Ty::U64 => &Ty::U64,
         Ty::Void => &Ty::Void,
+        Ty::F32 => &Ty::F32,
+        Ty::I8 => &Ty::I8,
+        Ty::Bool => &Ty::Bool,
+        Ty::I16 => &Ty::I16,
+        Ty::U16 => &Ty::U16,
+        Ty::U32 => &Ty::U32,
+        Ty::I128 => &Ty::I128,
+        Ty::U128 => &Ty::U128,
+        Ty::Struct(name) => name.0.a_struct.get_or_init(|| Box::leak(Box::new(ty))),
         _ => TYPES.with_borrow_mut(|types| {
             types.get(&ty).copied().unwrap_or_else(|| {
                 let ty: &'static Ty = Box::leak(Box::new(ty));

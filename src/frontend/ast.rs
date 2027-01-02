@@ -1,32 +1,64 @@
 use super::names::Name;
 use super::token::Token;
-use std::sync::Arc;
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicUsize, Ordering, fence};
 
 /// A part of an expression: a copy of it is the same one, counted, until either is changed (which then becomes
-/// one of its own). What's checked of a program, and what's made of it, keeps many copies.
-pub struct Part<T>(Arc<T>);
+/// one of its own). What's checked of a program, and what's made of it, keeps many copies. (As `Arc`, but small, as a program
+/// has hundreds of thousands of them; and one that has no copy, as most, is changed and let go of without a locked instruction.)
+pub struct Part<T>(NonNull<Counted<T>>, std::marker::PhantomData<Counted<T>>);
+
+/// What a part is, and how many copies of it there are.
+struct Counted<T> {
+    count: AtomicUsize,
+    it: T,
+}
+
+// SAFETY: the copies on other threads see what it is and may be the last to let go of it, as with `Arc`.
+unsafe impl<T: Send + Sync> Send for Part<T> {}
+// SAFETY: see above.
+unsafe impl<T: Send + Sync> Sync for Part<T> {}
+
+impl<T> Part<T> {
+    fn counted(&self) -> &Counted<T> {
+        // SAFETY: it's there until the last copy is let go of, and this is one.
+        unsafe { self.0.as_ref() }
+    }
+
+    /// Whether there's no other copy. (No one can make one then but who has this.)
+    fn is_alone(&self) -> bool {
+        self.counted().count.load(Ordering::Acquire) == 1
+    }
+}
 
 // (shown as what it is: the code generators compare expressions by what they're shown as)
 impl<T: std::fmt::Debug> std::fmt::Debug for Part<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        self.counted().it.fmt(f)
     }
 }
 
 impl<T: std::hash::Hash> std::hash::Hash for Part<T> {
     fn hash<H: std::hash::Hasher>(&self, hasher: &mut H) {
-        self.0.hash(hasher);
+        self.counted().it.hash(hasher);
     }
 }
 
 impl<T: Clone> Part<T> {
     pub fn new(whole: T) -> Self {
-        Part(Arc::new(whole))
+        let counted = Box::new(Counted { count: AtomicUsize::new(1), it: whole });
+        Part(NonNull::from(Box::leak(counted)), std::marker::PhantomData)
     }
 
     /// The part itself, taken out.
     pub fn take(self) -> T {
-        Arc::unwrap_or_clone(self.0)
+        if !self.is_alone() {
+            return self.counted().it.clone();
+        }
+        let counted = self.0;
+        std::mem::forget(self);
+        // SAFETY: made by `new` from a box, and this was the only copy of it, which isn't let go of again.
+        unsafe { Box::from_raw(counted.as_ptr()) }.it
     }
 }
 
@@ -38,20 +70,103 @@ impl<T: Clone> From<T> for Part<T> {
 
 impl<T> Clone for Part<T> {
     fn clone(&self) -> Self {
-        Part(self.0.clone())
+        let copies = self.counted().count.fetch_add(1, Ordering::Relaxed);
+        // (no program has as many, but one that came to would let go of it too early)
+        assert!(copies < usize::MAX / 2, "too many copies of a part");
+        Part(self.0, std::marker::PhantomData)
+    }
+}
+
+impl<T> Drop for Part<T> {
+    fn drop(&mut self) {
+        if self.is_alone() || self.counted().count.fetch_sub(1, Ordering::Release) == 1 {
+            fence(Ordering::Acquire);
+            // SAFETY: made by `new` from a box, and the last copy of it is let go of here.
+            drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+        }
     }
 }
 
 impl<T> std::ops::Deref for Part<T> {
     type Target = T;
     fn deref(&self) -> &T {
-        &self.0
+        &self.counted().it
     }
 }
 
 impl<T: Clone> std::ops::DerefMut for Part<T> {
     fn deref_mut(&mut self) -> &mut T {
-        Arc::make_mut(&mut self.0)
+        if !self.is_alone() {
+            *self = Part::new(self.counted().it.clone());
+        }
+        // SAFETY: there's no other copy, and none can be made while this one is lent out to be changed.
+        unsafe { &mut self.0.as_mut().it }
+    }
+}
+
+/// Values in a row, as in a `Vec`, which what has them only knows the place of: for what few have, in what there's a lot of.
+#[derive(Clone, PartialEq, Hash)]
+#[allow(clippy::box_collection)]
+pub struct Row<T>(Box<Vec<T>>);
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Row<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl<T> From<Vec<T>> for Row<T> {
+    fn from(all: Vec<T>) -> Self {
+        Row(Box::new(all))
+    }
+}
+
+impl<T> From<Row<T>> for Vec<T> {
+    fn from(row: Row<T>) -> Self {
+        *row.0
+    }
+}
+
+impl<T> std::ops::Deref for Row<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Row<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        &mut self.0
+    }
+}
+
+impl<T> FromIterator<T> for Row<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(all: I) -> Self {
+        Vec::from_iter(all).into()
+    }
+}
+
+impl<T> IntoIterator for Row<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Row<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut Row<T> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter_mut()
     }
 }
 
@@ -91,7 +206,7 @@ impl Expr {
 
 /// See `Expr::is_same`; `places`: and where they're written.
 fn same(a: &Expr, b: &Expr, places: bool) -> bool {
-    let part = |a: &Part<Expr>, b: &Part<Expr>| Arc::ptr_eq(&a.0, &b.0) || same(a, b, places);
+    let part = |a: &Part<Expr>, b: &Part<Expr>| a.0 == b.0 || same(a, b, places);
     match (a, b) {
         (Expr::Variable(a), Expr::Variable(b)) => a == b,
         (Expr::Literal(a), Expr::Literal(b)) => match (a, b) {
@@ -177,7 +292,7 @@ pub enum Expr {
     Method {
         receiver: Part<Expr>,
         method: Name,
-        args: Vec<Expr>,
+        args: Row<Expr>,
     },
     /// A struct made from its fields: `Point { x: 1 }` (Rust), `Point(1, 2)` or `Point(x=1)`
     /// (Python), `{1, 2}` or `{ .x = 1 }` (C), `{ x: 1 }` (TypeScript). `name` is `None` for the
@@ -188,18 +303,18 @@ pub enum Expr {
         name: Option<Name>,
         fields: Vec<(Option<Name>, Expr)>,
         call: bool,
-        at: usize,
+        at: u32,
         heap: Heap,
     },
     /// An array of `len` values: `[1, 2, 3]` (Python, Rust, JS), `[0; 10]` (Rust: `repeat`s
     /// the one value), `[5]int{1, 2}` (Go: `elem` is written; the values left out are 0). `at`
     /// is where it starts.
     ArrayLit {
-        elems: Vec<Expr>,
+        elems: Row<Expr>,
         len: usize,
         repeat: bool,
-        elem: Option<Type>,
-        at: usize,
+        elem: Option<Box<Type>>,
+        at: u32,
     },
     /// An index (`i` in `a[i]`) and where the `[` is (`prog.sf:5:7`): checked to be in range while
     /// the program runs when `a` is an array (see `lower`).
@@ -217,7 +332,7 @@ pub enum Expr {
     /// to right, stopping at the first comparison that fails.
     Chain {
         operands: Vec<Expr>,
-        ops: Vec<Token>,
+        ops: Row<Token>,
     },
     /// `value |> body` where `body` uses the piped value (`_`) and working `value` out calls
     /// something: `value` is worked out once, kept as the hidden variable `name`, and `body`
@@ -235,9 +350,14 @@ pub enum Expr {
     Variant {
         enum_name: Name,
         variant: Name,
-        args: Vec<(Option<Name>, Expr)>,
+        args: Row<(Option<Name>, Expr)>,
     },
 }
+
+// (a program has hundreds of thousands of them, and every step goes through them all: what's rare has its larger fields
+// elsewhere)
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Expr>() <= 40 && size_of::<Type>() <= 24);
 
 #[derive(Debug, Clone, Hash)]
 pub enum PrintArg {
@@ -289,7 +409,7 @@ pub enum Type {
     /// is a `Struct`, see `structs::EnumDef`)
     Enum(Name),
     /// a function as a value (`fn(int, int) -> int`): what it takes, and what it gives
-    Function(Vec<Type>, Box<Type>),
+    Function(Row<Type>, Box<Type>),
     /// a variable shared by a function and the lambdas in it: the address of a counted place
     /// that holds a value of this type (made by `cells`, never written in a program)
     Cell(Box<Type>),

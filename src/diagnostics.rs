@@ -124,7 +124,7 @@ impl Diagnostic {
             }
         }
         groups.sort_by_key(|(f, _)| Some(*f) != first);
-        let texts: Vec<(usize, Source)> = groups.iter().map(|(f, _)| (*f, Source::new(&sources.file_text(*f)))).collect();
+        let texts: Vec<(usize, Source)> = groups.iter().map(|(f, _)| (*f, Source::of(sources, *f))).collect();
         let source = |f: usize| &texts.iter().find(|(g, _)| *g == f).unwrap().1;
         let width = groups
             .iter()
@@ -156,12 +156,13 @@ impl Diagnostic {
                     if previous.is_some_and(|p| line > p + 1) {
                         out.push_str("...\n");
                     }
-                    push_line(&mut out, format!("{line:>width$} | {}", expand_tabs(src.line_text(line))));
                     let first = i;
                     while i < labels.len() && src.line_of(labels[i].span.start) == line {
                         i += 1;
                     }
-                    for row in underlines(&labels[first..i], src.line_text(line), src.line_start(line)) {
+                    let (text, start) = around(src.line_text(line), src.line_start(line), &labels[first..i]);
+                    push_line(&mut out, format!("{line:>width$} | {}", expand_tabs(&text)));
+                    for row in underlines(&labels[first..i], &text, start) {
                         push_line(&mut out, format!("{pad} | {row}"));
                     }
                     previous = Some(line);
@@ -178,6 +179,25 @@ impl Diagnostic {
     }
 }
 
+/// What's shown of a line (`text`, from `start` on): all of it, or of a long one (a whole program on one line) what's around `labels`,
+/// with `...` for the rest; and where a line of just that would start.
+fn around<'t>(text: &'t [char], start: usize, labels: &[&Label]) -> (std::borrow::Cow<'t, [char]>, usize) {
+    const LONG: usize = 240;
+    const BESIDE: usize = 80;
+    if text.len() <= LONG {
+        return (text.into(), start);
+    }
+    let main = labels.iter().find(|l| l.primary).unwrap_or(&labels[0]);
+    let at = |pos: usize| pos.saturating_sub(start).min(text.len());
+    let near = |l: &&&Label| at(l.span.start).abs_diff(at(main.span.start)) <= BESIDE;
+    let from = labels.iter().filter(near).map(|l| at(l.span.start)).min().unwrap_or(0).saturating_sub(BESIDE);
+    let to = labels.iter().filter(near).map(|l| at(l.span.end)).max().unwrap_or(0).min(from + LONG - BESIDE) + BESIDE;
+    let (from, to) = (if from <= 3 { 0 } else { from }, if to + 3 >= text.len() { text.len() } else { to });
+    let dots = |some: bool| if some { &['.', '.', '.'][..] } else { &[] };
+    let shown = [dots(from > 0), &text[from..to], dots(to < text.len())].concat();
+    (shown.into(), start + from - if from > 0 { 3 } else { 0 })
+}
+
 /// The rows under one source line: `^^^`/`---` under each label, with its message. Labels that
 /// don't overlap share the first row, and the earlier ones hang their messages below it:
 ///
@@ -192,7 +212,7 @@ fn underlines(labels: &[&Label], text: &[char], line_start: usize) -> Vec<String
     let marks: Vec<(usize, usize)> = labels
         .iter()
         .map(|label| {
-            let start = (label.span.start - line_start).min(text.len());
+            let start = label.span.start.saturating_sub(line_start).min(text.len());
             let end = (label.span.end.saturating_sub(line_start)).min(text.len()).max(start);
             (display_width(&text[..start]), display_width(&text[start..end]).max(1))
         })
@@ -371,32 +391,37 @@ impl Sources {
     }
 }
 
-/// The source split into lines (1-based), by character offset.
-struct Source {
-    chars: Vec<char>,
-    line_starts: Vec<usize>,
+/// A file split into lines (1-based), by character offset.
+struct Source<'s> {
+    chars: &'s [char],
+    /// where each line ends
+    ends: std::borrow::Cow<'s, [usize]>,
 }
 
-impl Source {
-    fn new(source: &str) -> Source {
-        let chars: Vec<char> = source.chars().collect();
-        let mut line_starts = vec![0];
-        line_starts.extend(chars.iter().enumerate().filter(|(_, c)| **c == '\n').map(|(i, _)| i + 1));
-        Source { chars, line_starts }
+impl<'s> Source<'s> {
+    /// File `f` of `sources` (its line endings are looked for once, however many errors there are).
+    fn of(sources: &'s Sources, f: usize) -> Source<'s> {
+        match sources.files.get(f) {
+            Some(file) => {
+                let chars = &sources.text[file.start..file.end.min(sources.text.len())];
+                Source { chars, ends: file.lines.get_or_init(|| line_ends(chars)).as_slice().into() }
+            }
+            None => Source { chars: &sources.text, ends: line_ends(&sources.text).into() },
+        }
     }
 
     fn line_of(&self, pos: usize) -> usize {
-        self.line_starts.partition_point(|&start| start <= pos).max(1)
+        self.ends.partition_point(|&end| end < pos) + 1
     }
 
     fn line_start(&self, line: usize) -> usize {
-        self.line_starts[line - 1]
+        line.checked_sub(2).map_or(0, |before| self.ends[before] + 1)
     }
 
     /// The line's characters, without its line ending.
-    fn line_text(&self, line: usize) -> &[char] {
+    fn line_text(&self, line: usize) -> &'s [char] {
         let start = self.line_start(line);
-        let mut end = self.line_starts.get(line).map(|next| next - 1).unwrap_or(self.chars.len());
+        let mut end = self.ends.get(line - 1).copied().unwrap_or(self.chars.len());
         if end > start && self.chars.get(end - 1) == Some(&'\r') {
             end -= 1;
         }

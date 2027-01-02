@@ -20,10 +20,13 @@ const LARGE: usize = 200;
 pub(super) fn products(f: &mut Func) -> bool {
     // (one that an address's own scale, or a `lea`, doesn't make)
     let of_note = |ins: &Ins| matches!(ins, Ins::Bin { op: BinOp::Mul, wide: true, b: Op::I(c), .. } if *c > 9);
-    let mut any = false;
+    let (mut any, mut looked_at) = (false, 0);
     for head in f.heads.clone().into_iter().rev() {
-        if !some(f, of_note) {
-            return any;
+        if looked_at != f.blocks.since() {
+            if !some(f, of_note) {
+                return any;
+            }
+            looked_at = f.blocks.since();
         }
         if !f.order.contains(&head) || head == f.order[0] {
             continue;
@@ -111,10 +114,12 @@ pub(super) fn products(f: &mut Func) -> bool {
 
 /// `ins` done before the loop at `head`, which `outside` go to.
 fn ahead_of(f: &mut Func, head: B, outside: Vec<B>, ins: Vec<Ins>) {
+    let ways = leads(f);
     if let [from] = outside[..]
         && matches!(f.blocks[from].term, Term::Jmp(_))
     {
         f.blocks[from].ins.extend(ins);
+        leads::hold(f, &ways);
         return;
     }
     let weight = outside.iter().map(|b| f.blocks[*b].weight).max().unwrap_or(1);
@@ -125,6 +130,7 @@ fn ahead_of(f: &mut Func, head: B, outside: Vec<B>, ins: Vec<Ins>) {
     }
     let place = f.order.iter().position(|b| *b == head).expect("a block that's reached");
     f.order.insert(place, new);
+    leads::entered(f, &ways, head, new);
 }
 
 /// Whether what's at `wanted` (`size` bytes) can be read in every round but the first of the loop at `head` (its blocks: `body`):

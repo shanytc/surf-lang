@@ -31,10 +31,12 @@ pub fn aligned(code: &str) -> (&str, &str) {
     code.split_at(if code.starts_with("    align ") { code.find('\n').map_or(0, |end| end + 1) } else { 0 })
 }
 
+/// The functions that stop the program.
+pub const STOPS: [&str; 5] = ["sf___sf_out_of_range_at", "sf___sf_out_of_range", "sf___sf_division_by_zero", "sf___sf_null_used", "sf___sf_trapped"];
+
 /// Whether nothing after `line`, a function's last, is gone on into: it's a `ret`, a jump (or the table of one), or a call of what
 /// stops the program.
 pub fn is_end(line: &str) -> bool {
-    const STOPS: [&str; 5] = ["sf___sf_out_of_range_at", "sf___sf_out_of_range", "sf___sf_division_by_zero", "sf___sf_null_used", "sf___sf_trapped"];
     line == "    ret" || line.starts_with("    jmp ") || line.starts_with("    dd ") || line.strip_prefix("    call ").is_some_and(|name| STOPS.contains(&name))
 }
 
@@ -56,9 +58,22 @@ pub fn fold(mut asm: String, masm: bool, ahead: &[String]) -> String {
 /// such ones name, and so on; and which of `functions`, whose code isn't in the text (each one's name, and the names in it), are
 /// kept.
 pub fn without_unnamed(asm: &str, masm: bool, ahead: &[String], functions: &[(&str, Vec<&str>)]) -> Option<(String, Vec<bool>)> {
-    let text = |line: &str| line.split_once(" db ").map(|(name, _)| name).filter(|n| n.strip_prefix("lit").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))).map(str::to_string);
+    fn text(line: &str) -> Option<&str> {
+        let (name, _) = Some(line).filter(|line| line.starts_with("lit"))?.split_once(" db ")?;
+        name.strip_prefix("lit").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(name)
+    }
     // (a line that says a name is in the other object, or may be used there)
-    let said = |line: &str| ["public ", "extrn ", "global ", "extern "].iter().find_map(|word| line.strip_prefix(word)).map(|rest| rest.split(|c| !is_name(c)).next().unwrap_or(rest).to_string());
+    fn said(line: &str) -> Option<&str> {
+        let word = match line.as_bytes().first()? {
+            b'p' => "public ",
+            b'g' => "global ",
+            b'e' if line.starts_with("extrn ") => "extrn ",
+            b'e' => "extern ",
+            _ => return None,
+        };
+        let rest = line.strip_prefix(word)?;
+        Some(rest.split(|c| !is_name(c)).next().unwrap_or(rest))
+    }
     let mut all: Vec<(&str, usize, usize)> = Vec::new();
     // (each name said, and which of `all` it's said in, if in any)
     let mut said_in: Vec<(&str, Option<usize>)> = ahead.iter().map(|name| (name.as_str(), None)).collect();
@@ -86,7 +101,6 @@ pub fn without_unnamed(asm: &str, masm: bool, ahead: &[String], functions: &[(&s
         for line in block.lines() {
             let start = line.as_ptr() as usize - asm.as_ptr() as usize;
             if let Some(name) = text(line) {
-                let name = &line[..name.len()];
                 in_text = Some((name, all.len()));
                 all.push((name, start, start + line.len() + 1));
             } else if in_text.is_some() && line.starts_with("    db ") {
@@ -98,6 +112,9 @@ pub fn without_unnamed(asm: &str, masm: bool, ahead: &[String], functions: &[(&s
                 continue;
             }
             // (no other names are asked for)
+            if !line.bytes().fold(false, |any, b| any | (b == b's') | (b == b'l')) {
+                continue;
+            }
             for (_, word) in words(line).filter(|(_, word)| word.starts_with("sf_") || word.starts_with("lit")) {
                 if inside.is_none_or(|(name, _)| name != word) && in_text.is_none_or(|(name, _)| name != word) {
                     said_in.push((word, in_text.or(inside).map(|(_, i)| i)));
@@ -136,9 +153,9 @@ pub fn without_unnamed(asm: &str, masm: bool, ahead: &[String], functions: &[(&s
     }
     all.retain(|(name, ..)| gone.contains(name));
     for line in asm.lines() {
-        if let Some(name) = said(line).filter(|n| gone.contains(n.as_str())) {
+        if let Some(name) = said(line).filter(|n| gone.contains(n)) {
             let start = line.as_ptr() as usize - asm.as_ptr() as usize;
-            all.push((gone.get(name.as_str()).expect("just asked"), start, start + line.len() + 1));
+            all.push((name, start, start + line.len() + 1));
         }
     }
     all.sort_unstable_by_key(|(_, start, _)| *start);
@@ -266,14 +283,14 @@ fn alike_and_free(asm: &str, functions: &[Function], labels: &[HashMap<&str, usi
     let mut taken: HashSet<&str> = HashSet::default();
     let asked: HashSet<&str> = functions.iter().zip(maybe).filter(|(_, maybe)| **maybe).map(|(f, _)| f.name).collect();
     for line in asm.lines().filter(|_| !asked.is_empty()) {
+        // (a table's first line is where its name is: `table dq sf_f, sf_g`)
+        let data = !line.starts_with(' ') && line.split_once(' ').is_some_and(|(_, rest)| rest.trim_start().starts_with("dq "));
         for (_, word) in words(line) {
             if let Some(n) = own.get_mut(word) {
                 *n = n.wrapping_sub(1);
             }
             // (a function of the program's own whose address is kept is told from the others by it)
-            if line.starts_with("    ")
-                && !line.starts_with("    call ")
-                && !line.starts_with("    j")
+            if (data || line.starts_with("    ") && !line.starts_with("    call ") && !line.starts_with("    j"))
                 && !word.starts_with("sf___sf_")
                 && let Some(name) = asked.get(word)
             {
@@ -398,7 +415,7 @@ fn alike(functions: &[Function], labels: &[HashMap<&str, usize>], known: &HashMa
 }
 
 /// A number for the instructions on `lines`, whatever they're done with: the same for the same ones.
-pub fn instructions<'a>(lines: impl Iterator<Item = &'a str>) -> u64 {
+fn instructions<'a>(lines: impl Iterator<Item = &'a str>) -> u64 {
     lines.fold(0u64, |all, line| {
         // (a line with a label on it is as any other of these)
         let instruction = line.strip_prefix("    ").map_or("", |line| line.split(' ').next().unwrap_or(line));

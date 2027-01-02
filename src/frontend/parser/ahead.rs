@@ -7,7 +7,7 @@
 use crate::frontend::names::Name;
 use super::*;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 /// How many tokens are worth a thread.
 const TOKENS: usize = 8000;
@@ -159,7 +159,7 @@ impl Parser {
                 (from, functions) = (*start, 0);
             }
         }
-        let next = AtomicUsize::new(0);
+        let next = crate::fast::next();
         let read = crate::fast::abreast(threads, |_| {
             let mut reader = self.reader(&before);
             let mut read = Vec::new();

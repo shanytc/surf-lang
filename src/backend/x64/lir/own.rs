@@ -30,22 +30,17 @@ pub(super) fn loop_at(f: &Func, head: B, preds: &ByNumber<Vec<B>>) -> Option<Loo
     if !f.order.contains(&head) {
         return None;
     }
-    let mut around = NumberSet::from_iter([head]);
-    let mut todo = vec![f.order[0]];
-    while let Some(b) = todo.pop() {
-        if around.insert(b) {
-            todo.extend(f.blocks[b].term.targets());
-        }
-    }
+    let ways = leads(f);
+    let around = |b: &B| ways.around(head, *b);
     let before = preds.get(&head);
     let mut body = NumberSet::from_iter([head]);
-    let mut todo: Vec<B> = before.into_iter().flatten().copied().filter(|p| !around.contains(p)).collect();
+    let mut todo: Vec<B> = before.into_iter().flatten().copied().filter(|p| !around(p)).collect();
     while let Some(b) = todo.pop() {
         if body.insert(b) {
             todo.extend(preds.get(&b).into_iter().flatten().copied());
         }
     }
-    let outside: Vec<B> = before.into_iter().flatten().copied().filter(|p| around.contains(p) && *p != head).collect();
+    let outside: Vec<B> = before.into_iter().flatten().copied().filter(|p| around(p) && *p != head).collect();
     // (a block in the loop that's reached from outside it some other way: not a loop of its own)
     let entered = body.iter().any(|b| *b != head && preds.get(b).into_iter().flatten().any(|p| !body.contains(p)));
     (!outside.is_empty() && !entered && body.len() + 1 > 1 && !body.contains(&f.order[0])).then_some(Loop { body, outside })

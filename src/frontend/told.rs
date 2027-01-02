@@ -17,25 +17,35 @@ const KNOWN: &[&str] = &["__sf_bits32", "__sf_fetch", "__sf_list_grow", "__sf_li
 /// Whether what function `name` takes may change: not the runtime's, whose calls are written down (`runtime.facts`).
 fn may(name: &str) -> bool {
     use super::runtime;
-    name != "main" && !runtime::is_known(name) && !runtime::ASKED.contains(&name) && name != runtime::CPU_FUSED && !KNOWN.contains(&name)
+    // (a function of C's isn't any of these, by its name's end)
+    name.ends_with(super::clib::OWN) || name != "main" && !runtime::is_known(name) && !runtime::ASKED.contains(&name) && name != runtime::CPU_FUSED && !KNOWN.contains(&name)
 }
 
-/// `nodes`, a whole program lowered, with what its functions are all told built into them; and what each function takes
-/// then, if any was.
-pub fn build_in(nodes: &mut [IRNode], functions: &Functions) -> Option<Functions> {
-    let mut now: Option<Functions> = None;
+/// `nodes`, a whole program lowered, with what its functions are all told built into them; `functions`, what each function
+/// takes, is as it is then.
+pub fn build_in(nodes: &mut [IRNode], functions: &mut Functions) {
     // (the variables that hold a 64-bit number told, and that number)
     let mut kept: HashMap<Name, i64> = HashMap::default();
+    // (where each function is that may be told something)
+    let at: HashMap<Name, u32> = (0u32..).zip(nodes.iter()).filter_map(|(i, n)| match n {
+        IRNode::Function { name, params, body, .. } if !params.is_empty() && !body.is_empty() && !crate::ready::stands_in(body) && may(name) => Some((*name, i)),
+        _ => None,
+    }).collect();
+    let mut calls: Vec<Vec<u32>> = Vec::new();
+    let mut again: Option<Vec<bool>> = None;
     // (one told a constant may tell the next)
     for _ in 0..6 {
-        let (told, touched) = told(nodes, now.as_ref().unwrap_or(functions), &kept);
+        let (told, touched) = told(nodes, functions, &kept, &at, &mut calls, again.as_deref());
         if told.is_empty() {
             break;
         }
         if crate::ready::making() {
             crate::ready::told(told.keys().copied());
         }
-        let functions = now.get_or_insert_with(|| functions.clone());
+        // (the next time only those that changed, and those they call, may be told anything else than this time)
+        let mut next = touched.clone();
+        calls.iter().zip(&touched).filter(|(_, touched)| **touched).flat_map(|(calls, _)| calls).for_each(|i| next[*i as usize] = true);
+        again = Some(next);
         for (name, constants) in &told {
             for name in [name.clone(), written(name).into()] {
                 if let Some((params, _)) = functions.get_mut(&name) {
@@ -89,7 +99,6 @@ pub fn build_in(nodes: &mut [IRNode], functions: &Functions) -> Option<Functions
         });
         kept.extend(wide.into_iter().flatten());
     }
-    now
 }
 
 /// What a parameter always is.
@@ -232,7 +241,7 @@ pub fn always(body: &[IRNode]) -> HashMap<Name, i64> {
             }
         }
     };
-    each_call(body, &mut write);
+    each_call(body, &mut |name, args| write(name, args));
     found.retain(|v, _| written.get(v) == Some(&1));
     found
 }
@@ -272,53 +281,61 @@ fn written_through(body: &[IRNode]) -> HashSet<Name> {
 }
 
 /// What each function is told the same by every call of it: which of its parameters, and what. (`kept`: variables that
-/// always hold a 64-bit number.) And of each of `nodes`, whether it's one of those functions, or calls one.
-fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<Name, i64>) -> (HashMap<Name, Vec<(usize, Constant)>>, Vec<bool>) {
+/// always hold a 64-bit number.) And of each of `nodes`, whether it's one of those functions, or calls one. `at` has those that
+/// may be told something, by their places; `calls`, which of them each of `nodes` calls or takes the address of, is found the
+/// first time. Then only those of `again` are looked at, all there is to know of them.
+fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<Name, i64>, at: &HashMap<Name, u32>, calls: &mut Vec<Vec<u32>>, again: Option<&[bool]>) -> (HashMap<Name, Vec<(usize, Constant)>>, Vec<bool>) {
     // (what's known of each parameter: nothing said yet, one constant, or more than one thing)
     enum Said {
         Nothing,
         One(Constant),
         More,
     }
-    /// A function, by its place in `nodes`: what's said to it, and by which.
-    struct Asked<'a> {
-        at: usize,
-        params: &'a [(Name, Type)],
-        said: Vec<Said>,
-        by: Vec<usize>,
-    }
-    let mut asked: HashMap<&str, Asked> = HashMap::default();
-    for (at, n) in nodes.iter().enumerate() {
-        if let IRNode::Function { name, params, body, .. } = n
-            && !params.is_empty()
-            && !body.is_empty()
-            && !crate::ready::stands_in(body)
-            && may(name)
-        {
-            asked.insert(name, Asked { at, params, said: params.iter().map(|_| Said::Nothing).collect(), by: Vec::new() });
+    impl Said {
+        fn and(self, other: Said) -> Said {
+            match (self, other) {
+                (Said::Nothing, said) | (said, Said::Nothing) => said,
+                (Said::One(before), Said::One(one)) if before.is_same(&one) => Said::One(before),
+                _ => Said::More,
+            }
         }
     }
+    /// What's said to a function, and by which (none: its address is kept, and it's called from anywhere; or it's told more than one
+    /// thing of each parameter, as most are, which nothing said of it after changes).
+    type Heard = Option<(Vec<Said>, Vec<u32>)>;
+    let wanted = |i: u32| again.is_none_or(|again| again[i as usize]);
+    let params_of = |i: u32| if let IRNode::Function { params, .. } = &nodes[i as usize] { &params[..] } else { &[] };
     // (which are 64-bit numbers, handed over by their place)
     let wide = |name: &str, i: usize, (param, ty): &(Name, Type)| is_place(ty) && functions.get(written(name).as_str()).and_then(|(all, _)| all.get(i)).is_some_and(|(p, t)| p == param && is_wide(t));
-    for (at, n) in nodes.iter().enumerate() {
-        let IRNode::Function { name: caller, body, .. } = n else { continue };
+    let listen = |place: u32, heard: &mut HashMap<u32, Heard>, called: &mut Vec<u32>| {
+        let IRNode::Function { name: caller, body, .. } = &nodes[place as usize] else { return };
         each_call(body, &mut |name, args| {
-            // (one whose address is kept is called from anywhere)
             if name == FN_ADDRESS {
-                if let Some(Expr::Literal(Literal::String(function))) = args.first() {
-                    asked.remove(function.as_str());
+                if let Some(Expr::Literal(Literal::String(function))) = args.first()
+                    && let Some(function) = at.get(function)
+                {
+                    called.push(*function);
+                    if wanted(*function) {
+                        heard.insert(*function, None);
+                    }
                 }
                 return;
             }
-            let Some(Asked { params, said, by, .. }) = asked.get_mut(name) else { return };
-            if by.last() != Some(&at) {
-                by.push(at);
-            }
-            if args.len() != params.len() {
-                said.iter_mut().for_each(|s| *s = Said::More);
+            let Some(function) = at.get(name) else { return };
+            called.push(*function);
+            if !wanted(*function) {
                 return;
             }
-            for (i, ((arg, (param, ty)), said)) in args.iter().zip(params.iter()).zip(said).enumerate() {
+            let params = params_of(*function);
+            let Some((said, by)) = heard.entry(*function).or_insert_with(|| Some((params.iter().map(|_| Said::Nothing).collect(), Vec::new()))) else { return };
+            if by.last() != Some(&place) {
+                by.push(place);
+            }
+            if args.len() != params.len() {
+                heard.insert(*function, None);
+                return;
+            }
+            for (i, ((arg, (param, ty)), said)) in args.iter().zip(params.iter()).zip(said.iter_mut()).enumerate() {
                 // (what it was told itself, handed on to itself)
                 if caller == name && matches!(arg, Expr::Variable(v) if *v == variable(name, param)) {
                     continue;
@@ -328,22 +345,56 @@ fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<Name, i64>) -> (
                 } else {
                     constant(arg, ty).map(Constant::Value)
                 };
-                *said = match (std::mem::replace(said, Said::More), one) {
-                    (Said::Nothing, Some(one)) => Said::One(one),
-                    (Said::One(before), Some(one)) if before.is_same(&one) => Said::One(before),
-                    _ => Said::More,
-                };
+                *said = std::mem::replace(said, Said::More).and(one.map_or(Said::More, Said::One));
+            }
+            if said.iter().all(|s| matches!(s, Said::More)) {
+                heard.insert(*function, None);
             }
         });
+    };
+    let first = calls.is_empty();
+    let places: Vec<u32> = (0..nodes.len() as u32).filter(|i| first || calls[*i as usize].iter().any(|i| wanted(*i))).collect();
+    let parts = crate::fast::parts(&places, |part| {
+        let mut heard: HashMap<u32, Heard> = HashMap::default();
+        let called = part.iter().map(|place| {
+            let mut called = Vec::new();
+            listen(*place, &mut heard, &mut called);
+            called.sort_unstable();
+            called.dedup();
+            called
+        });
+        let called: Vec<Vec<u32>> = called.collect();
+        (heard, called)
+    });
+    // (by their places)
+    let mut heard: Vec<Option<Heard>> = Vec::new();
+    heard.resize_with(nodes.len(), || None);
+    for (part, called) in parts {
+        if first {
+            calls.extend(called);
+        }
+        for (function, new) in part {
+            let all = &mut heard[function as usize];
+            *all = Some(match (all.take(), new) {
+                (None, new) => new,
+                (Some(Some((said, mut by))), Some((more, others))) => {
+                    let said: Vec<Said> = said.into_iter().zip(more).map(|(a, b)| a.and(b)).collect();
+                    by.extend(others);
+                    (!said.iter().all(|s| matches!(s, Said::More))).then_some((said, by))
+                }
+                _ => None,
+            });
+        }
     }
     let mut all: HashMap<Name, Vec<(usize, Constant)>> = HashMap::default();
     let mut touched = vec![false; nodes.len()];
-    for (name, Asked { at, params, said, by }) in asked {
+    for (i, heard) in heard.into_iter().enumerate() {
+        let Some(Some((said, by))) = heard else { continue };
         let mut constants: Vec<(usize, Constant)> = said.into_iter().enumerate().filter_map(|(i, s)| if let Said::One(e) = s { Some((i, e)) } else { None }).collect();
         if constants.is_empty() {
             continue;
         }
-        let IRNode::Function { body, .. } = &nodes[at] else { continue };
+        let IRNode::Function { name, params, body, .. } = &nodes[i] else { continue };
         // (one that sets a parameter needs it: looked at only here, as few are told anything)
         let changed = changed(body);
         constants.retain(|(i, _)| !changed.contains(variable(name, &params[*i].0).as_str()));
@@ -359,8 +410,8 @@ fn told(nodes: &[IRNode], functions: &Functions, kept: &HashMap<Name, i64>) -> (
                 }
             }
         }
-        by.into_iter().chain([at]).for_each(|n| touched[n] = true);
-        all.insert(name.into(), constants);
+        by.into_iter().chain([i as u32]).for_each(|n| touched[n as usize] = true);
+        all.insert(*name, constants);
     }
     (all, touched)
 }
@@ -408,7 +459,7 @@ fn statements<'a>(nodes: &'a [IRNode], f: &mut dyn FnMut(&'a IRNode)) {
 }
 
 /// `f` of each call in `body`: what it calls, and gives that.
-fn each_call(body: &[IRNode], f: &mut dyn FnMut(&str, &[Expr])) {
+fn each_call(body: &[IRNode], f: &mut dyn FnMut(&Name, &[Expr])) {
     statements(body, &mut |n| {
         if let IRNode::Call { name, args } = n {
             f(name, args);

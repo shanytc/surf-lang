@@ -2093,7 +2093,7 @@ impl Parser {
             span,
             from: self.current_func.clone().unwrap_or_default().to_string(),
         });
-        Expr::StructLit { name, fields: fields.into_iter().map(|f| (f.name.map(|(n, _)| n), f.value)).collect(), call, at: span.start, heap: Heap::No }
+        Expr::StructLit { name, fields: fields.into_iter().map(|f| (f.name.map(|(n, _)| n), f.value)).collect(), call, at: span.start as u32, heap: Heap::No }
     }
 
     /// `base.name`, `base->name` (a field) or `base.name(args)` (a method); the current token is
@@ -2110,7 +2110,7 @@ impl Parser {
         if self.cur_token != Token::LParen && name == "T" && self.struct_names.iter().any(|s| s.starts_with("Matrix<")) {
             self.checks.push(Check::Method { receiver: base.clone(), method: "transpose".to_string(), args: Vec::new(), span, call: span, receiver_span: base_span });
             self.method_sites.push((self.current_func.clone().unwrap_or_default(), self.checks.len() - 1));
-            return Ok(Expr::Method { receiver: base, method: ("transpose").into(), args: Vec::new() });
+            return Ok(Expr::Method { receiver: base, method: ("transpose").into(), args: Vec::new().into() });
         }
         if self.cur_token != Token::LParen {
             self.checks.push(Check::Field { base: base.clone(), field: name.clone(), span, base_span });
@@ -2238,7 +2238,7 @@ impl Parser {
                 return Err(Diagnostic::error(format!("`[{len}]{}` holds {len} values, but {} are given", elem.name(), elems.len())).label(span, "too many values"));
             }
             self.checks.push(Check::ArrayLit { elems: elems.iter().map(|e| (e.clone(), span)).collect(), elem: Some((*elem).clone()), span });
-            return Ok(Expr::ArrayLit { elems, len, repeat: false, elem: Some(*elem), at: start });
+            return Ok(Expr::ArrayLit { elems: elems.into(), len, repeat: false, elem: Some(Box::new(*elem)), at: start as u32 });
         }
         let open = self.cur_span;
         self.advance(); // `[`
@@ -2246,7 +2246,7 @@ impl Parser {
             // no values: an empty list, where a list is wanted (an array holds at least one:
             // see `typecheck`)
             self.advance();
-            return Ok(Expr::ArrayLit { elems: Vec::new(), len: 0, repeat: false, elem: None, at: start });
+            return Ok(Expr::ArrayLit { elems: Vec::new().into(), len: 0, repeat: false, elem: None, at: start as u32 });
         }
         let mut elems = Vec::new();
         let at = self.cur_span.start;
@@ -2261,7 +2261,7 @@ impl Parser {
             self.checks.push(Check::ArrayLit { elems: elems.clone(), elem: None, span });
             self.checks.push(Check::Repeat { value: elems[0].0.clone(), span: elems[0].1 });
             let value = elems.pop().unwrap().0;
-            return Ok(Expr::ArrayLit { elems: vec![value], len, repeat: true, elem: None, at: start });
+            return Ok(Expr::ArrayLit { elems: vec![value].into(), len, repeat: true, elem: None, at: start as u32 });
         }
         while self.cur_token == Token::Comma {
             self.advance();
@@ -2279,6 +2279,6 @@ impl Parser {
             self.moving(value, *at, Into::Other);
         }
         let len = elems.len();
-        Ok(Expr::ArrayLit { elems: elems.into_iter().map(|(e, _)| e).collect(), len, repeat: false, elem: None, at: start })
+        Ok(Expr::ArrayLit { elems: elems.into_iter().map(|(e, _)| e).collect(), len, repeat: false, elem: None, at: start as u32 })
     }
 }

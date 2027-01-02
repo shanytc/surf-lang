@@ -10,4 +10,5 @@ fn main() {
     let w = 7 % 0;
     let shifted = 1.5 << 2;
     let n: int = 2.5;
+    let flipped = ~x;
 }

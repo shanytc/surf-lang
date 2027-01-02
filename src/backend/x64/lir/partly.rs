@@ -30,7 +30,7 @@ const AHEAD: usize = 32;
 
 /// What tells places in memory apart.
 struct Places {
-    escaping: NumberSet,
+    escaping: Rc<NumberSet>,
     /// the registers written once that hold a variable's address, or that of a place in the frame
     fixed: ByNumber<Addr>,
 }
@@ -117,7 +117,7 @@ fn made_of(addr: &Addr, defs: &Few) -> bool {
 
 /// Whether what `k` is, is read after the start of block `from` before it's changed: how often (by the blocks' weights), and
 /// whether always.
-fn wanted(f: &Func, places: &Places, into: &[Vec<B>], from: B, k: &Held, wide: bool) -> (u64, bool) {
+fn wanted(f: &Func, places: &Places, into: &leads::Into, from: B, k: &Held, wide: bool) -> (u64, bool) {
     let (mut how_often, mut always, mut ahead, mut blocks) = (0, false, AHEAD, 0);
     let mut todo = vec![(from, true)];
     'blocks: while let Some((b, mut sure)) = todo.pop() {
@@ -157,12 +157,7 @@ pub(super) fn known_on_most(f: &mut Func) -> bool {
     if f.order.len() < 3 || f.order.iter().all(|b| f.blocks[*b].ins.iter().all(|ins| !matches!(ins, Ins::Load { .. }))) {
         return false;
     }
-    let mut into: Vec<Vec<B>> = vec![Vec::new(); f.blocks.len()];
-    for &b in &f.order {
-        for to in f.blocks[b].term.targets() {
-            into[to].push(b);
-        }
-    }
+    let into = leads::ways_to(f);
     let order = reverse_postorder(f);
     let counted = counts(f);
     let (_, writes) = &*counted;
@@ -207,7 +202,7 @@ pub(super) fn known_on_most(f: &mut Func) -> bool {
 }
 
 /// What's known where the ways into block `b` meet, with what only some of them know if that's of use.
-fn met(f: &mut Func, places: &Places, into: &[Vec<B>], at_end: &mut [Option<Vec<Held>>], b: B, any: &mut bool) -> Vec<Held> {
+fn met(f: &mut Func, places: &Places, into: &leads::Into, at_end: &mut [Option<Vec<Held>>], b: B, any: &mut bool) -> Vec<Held> {
     let ways = &into[b];
     let mut all: Vec<Held> = Vec::new();
     let mut looked: Vec<Held> = Vec::new();

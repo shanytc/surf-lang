@@ -205,24 +205,51 @@ pub(super) fn known(f: &mut Func) -> bool {
     asked.words = asked.place.len().div_ceil(64);
     let counted = counts(f);
     let (reads, _) = &*counted;
-    let into = ways_in(f);
-    let mut after: Vec<Option<Vec<u64>>> = vec![None; f.blocks.len()];
-    let on_the_way = |f: &Func, after: &[Option<Vec<u64>>], p: B, b: B| {
-        // (one not come to yet says nothing against anything)
-        let mut known = after[p].clone()?;
-        asked.told(f, &mut known, p, b);
-        Some(known)
-    };
+    let into = leads::ways_to(f);
+    // (the instructions that say something of those asked about, or write one: each block's after the other's)
+    let mut matter: Vec<u32> = Vec::new();
+    let mut matter_at = vec![(0, 0); f.blocks.len()];
+    let asked_about = |v: V| asked.place.contains_key(&v);
+    for &b in &f.order {
+        let first = matter.len();
+        for (i, ins) in f.blocks[b].ins.iter().enumerate() {
+            let named = |addr: &Addr| matches!(addr.base, Base::Reg(v) if asked_about(v));
+            if ins.writes_any(asked_about) || matches!(ins, Ins::Null { src, .. } if asked_about(*src)) || ins.addrs().any(named) {
+                matter.push(i as u32);
+            }
+        }
+        matter_at[b] = (first, matter.len());
+    }
+    // (what's known where each one ends, one's after the other's; none of one not come to yet)
+    let words = asked.words * FACTS;
+    let mut after = vec![0u64; words * f.blocks.len()];
+    let mut come_to = vec![false; f.blocks.len()];
+    // (those to look at: what's known where one starts may have changed)
+    let mut look = vec![true; f.blocks.len()];
+    let (mut way, mut known) = (vec![0u64; words], vec![0u64; words]);
     loop {
         let mut more = false;
         for &b in &f.order {
-            let mut known = vec![if b == f.order[0] { 0 } else { u64::MAX }; asked.words * FACTS];
-            for from in into[b].iter().filter_map(|p| on_the_way(f, &after, *p, b)) {
-                known.iter_mut().zip(from).for_each(|(k, o)| *k &= o);
+            if !std::mem::take(&mut look[b]) {
+                continue;
             }
-            f.blocks[b].ins.iter().for_each(|ins| asked.step(f, &reads, &mut known, ins));
-            if after[b].as_ref() != Some(&known) {
-                after[b] = Some(known);
+            known.fill(if b == f.order[0] { 0 } else { u64::MAX });
+            for &p in &into[b] {
+                // (one not come to yet says nothing against anything)
+                if !come_to[p] {
+                    continue;
+                }
+                way.copy_from_slice(&after[p * words..][..words]);
+                asked.told(f, &mut way, p, b);
+                known.iter_mut().zip(&way).for_each(|(k, o)| *k &= o);
+            }
+            for i in &matter[matter_at[b].0..matter_at[b].1] {
+                asked.step(f, &reads, &mut known, &f.blocks[b].ins[*i as usize]);
+            }
+            let at_end = &mut after[b * words..][..words];
+            if !std::mem::replace(&mut come_to[b], true) || *at_end != known[..] {
+                at_end.copy_from_slice(&known);
+                f.blocks[b].term.each_target(|to| look[to] = true);
                 more = true;
             }
         }
@@ -232,7 +259,10 @@ pub(super) fn known(f: &mut Func) -> bool {
     }
     let mut goes: Vec<(B, Term)> = Vec::new();
     for &b in &f.order {
-        let Some(known) = &after[b] else { continue };
+        if !come_to[b] {
+            continue;
+        }
+        let known = &after[b * words..][..words];
         if let Some(to) = asked.decided(f, known, b) {
             goes.push((b, Term::Jmp(to)));
             continue;
@@ -241,7 +271,9 @@ pub(super) fn known(f: &mut Func) -> bool {
             if !f.blocks[to].ins.is_empty() || f.heads.contains(&to) || to == b {
                 return None;
             }
-            asked.decided(f, &on_the_way(f, &after, b, to)?, to).filter(|next| *next != to)
+            let mut way = known.to_vec();
+            asked.told(f, &mut way, b, to);
+            asked.decided(f, &way, to).filter(|next| *next != to)
         };
         match f.blocks[b].term.clone() {
             Term::Jmp(to) => goes.extend(past(to).map(|next| (b, Term::Jmp(next)))),

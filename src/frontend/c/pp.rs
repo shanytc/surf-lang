@@ -1,4 +1,7 @@
 //! C's preprocessor: `#include`, `#define`, `#if`, and the macros a program uses, which are gone from what it gives.
+//!
+//! First only the lines that start with `#` are gone through: they say which stretches of text are read, and which macros there
+//! are in each. Then what the macros in them stand for is put in, by several threads for a big program.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,17 +18,29 @@ enum What {
 }
 
 struct Macro {
-    name: u32,
     what: What,
     /// how many parameters it has; None for one without `(...)`
     params: Option<usize>,
     /// the last parameter takes all that's left
     variadic: bool,
     body: Arc<Vec<Tok>>,
-    /// what it stands for is being read: its name in there stays
-    off: bool,
     /// where it's written
     at: u32,
+    /// when it begins to be one, and when it's none any more (see `Preprocessor::now`)
+    from: u32,
+    until: u32,
+    /// the one of this name before it, one more than its place (0: none)
+    before: u32,
+}
+
+/// Text between two lines that start with `#`, in which the same macros are known.
+struct Stretch {
+    file: usize,
+    from: usize,
+    end: usize,
+    now: u32,
+    /// `#pragma pack` stands before it
+    pack: Option<Tok>,
 }
 
 pub struct File {
@@ -34,16 +49,30 @@ pub struct File {
     /// where it starts, in all the files one after another
     pub base: u32,
     pub text: &'static [u8],
-    toks: Arc<Vec<Tok>>,
+    pub toks: Arc<Vec<Tok>>,
+    /// where a `#` starts a line among them
+    hashes: Arc<Vec<u32>>,
     once: bool,
+}
+
+/// The files read, and the macros in them: what the threads that put those in look at.
+#[derive(Default)]
+pub struct Known {
+    /// each word's last macro, one more than its place in `defs` (0: none)
+    macros: Vec<u32>,
+    defs: Vec<Macro>,
+    pub files: Vec<File>,
+    /// each `#line`: where it is, its file, how much is added to the number of a line after it, and the name it gives
+    lines: Vec<(u32, usize, i64, Option<String>)>,
 }
 
 pub struct Preprocessor<'o> {
     pub words: Words,
-    /// each word's macro, one more than its place in `defs` (0: none)
-    macros: Vec<u32>,
-    defs: Vec<Macro>,
-    pub files: Vec<File>,
+    pub known: Known,
+    /// how many times a macro has begun or ended so far
+    now: u32,
+    /// the text whose macros aren't put in yet
+    stretches: Vec<Stretch>,
     by_path: HashMap<PathBuf, usize>,
     pub out: Vec<Tok>,
     pub problems: Vec<Problem>,
@@ -55,27 +84,51 @@ pub struct Preprocessor<'o> {
     pack: u32,
     /// how many bytes all files together have
     size: usize,
-    /// each `#line`: where it is, its file, how much is added to the number of a line after it, and the name it gives
-    lines: Vec<(u32, usize, i64, Option<String>)>,
-    /// the last line asked for: its file, how far into it, its number
-    counted: (usize, usize, usize),
+    pack_at: Option<Tok>,
 }
 
-/// Tokens being read: what macros stand for (the last first), then what's in the file.
+/// What puts in what macros stand for: the preprocessor's own for the lines that start with `#`, each thread's for the rest.
+struct Maker<'p> {
+    known: &'p Known,
+    words: &'p mut Words,
+    /// the macros known are those there were then
+    now: u32,
+    /// those whose tokens are being read: their names in there stay
+    off: Vec<usize>,
+    problems: Vec<Problem>,
+    /// what `__COUNTER__` is next, and whether it was asked for
+    counter: u32,
+    counted: bool,
+    /// the last line asked for: its file, how far into it, its number
+    line: (usize, usize, usize),
+    /// `#pragma pack`s among a macro's arguments
+    late: Vec<Tok>,
+}
+
+/// Tokens being read: what macros stand for (the last first), then what's in the file, up to `end`; then the `more` stretches
+/// of it.
 struct Reading<'a> {
     frames: Vec<Frame>,
-    file: &'a [Tok],
+    toks: &'a [Tok],
     at: usize,
+    end: usize,
+    more: &'a [Stretch],
+    /// how many of those were begun
+    begun: usize,
+}
+
+impl<'a> Reading<'a> {
+    fn of(toks: &'a [Tok]) -> Self {
+        Reading { frames: Vec::new(), toks, at: 0, end: toks.len(), more: &[], begun: 0 }
+    }
 }
 
 struct Frame {
     toks: Arc<Vec<Tok>>,
     at: usize,
-    /// the macro whose tokens these are, to be used again after them (or `NONE`)
+    /// the macro whose tokens these are, to be used again after them
     of: usize,
 }
-
-const NONE: usize = usize::MAX;
 
 /// Whether `#if` parts are being read: whether this one is, whether one of its kind was, and whether what it's in is.
 struct Condition {
@@ -86,14 +139,22 @@ struct Condition {
     at: u32,
 }
 
+/// How many lines end in `text`. (Counted in bytes, a few at a time as they can't count far: many bytes are looked at at once then.)
+fn lines(text: &[u8]) -> usize {
+    text.chunks(240).map(|some| usize::from(some.iter().map(|b| u8::from(*b == b'\n')).sum::<u8>())).sum()
+}
+
+/// Text of fewer tokens than this isn't worth another thread.
+const PIECE: usize = 1 << 14;
+
 impl<'o> Preprocessor<'o> {
     pub fn new(folders: &'o [PathBuf]) -> Self {
         let words = Words::new();
         let mut p = Preprocessor {
             words,
-            macros: Vec::new(),
-            defs: Vec::new(),
-            files: Vec::new(),
+            known: Known::default(),
+            now: 0,
+            stretches: Vec::new(),
             by_path: HashMap::default(),
             out: Vec::new(),
             problems: Vec::new(),
@@ -103,11 +164,10 @@ impl<'o> Preprocessor<'o> {
             packs: Vec::new(),
             pack: 0,
             size: 1,
-            lines: Vec::new(),
-            counted: (usize::MAX, 0, 1),
+            pack_at: None,
         };
         for word in [w::LINE_, w::FILE_, w::DATE_, w::TIME_, w::COUNTER_] {
-            p.define(Macro { name: word, what: What::Made(word), params: None, variadic: false, body: Arc::default(), off: false, at: 0 });
+            p.define(word, What::Made(word), None, false, Vec::new(), 0);
         }
         p
     }
@@ -119,23 +179,41 @@ impl<'o> Preprocessor<'o> {
     /// Reads a text as one of the program's files; what it has goes into `out`.
     pub fn text(&mut self, name: &str, path: Option<PathBuf>, text: &'static [u8]) {
         let file = self.add(name.to_string(), path, text);
+        crate::fast::done("C: a file's words");
         self.read(file);
+        crate::fast::done("C: lines that start with `#`");
+        self.put_in();
+        crate::fast::done("C: macros put in");
     }
 
     fn add(&mut self, name: String, path: Option<PathBuf>, text: &'static [u8]) -> usize {
         let base = self.size as u32;
         self.size += text.len() + 1;
-        let toks = Arc::new(lex::lex(text, base, &mut self.words));
-        self.files.push(File { name, path, base, text, toks, once: false });
-        self.files.len() - 1
+        if text.len() > 1 << 20 {
+            crate::fast::done("C: up to a big file's words");
+        }
+        let toks = lex::lex(text, base, &mut self.words);
+        let hashes = crate::fast::runs(toks.len(), |some| {
+            let first = some.start;
+            toks[some].iter().enumerate().filter(|(_, t)| t.flags & LINE != 0 && t.is(P::Hash)).map(|(i, _)| (first + i) as u32).collect::<Vec<u32>>()
+        });
+        if text.len() > 1 << 20 {
+            crate::fast::done("C: a big file's words");
+        }
+        self.known.files.push(File { name, path, base, text, toks: Arc::new(toks), hashes: Arc::new(hashes.concat()), once: false });
+        self.known.files.len() - 1
     }
 
     /// Reads what's Surf's own after the program, whose macros mean nothing there; gives where it starts.
     pub fn after(&mut self, name: &str, text: &'static str) -> u32 {
-        for i in 0..self.macros.len() {
-            let own = |m: &Macro| !self.files[self.file_at(m.at)].name.starts_with('<');
-            if self.macros[i] != 0 && own(&self.defs[self.macros[i] as usize - 1]) {
-                self.macros[i] = 0;
+        self.now += 1;
+        for i in 0..self.known.macros.len() {
+            let own = |m: &Macro| !self.known.files[self.known.file_at(m.at)].name.starts_with('<');
+            if let Some(m) = (self.known.macros[i] as usize).checked_sub(1)
+                && own(&self.known.defs[m])
+            {
+                let m = &mut self.known.defs[m];
+                m.until = m.until.min(self.now);
             }
         }
         let start = self.size as u32;
@@ -143,61 +221,70 @@ impl<'o> Preprocessor<'o> {
         start
     }
 
-    fn define(&mut self, m: Macro) {
-        let name = m.name as usize;
-        if self.macros.len() <= name {
-            self.macros.resize((name + 1).max(self.words.len()), 0);
+    fn define(&mut self, name: u32, what: What, params: Option<usize>, variadic: bool, body: Vec<Tok>, at: u32) {
+        let i = name as usize;
+        if self.known.macros.len() <= i {
+            self.known.macros.resize((i + 1).max(self.words.len()), 0);
         }
-        self.defs.push(m);
-        self.macros[name] = self.defs.len() as u32;
+        self.undefine(name);
+        let before = self.known.macros[i];
+        self.known.defs.push(Macro { what, params, variadic, body: Arc::new(body), at, from: self.now, until: u32::MAX, before });
+        self.known.macros[i] = self.known.defs.len() as u32;
+    }
+
+    /// There's no macro `name` from here on.
+    fn undefine(&mut self, name: u32) {
+        self.now += 1;
+        if let Some(m) = self.known.macros.get(name as usize).and_then(|m| self.known.defs.get_mut((*m as usize).wrapping_sub(1))) {
+            m.until = m.until.min(self.now);
+        }
     }
 
     fn macro_of(&self, t: &Tok) -> Option<usize> {
-        match self.macros.get(t.v as usize) {
-            Some(n) if *n > 0 && t.k == K::Ident => Some(*n as usize - 1),
-            _ => None,
-        }
+        self.known.macro_of(t, self.now)
     }
 
+    /// What `work` gives, which puts in what macros stand for in a line that starts with `#`.
+    fn made<R>(&mut self, work: impl Fn(&mut Maker) -> R) -> R {
+        let mut maker = Maker::new(&self.known, &mut self.words, self.now, self.counter);
+        let made = work(&mut maker);
+        // (`__COUNTER__` counts in the text before it first)
+        if maker.counted && !self.stretches.is_empty() {
+            self.put_in();
+            let mut maker = Maker::new(&self.known, &mut self.words, self.now, self.counter);
+            let made = work(&mut maker);
+            self.counter = maker.counter;
+            self.problems.append(&mut maker.problems);
+            return made;
+        }
+        self.counter = maker.counter;
+        self.problems.append(&mut maker.problems);
+        made
+    }
+
+    /// All of `toks` with the macros in it as what they stand for.
+    fn expand_all(&mut self, toks: &[Tok]) -> Vec<Tok> {
+        self.made(|maker| maker.expand_all(toks))
+    }
+
+    /// Goes through the lines of `file` that start with `#`.
     fn read(&mut self, file: usize) {
         if self.depth > 190 {
-            let at = self.files[file].base;
+            let at = self.known.files[file].base;
             return self.problem(at, "files include one another without end");
         }
         self.depth += 1;
-        let toks = self.files[file].toks.clone();
-        self.out.reserve(toks.len());
+        let (toks, hashes) = (self.known.files[file].toks.clone(), self.known.files[file].hashes.clone());
+        let last = toks.len() - 1;
         let mut conditions: Vec<Condition> = Vec::new();
         let mut i = 0;
-        loop {
-            let t = toks[i];
-            if t.flags & LINE != 0 {
-                if t.is(P::Hash) {
-                    i = self.directive(&toks, i + 1, file, &mut conditions);
-                    continue;
-                }
-                if t.k == K::End {
-                    break;
-                }
-                if conditions.last().is_some_and(|c| !c.on) {
-                    // (to the next line that starts with `#`)
-                    i += 1;
-                    while toks[i].flags & LINE == 0 || !(toks[i].is(P::Hash) || toks[i].k == K::End) {
-                        i += 1;
-                    }
-                    continue;
-                }
+        for hash in hashes.iter().map(|at| *at as usize).chain([last]) {
+            if conditions.last().is_none_or(|c| c.on) && (i < hash || self.pack_at.is_some()) {
+                self.stretches.push(Stretch { file, from: i, end: hash, now: self.now, pack: self.pack_at.take() });
             }
-            if self.macro_of(&t).is_some() {
-                let mut reading = Reading { frames: Vec::new(), file: &toks, at: i + 1 };
-                let mut out = std::mem::take(&mut self.out);
-                self.expand(t, &mut reading, &mut out);
-                self.out = out;
-                i = reading.at;
-                continue;
+            if hash < last {
+                i = self.directive(&toks, hash + 1, file, &mut conditions);
             }
-            self.out.push(t);
-            i += 1;
         }
         if let Some(c) = conditions.last() {
             let at = c.at;
@@ -206,17 +293,195 @@ impl<'o> Preprocessor<'o> {
         self.depth -= 1;
     }
 
+    /// Puts what the macros in the `stretches` stand for in them, and all of it into `out`.
+    fn put_in(&mut self) {
+        let stretches = std::mem::take(&mut self.stretches);
+        let all: usize = stretches.iter().map(|s| s.end - s.from).sum();
+        let pieces = crate::fast::threads(all, PIECE);
+        let (known, counter) = (&self.known, self.counter);
+        if pieces < 2 {
+            let mut maker = Maker::new(known, &mut self.words, self.now, counter);
+            self.out.reserve(all + all / 8);
+            maker.text(&stretches, (0, 0), (stretches.len(), 0), &mut self.out);
+            self.counter = maker.counter;
+            self.problems.append(&mut maker.problems);
+            return;
+        }
+        // (where each piece starts: a stretch, and how far into it. It's after a statement's or a function's last line: hardly
+        // ever in the middle of a macro's arguments)
+        let mut cuts = vec![(0, 0)];
+        let mut before = 0;
+        for (i, s) in stretches.iter().enumerate() {
+            let long = s.end - s.from;
+            while cuts.len() < pieces && all * cuts.len() / pieces < before + long {
+                let wanted = s.from + all * cuts.len() / pieces - before;
+                let toks = &known.files[s.file].toks[..s.end];
+                let at = (wanted.max(s.from + 1)..s.end).find(|at| toks[*at].flags & LINE != 0 && (toks[at - 1].is(P::Semi) || toks[at - 1].is(P::RBrace)));
+                cuts.push(at.map_or((i + 1, 0), |at| (i, at - s.from)));
+            }
+            before += long;
+        }
+        cuts.resize(pieces + 1, (stretches.len(), 0));
+        let words = Arc::new(std::mem::take(&mut self.words));
+        let make = |k: usize, from: (usize, usize), counter: u32| {
+            let mut own = Words::over(words.clone());
+            let mut maker = Maker::new(known, &mut own, 0, counter);
+            let mut out = Vec::with_capacity(all / pieces + all / pieces / 4);
+            let end = maker.text(&stretches, from, cuts[k + 1], &mut out);
+            let (counted, problems) = (maker.counted, std::mem::take(&mut maker.problems));
+            (out, own, end, problems, counted)
+        };
+        let mut made = crate::fast::abreast(pieces, |k| make(k, cuts[k], counter));
+        if made.iter().any(|piece| piece.4) {
+            // (what counts is counted from the first to the last)
+            drop(made);
+            self.words = Arc::into_inner(words).expect("no thread has it any more");
+            let mut maker = Maker::new(known, &mut self.words, self.now, counter);
+            maker.text(&stretches, (0, 0), (stretches.len(), 0), &mut self.out);
+            self.counter = maker.counter;
+            self.problems.append(&mut maker.problems);
+            return;
+        }
+        for k in 1..pieces {
+            // (one that started in the middle of a macro's arguments)
+            let before = made[k - 1].2;
+            if before != cuts[k] && made[k - 1].2 > cuts[k] {
+                made[k] = make(k, before, counter);
+            }
+        }
+        let mut owns = Vec::with_capacity(pieces);
+        // (after what there is already)
+        let mut outs = vec![std::mem::take(&mut self.out)];
+        for (out, own, _, mut problems, _) in made {
+            self.problems.append(&mut problems);
+            owns.push(own.own());
+            outs.push(out);
+        }
+        self.words = Arc::into_inner(words).expect("no thread has it any more");
+        let first = self.words.len() as u32;
+        // (the words made are numbered as if one thread had made them)
+        let numbers: Vec<Vec<u32>> = owns.into_iter().map(|own| own.into_iter().map(|(text, hash)| self.words.hashed(text, hash)).collect()).collect();
+        // (with room for Surf's own, which comes after it)
+        self.out = crate::fast::joined(outs, 1 << 16, |k, out| {
+            let Some(numbers) = k.checked_sub(1).map(|k| &numbers[k]).filter(|numbers| !numbers.is_empty()) else { return };
+            for t in out.iter_mut().filter(|t| t.v >= first && !matches!(t.k, K::Punct | K::End | K::Pack)) {
+                t.v = numbers[(t.v - first) as usize];
+            }
+        });
+    }
+}
+
+impl Known {
+    /// The macro that `t` names, of those there were `now`.
+    fn macro_of(&self, t: &Tok, now: u32) -> Option<usize> {
+        let mut m = match self.macros.get(t.v as usize) {
+            Some(m) if t.k == K::Ident => *m as usize,
+            _ => return None,
+        };
+        while m > 0 {
+            let def = &self.defs[m - 1];
+            if def.from <= now {
+                return (now < def.until).then_some(m - 1);
+            }
+            m = def.before as usize;
+        }
+        None
+    }
+
+    pub fn file_at(&self, at: u32) -> usize {
+        self.files.partition_point(|f| f.base <= at).saturating_sub(1)
+    }
+
+    pub fn line_of(&self, at: u32) -> usize {
+        let file = &self.files[self.file_at(at)];
+        let end = (at.saturating_sub(file.base) as usize).min(file.text.len());
+        lines(&file.text[..end]) + 1
+    }
+}
+
+impl<'p> Maker<'p> {
+    fn new(known: &'p Known, words: &'p mut Words, now: u32, counter: u32) -> Self {
+        Maker { known, words, now, off: Vec::new(), problems: Vec::new(), counter, counted: false, line: (usize::MAX, 0, 1), late: Vec::new() }
+    }
+
+    fn problem(&mut self, at: u32, message: impl Into<String>) {
+        self.problems.push(Problem::new(at, message));
+    }
+
+    fn macro_of(&self, t: &Tok) -> Option<usize> {
+        self.known.macro_of(t, self.now)
+    }
+
+    /// What's in the `stretches` up to `stop`, with what macros stand for, into `out`. A place in them is which one, and how far
+    /// into it; gives the one it came to, which is after `stop` if a macro's arguments go on there.
+    fn text(&mut self, stretches: &[Stretch], (mut s, mut i): (usize, usize), stop: (usize, usize), out: &mut Vec<Tok>) -> (usize, usize) {
+        'stretches: while (s, i) < stop {
+            let Stretch { file, from, end, now, pack } = &stretches[s];
+            self.now = *now;
+            if i == 0 {
+                out.extend(pack);
+            }
+            let toks = &self.known.files[*file].toks[..*end];
+            let end = if s == stop.0 { from + stop.1 } else { *end };
+            let mut at = from + i;
+            while at < end {
+                let t = toks[at];
+                if let Some(m) = self.macro_of(&t) {
+                    // (most stand for nothing, or for one thing that's no macro: that's all there is to it)
+                    let Macro { what, params, body, .. } = &self.known.defs[m];
+                    if matches!(what, What::Tokens) && params.is_none() && t.flags & DONE == 0 {
+                        match body[..] {
+                            [] => {
+                                at += 1;
+                                continue;
+                            }
+                            [only] if !only.is(P::Paste) && self.macro_of(&only).is_none() => {
+                                out.push(Tok { at: t.at, flags: only.flags & DONE | t.flags & (LINE | SPACE), ..only });
+                                at += 1;
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let mut reading = Reading { frames: Vec::new(), toks, at: at + 1, end: toks.len(), more: &stretches[s + 1..], begun: 0 };
+                    self.expand(t, &mut reading, out);
+                    out.append(&mut self.late);
+                    at = reading.at;
+                    if reading.begun > 0 {
+                        // (its arguments went on after a line that starts with `#`)
+                        s += reading.begun;
+                        i = at - stretches[s].from;
+                        continue 'stretches;
+                    }
+                    continue;
+                }
+                // (all up to the next macro's name, at once)
+                let first = at;
+                at += 1;
+                while at < end && self.macro_of(&toks[at]).is_none() {
+                    at += 1;
+                }
+                out.extend_from_slice(&toks[first..at]);
+            }
+            (s, i) = if at >= toks.len() { (s + 1, 0) } else { (s, at - from) };
+        }
+        (s, i)
+    }
+
     // ---- macros ----
 
     /// Token `t`, a macro's name, as what it stands for, into `out`: all that `reading` has of macros is read then.
-    fn expand(&mut self, t: Tok, reading: &mut Reading, out: &mut Vec<Tok>) {
+    fn expand<'a>(&mut self, t: Tok, reading: &mut Reading<'a>, out: &mut Vec<Tok>)
+    where
+        'p: 'a,
+    {
         let mut t = t;
         let flags = t.flags;
         let first = out.len();
         loop {
             match self.macro_of(&t) {
                 Some(m) if t.flags & DONE == 0 => {
-                    if self.defs[m].off {
+                    if self.off.contains(&m) {
                         t.flags |= DONE;
                         out.push(t);
                     } else if !self.start(m, t, reading) {
@@ -244,24 +509,35 @@ impl<'o> Preprocessor<'o> {
             }
             let of = frame.of;
             reading.frames.pop();
-            if of != NONE {
-                self.defs[of].off = false;
-            }
+            self.off.retain(|m| *m != of);
         }
         None
     }
 
     /// The next token, of the file too.
-    fn next(&mut self, reading: &mut Reading) -> Option<Tok> {
+    fn next<'a>(&mut self, reading: &mut Reading<'a>) -> Option<Tok>
+    where
+        'p: 'a,
+    {
         if let Some(t) = self.next_made(reading) {
             return Some(t);
         }
-        let t = *reading.file.get(reading.at)?;
-        if t.k == K::End {
-            return None;
+        while reading.at == reading.end {
+            // (on after a line that starts with `#`, in the same file)
+            let Stretch { file, from, end, now, pack } = reading.more.get(reading.begun).filter(|s| self.same_file(reading, s))?;
+            reading.toks = &self.known.files[*file].toks;
+            (reading.at, reading.end) = (*from, *end);
+            reading.begun += 1;
+            self.now = *now;
+            self.late.extend(pack);
         }
+        let t = reading.toks[reading.at];
         reading.at += 1;
         Some(t)
+    }
+
+    fn same_file(&self, reading: &Reading, s: &Stretch) -> bool {
+        reading.toks.first().is_some_and(|first| self.known.files[s.file].toks[0].at == first.at)
     }
 
     /// Whether the next token is a `(`.
@@ -271,16 +547,23 @@ impl<'o> Preprocessor<'o> {
                 return t.is(P::LParen);
             }
         }
-        reading.file.get(reading.at).is_some_and(|t| t.is(P::LParen))
+        if reading.at < reading.end {
+            return reading.toks[reading.at].is(P::LParen);
+        }
+        let next = reading.more[reading.begun.min(reading.more.len())..].iter().find(|s| s.from < s.end);
+        next.is_some_and(|s| self.same_file(reading, s) && self.known.files[s.file].toks[s.from].is(P::LParen))
     }
 
     /// Puts what macro `m`, named by `t`, stands for before what's read next; false if it's a name without its `(...)`.
-    fn start(&mut self, m: usize, t: Tok, reading: &mut Reading) -> bool {
-        let made = match self.defs[m].what {
+    fn start<'a>(&mut self, m: usize, t: Tok, reading: &mut Reading<'a>) -> bool
+    where
+        'p: 'a,
+    {
+        let made = match self.known.defs[m].what {
             What::Made(which) => Arc::new(vec![self.made(which, t)]),
-            What::Tokens => match self.defs[m].params {
+            What::Tokens => match self.known.defs[m].params {
                 None => {
-                    let body = self.defs[m].body.clone();
+                    let body = self.known.defs[m].body.clone();
                     if body.is_empty() {
                         return true;
                     }
@@ -299,13 +582,16 @@ impl<'o> Preprocessor<'o> {
                 }
             },
         };
-        self.defs[m].off = true;
+        self.off.push(m);
         reading.frames.push(Frame { toks: made, at: 0, of: m });
         true
     }
 
-    fn arguments(&mut self, m: usize, params: usize, t: Tok, reading: &mut Reading) -> Option<Vec<Vec<Tok>>> {
-        let variadic = self.defs[m].variadic;
+    fn arguments<'a>(&mut self, m: usize, params: usize, t: Tok, reading: &mut Reading<'a>) -> Option<Vec<Vec<Tok>>>
+    where
+        'p: 'a,
+    {
+        let variadic = self.known.defs[m].variadic;
         self.next(reading);
         let mut args = vec![Vec::new()];
         let mut depth = 0;
@@ -354,7 +640,7 @@ impl<'o> Preprocessor<'o> {
             return toks.to_vec();
         }
         let mut out = Vec::with_capacity(toks.len() * 2);
-        let mut reading = Reading { frames: Vec::new(), file: toks, at: 0 };
+        let mut reading = Reading::of(toks);
         while let Some(t) = self.next(&mut reading) {
             if self.macro_of(&t).is_some() {
                 self.expand(t, &mut reading, &mut out);
@@ -367,8 +653,8 @@ impl<'o> Preprocessor<'o> {
 
     /// Macro `m`'s body with `args` for its parameters.
     fn substitute(&mut self, m: usize, t: Tok, args: &[Vec<Tok>]) -> Arc<Vec<Tok>> {
-        let body = self.defs[m].body.clone();
-        let (variadic, with_args) = (self.defs[m].variadic, self.defs[m].params.is_some());
+        let body = self.known.defs[m].body.clone();
+        let (variadic, with_args) = (self.known.defs[m].variadic, self.known.defs[m].params.is_some());
         let mut expanded: Vec<Option<Vec<Tok>>> = vec![None; args.len()];
         let mut out: Vec<Tok> = Vec::with_capacity(body.len() + args.iter().map(Vec::len).sum::<usize>());
         // (`##` before what's next; and whether what's before it was nothing)
@@ -475,33 +761,23 @@ impl<'o> Preprocessor<'o> {
         Tok { at, v: self.words.made(text), k: K::Text, flags: 0 }
     }
 
-    /// `#line 10 "file"`: what the next line is said to be.
-    fn line(&mut self, rest: &[Tok], at: u32) {
-        let rest = self.expand_all(rest);
-        let number = rest.first().and_then(|t| std::str::from_utf8(self.words.spelling(t)).ok()?.parse::<usize>().ok());
-        let Some(number) = number else { return self.problem(at, "`#line` needs a number") };
-        let name = rest.get(1).filter(|t| t.k == K::Text).map(|t| String::from_utf8_lossy(self.words.bytes(t.v)).trim_matches('"').to_string());
-        let (here, file) = (self.line_of(at), self.file_at(at));
-        self.lines.push((at, file, number as i64 - here as i64 - 1, name));
-    }
-
     /// The file and line `at` is said to be in.
     fn said(&mut self, at: u32) -> (String, usize) {
-        let file = self.file_at(at);
+        let file = self.known.file_at(at);
         // (counted on from the last one asked for: a big file asks thousands of times)
-        let offset = (at.saturating_sub(self.files[file].base) as usize).min(self.files[file].text.len());
-        let (from, mut line) = if self.counted.0 == file && self.counted.1 <= offset { (self.counted.1, self.counted.2) } else { (0, 1) };
-        line += self.files[file].text[from..offset].iter().filter(|b| **b == b'\n').count();
-        self.counted = (file, offset, line);
+        let offset = (at.saturating_sub(self.known.files[file].base) as usize).min(self.known.files[file].text.len());
+        let (from, mut line) = if self.line.0 == file && self.line.1 <= offset { (self.line.1, self.line.2) } else { (0, 1) };
+        line += lines(&self.known.files[file].text[from..offset]);
+        self.line = (file, offset, line);
         let mut name = None;
         let mut by = 0;
-        for (_, _, more, called) in self.lines.iter().filter(|(from, of, ..)| *of == file && *from < at) {
+        for (_, _, more, called) in self.known.lines.iter().filter(|(from, of, ..)| *of == file && *from < at) {
             by = *more;
             if called.is_some() {
                 name = called.clone();
             }
         }
-        (name.unwrap_or_else(|| self.files[file].name.clone()), (line as i64 + by).max(0) as usize)
+        (name.unwrap_or_else(|| self.known.files[file].name.clone()), (line as i64 + by).max(0) as usize)
     }
 
     /// `__LINE__` and the others.
@@ -516,21 +792,23 @@ impl<'o> Preprocessor<'o> {
             w::DATE_ => (K::Text, "\"Jan  1 2026\"".to_string()),
             w::TIME_ => (K::Text, "\"00:00:00\"".to_string()),
             _ => {
-                self.counter += 1;
+                (self.counter, self.counted) = (self.counter + 1, true);
                 (K::Number, (self.counter - 1).to_string())
             }
         };
         Tok { at: t.at, v: self.words.made(text.into_bytes()), k, flags: t.flags & SPACE }
     }
+}
 
-    pub fn file_at(&self, at: u32) -> usize {
-        self.files.partition_point(|f| f.base <= at).saturating_sub(1)
-    }
-
-    pub fn line_of(&self, at: u32) -> usize {
-        let file = &self.files[self.file_at(at)];
-        let end = (at.saturating_sub(file.base) as usize).min(file.text.len());
-        file.text[..end].iter().filter(|b| **b == b'\n').count() + 1
+impl Preprocessor<'_> {
+    /// `#line 10 "file"`: what the next line is said to be.
+    fn line(&mut self, rest: &[Tok], at: u32) {
+        let rest = self.expand_all(rest);
+        let number = rest.first().and_then(|t| std::str::from_utf8(self.words.spelling(t)).ok()?.parse::<usize>().ok());
+        let Some(number) = number else { return self.problem(at, "`#line` needs a number") };
+        let name = rest.get(1).filter(|t| t.k == K::Text).map(|t| String::from_utf8_lossy(self.words.bytes(t.v)).trim_matches('"').to_string());
+        let (here, file) = (self.known.line_of(at), self.known.file_at(at));
+        self.known.lines.push((at, file, number as i64 - here as i64 - 1, name));
     }
 
     // ---- directives ----
@@ -589,16 +867,13 @@ impl<'o> Preprocessor<'o> {
             _ if !on => {}
             w::DEFINE => self.define_line(rest, name.at),
             w::UNDEF => {
-                if let Some(t) = rest.first()
-                    && let Some(m) = self.macros.get_mut(t.v as usize)
-                    && t.k == K::Ident
-                {
-                    *m = 0;
+                if let Some(t) = rest.first().filter(|t| t.k == K::Ident) {
+                    self.undefine(t.v);
                 }
             }
             w::INCLUDE | w::INCLUDE_NEXT => self.include(rest, name.at, file),
             w::ERROR | w::WARNING => {
-                let text = self.text_of(rest, name.at);
+                let text = self.made(|maker| maker.text_of(rest, name.at));
                 let text = String::from_utf8_lossy(self.words.bytes(text.v)).trim_matches('"').to_string();
                 if name.v == w::ERROR {
                     self.problem(name.at, format!("#error {text}"));
@@ -657,7 +932,7 @@ impl<'o> Preprocessor<'o> {
         if let Some(first) = body.first_mut() {
             first.flags &= !SPACE;
         }
-        self.define(Macro { name: name.v, what: What::Tokens, params: params.map(|p| p.len()), variadic, body: Arc::new(body), off: false, at });
+        self.define(name.v, What::Tokens, params.map(|p| p.len()), variadic, body, at);
     }
 
     fn include(&mut self, rest: &[Tok], at: u32, file: usize) {
@@ -686,7 +961,7 @@ impl<'o> Preprocessor<'o> {
         };
         match self.find(&name, quoted, file) {
             Some(found) => {
-                if !self.files[found].once {
+                if !self.known.files[found].once {
                     self.read(found);
                 }
             }
@@ -706,7 +981,7 @@ impl<'o> Preprocessor<'o> {
     fn find(&mut self, name: &str, quoted: bool, file: usize) -> Option<usize> {
         let mut tried: Vec<PathBuf> = Vec::new();
         if quoted {
-            let folder = self.files[file].path.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
+            let folder = self.known.files[file].path.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
             tried.push(folder.join(name));
         }
         tried.extend(self.folders.iter().map(|f| f.join(name)));
@@ -714,7 +989,7 @@ impl<'o> Preprocessor<'o> {
             if let Some(found) = self.by_path.get(&path) {
                 return Some(*found);
             }
-            if let Ok(text) = std::fs::read(&path) {
+            if let Ok(text) = crate::fast::read(&path) {
                 let shown = path.display().to_string().replace('\\', "/");
                 let found = self.add(shown, Some(path.clone()), Box::leak(text.into_boxed_slice()));
                 self.by_path.insert(path, found);
@@ -733,7 +1008,7 @@ impl<'o> Preprocessor<'o> {
 
     fn pragma(&mut self, rest: &[Tok], at: u32, file: usize) {
         match rest.first() {
-            Some(t) if t.is_word(w::ONCE) => self.files[file].once = true,
+            Some(t) if t.is_word(w::ONCE) => self.known.files[file].once = true,
             Some(t) if t.is_word(w::PACK) => {
                 let number = rest.iter().find(|t| t.k == K::Number).and_then(|t| self.words.text(t.v).parse::<u32>().ok());
                 if rest.iter().any(|t| t.is_word(w::PUSH)) {
@@ -744,7 +1019,7 @@ impl<'o> Preprocessor<'o> {
                 } else {
                     self.pack = number.unwrap_or(0);
                 }
-                self.out.push(Tok { at, v: self.pack, k: K::Pack, flags: 0 });
+                self.pack_at = Some(Tok { at, v: self.pack, k: K::Pack, flags: 0 });
             }
             _ => {}
         }
@@ -773,7 +1048,7 @@ impl<'o> Preprocessor<'o> {
                 let quoted = inside.first().is_some_and(|t| t.k == K::Text);
                 let name: String = inside.iter().map(|t| String::from_utf8_lossy(self.words.spelling(t)).into_owned()).collect();
                 let name = name.trim_matches(['"', '<', '>']).to_string();
-                let file = self.file_at(at);
+                let file = self.known.file_at(at);
                 toks.push(number(self.find(&name, quoted, file).is_some(), &t));
                 i = end + 1;
             } else {

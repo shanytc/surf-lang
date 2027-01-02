@@ -292,14 +292,14 @@ pub fn generate(
         cg.out.push_str(&common::cpu_check(dialect, cpu.level()));
     }
 
-    let (mut externs, mut libraries) = common::externs_and_libraries(&emitted, functions, dialect);
+    let (mut externs, mut libraries) = common::externs_and_libraries(&emitted, functions, dialect, |_| None);
     for f in &cg.c_functions {
         common::add_extern(f, dialect.target, &mut externs, &mut libraries);
     }
     let globals: Vec<String> = if console { vec![dialect.function_symbol(common::CODE_PAGE_GLOBAL)] } else { Vec::new() };
-    common::drop_unread_data(&mut cg.globals, &[&cg.out], std::iter::empty());
+    common::drop_unread_data(&mut cg.globals, &[&cg.out], |_| Default::default());
     let mut asm = dialect.file_header(&externs, &libraries);
-    asm.push_str(&common::data_section(dialect, &cg.literals, &globals, &cg.globals, None));
+    asm.push_str(&common::data_section(dialect, (&cg.literals, None), &globals, &cg.globals, None));
     asm.push_str(dialect.code_section());
     asm.push_str(&cg.out);
     asm.push_str(&dialect.file_footer(&externs));
@@ -1283,6 +1283,14 @@ impl CodeGen<'_> {
 
     /// Evaluate the float `expr` into st(0) (an int is converted).
     fn float(&mut self, expr: &Expr, frame: &Frame) {
+        let kept = self.types.keep_row(expr);
+        self.float_value(expr, frame);
+        if kept {
+            self.types.forget_row();
+        }
+    }
+
+    fn float_value(&mut self, expr: &Expr, frame: &Frame) {
         let d = self.d;
         let ty = self.types.of(expr).resolved();
         if !ty.is_float() {
@@ -2071,6 +2079,15 @@ impl CodeGen<'_> {
 
     /// Evaluate `expr` into eax. A float is truncated to an int (`int(x)`, `x as int`).
     fn expr(&mut self, expr: &Expr, frame: &Frame) {
+        // (what each part of a long row of operators gives is worked out once: see `Types::keep_row`)
+        let kept = self.types.keep_row(expr);
+        self.value(expr, frame);
+        if kept {
+            self.types.forget_row();
+        }
+    }
+
+    fn value(&mut self, expr: &Expr, frame: &Frame) {
         let d = self.d;
         if self.types.of(expr).resolved().is_float() {
             // truncate: round toward zero for this one store

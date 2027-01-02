@@ -16,6 +16,7 @@ mod near;
 use super::cells::exprs_mut;
 use super::operators::each_expr;
 use super::optimize::children_mut;
+use super::within::{LISTED, Within};
 use super::{Expr, IRNode, Literal, Local, Part, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use near::Near;
@@ -79,19 +80,13 @@ pub fn whole_list(name: &str) -> bool {
 /// Lowered program `nodes`, for a target whose pointers take `pointer` bytes, with its loops
 /// through lists made quick: for the shorter code (`small`), no loop is made twice, and nothing
 /// outside loops is touched.
-pub fn list_loops(mut nodes: Vec<IRNode>, pointer: i64, small: bool) -> Vec<IRNode> {
-    let lists = |node: &IRNode| {
-        let mut lists = false;
-        each_expr(std::slice::from_ref(node), &mut |e| lists |= matches!(e, Expr::Call { name, .. } if name == AT));
-        lists
-    };
-    let lists: Vec<bool> = crate::fast::parts(&nodes, |part| part.iter().map(lists).collect::<Vec<_>>()).concat();
-    if !lists.contains(&true) {
+pub fn list_loops(mut nodes: Vec<IRNode>, within: &Within, pointer: i64, small: bool) -> Vec<IRNode> {
+    if within.those(&mut nodes, LISTED).is_empty() {
         return nodes;
     }
     let quiet = quiet_functions(&nodes);
     // (one that reads no value of a list stays as it is)
-    let mut those: Vec<&mut IRNode> = nodes.iter_mut().zip(lists).filter(|(_, lists)| *lists).map(|(node, _)| node).collect();
+    let mut those: Vec<&mut IRNode> = within.those(&mut nodes, LISTED);
     crate::fast::parts_mut(&mut those, |part| {
         for node in part {
             if let IRNode::Function { name, params, body, .. } = &mut **node {

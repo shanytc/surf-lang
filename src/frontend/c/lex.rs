@@ -1,8 +1,6 @@
 //! C's tokens, as the preprocessor sees them: a whole file at once. Each word, number and text is kept once and known
 //! by its number, so that comparing two is comparing numbers.
 
-use crate::fast::HashMap;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum K {
@@ -74,7 +72,92 @@ pub fn sign_text(v: u32) -> &'static str {
 #[derive(Default)]
 pub struct Words {
     texts: Vec<&'static [u8]>,
-    by_text: HashMap<&'static [u8], u32>,
+    /// each one's `hash`
+    hashes: Vec<u32>,
+    /// where each is found, by the first bits of its hash: several threads can look for words of their own share at once
+    shares: [Share; SHARES],
+    /// those there were before, which these are numbered on from
+    under: Option<std::sync::Arc<Words>>,
+    first: u32,
+}
+
+const SHARES: usize = 16;
+
+/// Which share a word with hash `h` is in.
+fn share(h: u32) -> usize {
+    (h >> 28) as usize
+}
+
+/// Some of the words: a word is at the place its hash says, or the next free one after it: its hash and its number + 1 (0: free).
+#[derive(Default)]
+struct Share {
+    places: Vec<(u32, u32)>,
+    count: usize,
+}
+
+impl Share {
+    /// The number of the word with hash `h` that `is` the one.
+    fn found(&self, h: u32, is: impl Fn(u32) -> bool) -> Option<u32> {
+        let last = self.places.len().wrapping_sub(1);
+        let mut at = h as usize & last;
+        while let Some(&(other, n)) = self.places.get(at)
+            && n != 0
+        {
+            if other == h && is(n - 1) {
+                return Some(n - 1);
+            }
+            at = (at + 1) & last;
+        }
+        None
+    }
+
+    fn put(&mut self, h: u32, id: u32) {
+        if 2 * self.count >= self.places.len() {
+            self.grow((4 * self.count).max(16));
+        }
+        self.count += 1;
+        put(&mut self.places, h, id + 1);
+    }
+
+    /// Have at least `places`.
+    fn grow(&mut self, places: usize) {
+        let before = std::mem::replace(&mut self.places, vec![(0, 0); places.next_power_of_two()]);
+        before.into_iter().filter(|(_, n)| *n != 0).for_each(|(h, n)| put(&mut self.places, h, n));
+    }
+}
+
+fn put(places: &mut [(u32, u32)], h: u32, n: u32) {
+    let last = places.len() - 1;
+    let mut at = h as usize & last;
+    while places[at].1 != 0 {
+        at = (at + 1) & last;
+    }
+    places[at] = (h, n);
+}
+
+/// A number that's another for most other texts.
+fn hash(text: &[u8]) -> u32 {
+    let eight = |at: usize| u64::from_le_bytes(text[at..at + 8].try_into().expect("8 bytes"));
+    let four = |at: usize| u64::from(u32::from_le_bytes(text[at..at + 4].try_into().expect("4 bytes")));
+    let mix = |h: u64, part: u64| {
+        let all = u128::from(h ^ part).wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835);
+        all as u64 ^ (all >> 64) as u64
+    };
+    let n = text.len();
+    let mut h = n as u64;
+    let mut at = 0;
+    while at + 8 < n {
+        h = mix(h, eight(at));
+        at += 8;
+    }
+    // (the last bytes, some of them looked at twice)
+    let last = match n {
+        8.. => eight(n - 8),
+        4.. => four(0) | four(n - 4) << 32,
+        1.. => u64::from(text[0]) | u64::from(text[n / 2]) << 8 | u64::from(text[n - 1]) << 16,
+        0 => 0,
+    };
+    mix(h, last) as u32
 }
 
 macro_rules! words {
@@ -110,33 +193,126 @@ words! {
 impl Words {
     pub fn new() -> Words {
         let mut words = Words::default();
-        words.by_text.reserve(1 << 14);
+        words.shares.iter_mut().for_each(|share| share.grow((1 << 15) / SHARES));
         for text in WORDS {
             words.id(text.as_bytes());
         }
         words
     }
 
+    /// None yet, but for those of `under`.
+    pub fn over(under: std::sync::Arc<Words>) -> Words {
+        Words { first: under.len() as u32, under: Some(under), ..Words::default() }
+    }
+
+    /// Each one that isn't among those it's over, and its `hash`.
+    pub fn own(self) -> Vec<(&'static [u8], u32)> {
+        self.texts.into_iter().zip(self.hashes).collect()
+    }
+
     /// The number of the word `text`, which stays where it is as long as the compiler runs.
     pub fn id(&mut self, text: &'static [u8]) -> u32 {
-        let next = self.texts.len() as u32;
-        let id = *self.by_text.entry(text).or_insert(next);
-        if id == next {
-            self.texts.push(text);
+        self.hashed(text, hash(text))
+    }
+
+    /// The word's number, its `hash` being `h`.
+    pub fn hashed(&mut self, text: &'static [u8], h: u32) -> u32 {
+        if let Some(id) = self.found(text, h) {
+            return id;
         }
-        id
+        let id = self.texts.len() as u32;
+        self.shares[share(h)].put(h, id);
+        self.texts.push(text);
+        self.hashes.push(h);
+        self.first + id
+    }
+
+    fn found(&self, text: &[u8], h: u32) -> Option<u32> {
+        if let Some(id) = self.under.as_ref().and_then(|under| under.found(text, h)) {
+            return Some(id);
+        }
+        self.shares[share(h)].found(h, |id| self.texts[id as usize] == text).map(|id| self.first + id)
+    }
+
+    /// The numbers of each of the `pieces`' words among all of them: as if they had been found one after another, the first
+    /// piece's first.
+    fn numbers(&mut self, pieces: &[&Words]) -> Vec<Vec<u32>> {
+        if crate::fast::threads(pieces.iter().map(|own| own.texts.len()).sum(), 2000) < 2 {
+            return pieces.iter().map(|own| own.texts.iter().zip(&own.hashes).map(|(text, h)| self.hashed(text, *h)).collect()).collect();
+        }
+        /// What a share's thread found: the words that are new, by where each comes first (its piece, and its number there);
+        /// and of each piece, its words that aren't the first: which one it is (a new one's place among those, after all there were)
+        struct Found {
+            new: Vec<(u32, u32)>,
+            others: Vec<Vec<(u32, u32)>>,
+        }
+        let (texts, before) = (&self.texts, self.texts.len() as u32);
+        let shares: Vec<std::sync::Mutex<&mut Share>> = self.shares.iter_mut().map(std::sync::Mutex::new).collect();
+        let found = crate::fast::abreast(SHARES, |which| {
+            let mut share = shares[which].lock().unwrap();
+            let mut new: Vec<(u32, u32)> = Vec::new();
+            let mut others = Vec::with_capacity(pieces.len());
+            for (k, own) in pieces.iter().enumerate() {
+                let mut its = Vec::new();
+                for &(h, n) in own.shares[which].places.iter().filter(|(_, n)| *n != 0) {
+                    let text = own.texts[n as usize - 1];
+                    let same = |id: u32| match id.checked_sub(before) {
+                        Some(new_one) => {
+                            let (k, i) = new[new_one as usize];
+                            pieces[k as usize].texts[i as usize] == text
+                        }
+                        None => texts[id as usize] == text,
+                    };
+                    match share.found(h, same) {
+                        Some(id) => its.push((n - 1, id)),
+                        None => {
+                            share.put(h, before + new.len() as u32);
+                            new.push((k as u32, n - 1));
+                        }
+                    }
+                }
+                others.push(its);
+            }
+            Found { new, others }
+        });
+        drop(shares);
+        // (the new ones' numbers)
+        const LATER: u32 = u32::MAX;
+        let mut numbers: Vec<Vec<u32>> = pieces.iter().map(|own| vec![LATER; own.texts.len()]).collect();
+        found.iter().flat_map(|f| &f.new).for_each(|(k, i)| numbers[*k as usize][*i as usize] = 0);
+        for (own, numbers) in pieces.iter().zip(&mut numbers) {
+            for (i, number) in numbers.iter_mut().enumerate().filter(|(_, number)| **number == 0) {
+                *number = self.texts.len() as u32;
+                self.texts.push(own.texts[i]);
+                self.hashes.push(own.hashes[i]);
+            }
+        }
+        let new: Vec<Vec<u32>> = found.iter().map(|f| f.new.iter().map(|(k, i)| numbers[*k as usize][*i as usize]).collect()).collect();
+        for ((share, new), f) in self.shares.iter_mut().zip(&new).zip(&found) {
+            let number = |id: u32| id.checked_sub(before).map_or(id, |at| new[at as usize]);
+            if !new.is_empty() {
+                share.places.iter_mut().filter(|(_, n)| *n > before).for_each(|(_, n)| *n = number(*n - 1) + 1);
+            }
+            for (its, numbers) in f.others.iter().zip(&mut numbers) {
+                its.iter().for_each(|(i, id)| numbers[*i as usize] = number(*id));
+            }
+        }
+        numbers
     }
 
     /// `id`, for a text made along the way.
     pub fn made(&mut self, text: Vec<u8>) -> u32 {
-        match self.by_text.get(&text[..]) {
-            Some(id) => *id,
+        match self.found(&text, hash(&text)) {
+            Some(id) => id,
             None => self.id(Box::leak(text.into_boxed_slice())),
         }
     }
 
     pub fn bytes(&self, id: u32) -> &'static [u8] {
-        self.texts[id as usize]
+        match &self.under {
+            Some(under) if id < self.first => under.bytes(id),
+            _ => self.texts[(id - self.first) as usize],
+        }
     }
 
     /// A word as text (words are letters, digits and `_`; what isn't UTF-8 in one is shown as `?`).
@@ -150,7 +326,7 @@ impl Words {
     }
 
     pub fn len(&self) -> usize {
-        self.texts.len()
+        self.first as usize + self.texts.len()
     }
 
     /// How a token is written.
@@ -190,15 +366,82 @@ fn spliced(s: &[u8], i: usize) -> usize {
     }
 }
 
+/// A file this long is looked through in pieces, by several threads.
+const LONG: usize = 1 << 17;
+
 /// The tokens of `s`, a file that starts at `base`. The last is an `End`.
 pub fn lex(s: &'static [u8], base: u32, words: &mut Words) -> Vec<Tok> {
-    let mut out = Vec::with_capacity(s.len() / 5 + 16);
-    let (mut i, mut flags) = (0, LINE);
-    let at = |j: usize| s.get(j).copied().unwrap_or(0);
-    if s.starts_with(b"\xEF\xBB\xBF") {
-        i = 3;
+    let start = (if s.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }, LINE);
+    let pieces = crate::fast::threads(s.len(), LONG);
+    let mut out;
+    if pieces < 2 {
+        out = Vec::with_capacity(s.len() / 5 + 16);
+        part(s, start, s.len(), base, words, &mut out);
+    } else {
+        out = in_pieces(s, start, base, words, pieces);
     }
-    loop {
+    out.push(Tok { at: base + s.len() as u32, v: 0, k: K::End, flags: LINE });
+    out
+}
+
+/// `lex` of a long file, all but the last token, in so many `pieces`: each thread numbers the words it finds by itself, and
+/// then they're numbered as if they had been found one after another.
+fn in_pieces(s: &'static [u8], start: (usize, u8), base: u32, words: &mut Words, pieces: usize) -> Vec<Tok> {
+    // (each starts on a new line, after a function's or a struct's last if there's one near: hardly ever in the middle of a
+    // comment)
+    let mut cuts = vec![start.0];
+    for k in 1..pieces {
+        let from = (s.len() / pieces * k).max(cuts[k - 1]);
+        let near = &s[from..s.len().min(from + LONG)];
+        let line = |at: usize| near[at..].iter().position(|b| *b == b'\n').map(|more| at + more + 1);
+        let found = near.windows(3).position(|w| matches!(w, b"\n}\n" | b"\n}\r" | b"\n};")).and_then(|at| line(at + 1)).or_else(|| line(0));
+        cuts.push(found.map_or(s.len(), |at| from + at));
+    }
+    cuts.push(s.len());
+    let read = |k: usize, from: (usize, u8)| {
+        let (mut words, mut out) = (Words::default(), Vec::with_capacity((cuts[k + 1] - cuts[k]) / 5 + 16));
+        let end = part(s, from, cuts[k + 1], base, &mut words, &mut out);
+        (words, out, end)
+    };
+    let mut made = crate::fast::abreast(pieces, |k| read(k, if k == 0 { start } else { (cuts[k], LINE) }));
+    for k in 1..pieces {
+        // (one that started in the middle of something after all)
+        let before = made[k - 1].2;
+        if before != (cuts[k], LINE) {
+            made[k] = read(k, before);
+            crate::fast::done(&format!("C: . again {k}"));
+        }
+    }
+    // (each piece's numbers of words, in all of them)
+    let numbers = words.numbers(&made.iter().map(|(own, ..)| own).collect::<Vec<_>>());
+    let count = made.iter().map(|(_, out, _)| out.len()).sum();
+    let mut all: Vec<Tok> = Vec::with_capacity(count + 1);
+    let mut room = &mut all.spare_capacity_mut()[..count];
+    let mut places = Vec::with_capacity(pieces);
+    for (_, out, _) in &made {
+        let (own, rest) = room.split_at_mut(out.len());
+        places.push(std::sync::Mutex::new(own));
+        room = rest;
+    }
+    crate::fast::abreast(pieces, |k| {
+        let mut own = places[k].lock().unwrap();
+        for (place, t) in own.iter_mut().zip(&made[k].1) {
+            let v = if matches!(t.k, K::Punct | K::End) { t.v } else { numbers[k][t.v as usize] };
+            place.write(Tok { v, ..*t });
+        }
+    });
+    drop(places);
+    // SAFETY: each of the `count` places was written just now: the pieces' are all of them, one after another.
+    unsafe { all.set_len(count) };
+    crate::fast::given_back(made);
+    all
+}
+
+/// The tokens of `s` from `i` on (`flags`: what's known of the next), each that starts before `stop`, into `out`. Gives where
+/// the next starts, or what's between them, and its `flags`.
+fn part(s: &'static [u8], (mut i, mut flags): (usize, u8), stop: usize, base: u32, words: &mut Words, out: &mut Vec<Tok>) -> (usize, u8) {
+    let at = |j: usize| s.get(j).copied().unwrap_or(0);
+    while i < stop {
         let c = at(i);
         let start = i;
         let (k, v) = match c {
@@ -249,7 +492,6 @@ pub fn lex(s: &'static [u8], base: u32, words: &mut Words) -> Vec<Tok> {
                 }
                 continue;
             }
-            0 if i >= s.len() => break,
             _ if KINDS[c as usize] == WORD => {
                 i += 1;
                 while KINDS[at(i) as usize] != 0 {
@@ -339,8 +581,7 @@ pub fn lex(s: &'static [u8], base: u32, words: &mut Words) -> Vec<Tok> {
         out.push(Tok { at: base + start as u32, v, k, flags });
         flags = 0;
     }
-    out.push(Tok { at: base + s.len() as u32, v: 0, k: K::End, flags: LINE });
-    out
+    (i, flags)
 }
 
 /// A text or a character (`"..."`, `'...'`, `L"..."`) that starts at `start`, its quote at `i`; `i` is left after it.
@@ -381,4 +622,37 @@ fn quoted(s: &'static [u8], i: &mut usize, start: usize, words: &mut Words) -> (
         words.id(text)
     };
     (if quote == b'"' { K::Text } else { K::Char }, id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file looked through in pieces has the tokens it has in one, each word by the same number: where a piece starts in the
+    /// middle of a comment or a text too, and whatever ends its lines.
+    #[test]
+    fn in_pieces_as_in_one() {
+        let functions = (0..60).map(|n| {
+            let odd = match n % 4 {
+                0 => "/* a\n}\nb \"\n}\n */",
+                1 => "\"text \\\n}\\\n\" '\\'' \"/*\"",
+                2 => "// a\\\n}\\\nb\n",
+                _ => "x##y 0x1F.8p3 ... -> >>= ?:",
+            };
+            format!("#define A{n} B{}\nint f{n}(int x)\n{{\n    return {odd} + w{};\n}}\n", n / 2, n % 9)
+        });
+        let text: String = functions.collect();
+        for text in [text.replace('\n', "\r\n"), text] {
+            let s: &'static [u8] = Box::leak(text.into_boxed_str()).as_bytes();
+            let (mut words, mut one) = (Words::new(), Vec::new());
+            part(s, (0, LINE), s.len(), 7, &mut words, &mut one);
+            for pieces in 2..24 {
+                let mut words_then = Words::new();
+                let many = in_pieces(s, (0, LINE), 7, &mut words_then, pieces);
+                let of = |t: &Tok| (t.at, t.v, t.k, t.flags);
+                assert!(one.iter().map(of).eq(many.iter().map(of)), "{pieces} pieces");
+                assert!(words.texts == words_then.texts, "{pieces} pieces: the words");
+            }
+        }
+    }
 }

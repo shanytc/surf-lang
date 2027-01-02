@@ -163,7 +163,7 @@ fn stmt(node: IRNode, ctx: &Ctx) -> IRNode {
 }
 
 fn method(receiver: Expr, name: &str, args: Vec<Expr>) -> Expr {
-    Expr::Method { receiver: Part::new(receiver), method: name.into(), args }
+    Expr::Method { receiver: Part::new(receiver), method: name.into(), args: args.into() }
 }
 
 fn int(n: i64) -> Expr {

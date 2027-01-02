@@ -4,21 +4,21 @@
 use super::{Assembler, Done, Fixup, Point, Section, Symbol, What, Where, unknown};
 
 /// A name in a function's code.
-struct Named {
-    /// where it's written first in the assembly
-    at: (u32, u32),
+pub(super) struct Named {
+    /// where it's written first in the assembly (a label of the function's own may be nowhere)
+    pub(super) at: (u32, u32),
     /// the point it's the label of, if it is one here
-    label: Option<u32>,
+    pub(super) label: Option<u32>,
     /// whether it's the function's
-    function: bool,
+    pub(super) function: bool,
 }
 
 /// The code of a function (or of lines that go in one), with nothing said yet of where it is.
 pub struct Piece {
-    code: Vec<u8>,
-    points: Vec<Point>,
-    fixups: Vec<Fixup>,
-    names: Vec<Named>,
+    pub(super) code: Vec<u8>,
+    pub(super) points: Vec<Point>,
+    pub(super) fixups: Vec<Fixup>,
+    pub(super) names: Vec<Named>,
 }
 
 /// A piece as it goes in an object.
@@ -67,6 +67,11 @@ impl Piece {
         }
     }
 
+    /// How many bytes it takes, but for its jumps and what aligns it.
+    pub fn size(&self) -> usize {
+        self.code.len()
+    }
+
     /// Whether there's nothing in it but one jump.
     pub fn is_a_jump(&self) -> bool {
         let points = match &self.points[..] {
@@ -79,6 +84,26 @@ impl Piece {
     /// The names whose address its code takes, or what's there: all but those it calls and jumps to.
     pub fn read(&self) -> impl Iterator<Item = usize> {
         self.fixups.iter().filter(|f| !f.call).map(|f| f.symbol as usize)
+    }
+
+    /// A number that's the same for all with the same code, whatever they name.
+    pub fn number(&self) -> u64 {
+        use std::hash::Hasher;
+        let mut all = crate::fast::Fast::default();
+        all.write(&self.code);
+        for point in &self.points {
+            let what = match point.what {
+                What::Label => 0,
+                What::Align(n) => 1 + u64::from(n),
+                What::Room(..) => unreachable!("only once all of it is there"),
+                What::Jump(cond, ..) => 1 << 8 | cond.map_or(0xff, u64::from),
+            };
+            all.write_u64(u64::from(point.at) << 16 | what);
+        }
+        for fixup in &self.fixups {
+            all.write_u64(u64::from(fixup.at) << 8 | u64::from(fixup.after) << 2 | u64::from(fixup.call) << 1 | u64::from(fixup.from.is_some()));
+        }
+        all.finish()
     }
 
     /// Write to `out` what tells its code from another's: `name` writes what does of a name that isn't a label of its own.
@@ -118,7 +143,8 @@ impl Piece {
     }
 }
 
-/// The object of the assembly `before`, the code of `pieces` and the assembly `after`.
+/// The object of the assembly `before`, the code of `pieces` and the assembly `after`: one of a program's, which name what's in
+/// each other.
 pub fn assemble_pieces<'t>(before: &'t str, pieces: &'t [Placed<'t>], after: &'t str) -> Done<Vec<u8>> {
     let mut a = Assembler::default().read(before)?;
     if a.section != Some(Section::Code) || !a.lines {
@@ -128,8 +154,19 @@ pub fn assemble_pieces<'t>(before: &'t str, pieces: &'t [Placed<'t>], after: &'t
     for placed in pieces {
         a.append(placed)?;
     }
-    a.read(after)?.object()
+    a = a.read(after)?;
+    for symbol in a.symbols.iter_mut().filter(|s| s.name != OWN) {
+        match symbol.at {
+            Where::Nowhere => symbol.at = Where::Outside,
+            Where::Outside => {}
+            _ => symbol.public = true,
+        }
+    }
+    a.object()
 }
+
+/// What a label nothing else names is called.
+const OWN: &str = "label";
 
 impl<'t> Assembler<'t> {
     /// Have the code of `placed` next.
@@ -154,7 +191,7 @@ impl<'t> Assembler<'t> {
             names.push(match placed.names[i] {
                 Some(name) => self.symbol(name),
                 None => {
-                    self.symbols.push(Symbol { name: "label", at: Where::Nowhere, public: false, function: false });
+                    self.symbols.push(Symbol { name: OWN, at: Where::Nowhere, public: false, function: false });
                     self.symbols.len() as u32 - 1
                 }
             });

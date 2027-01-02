@@ -16,23 +16,26 @@ use super::lower::{COPY, INDEX, NONNULL, ZERO};
 use super::names::Name;
 use super::optimize::{children, children_mut, visit};
 use super::token::Token;
+use super::within::{LOOP, Within};
 use crate::fast::{HashMap, HashSet};
 
-pub fn once(program: &mut [IRNode]) {
+pub fn once(program: &mut [IRNode], within: &Within) {
     let readers = readers(program);
     if !readers.values().any(|r| r.loops) {
         return;
     }
-    for node in program {
-        let IRNode::Function { name, body, .. } = node else { continue };
-        let (mut calls, mut loops) = (false, false);
-        visit(body, &mut |n| loops |= matches!(n, IRNode::Loop { .. }), &mut |e| calls |= matches!(e, Expr::Call { name, .. } if readers.get(name).is_some_and(|r| r.loops)));
-        if calls && loops {
-            let named = Named::of(body, &readers);
-            let mut made = 0;
-            Around { function: *name, readers: &readers, named: &named, made: &mut made }.block(body);
+    within.each(program, LOOP, |part| {
+        for node in part {
+            let IRNode::Function { name, body, .. } = &mut **node else { continue };
+            let (mut calls, mut loops) = (false, false);
+            visit(body, &mut |n| loops |= matches!(n, IRNode::Loop { .. }), &mut |e| calls |= matches!(e, Expr::Call { name, .. } if readers.get(name).is_some_and(|r| r.loops)));
+            if calls && loops {
+                let named = Named::of(body, &readers);
+                let mut made = 0;
+                Around { function: *name, readers: &readers, named: &named, made: &mut made }.block(body);
+            }
         }
-    }
+    });
 }
 
 /// A function that only reads: what it gives, and whether it has a loop.
@@ -105,32 +108,36 @@ fn message(name: &str) -> Option<usize> {
     }
 }
 
+/// The function `node` is, if it only reads but for what it calls: what of (see `readers`).
+fn reader(node: &IRNode) -> Option<(Name, (Reader, Vec<Name>))> {
+    let IRNode::Function { name, params, return_type, body } = node else { return None };
+    let (gives, place) = match return_type {
+        Type::Int | Type::U32 | Type::I64 | Type::U64 | Type::I16 | Type::U16 | Type::I8 | Type::U8 | Type::Bool | Type::Float | Type::F32 => (Gives::Value(return_type.clone()), None),
+        Type::Pointer(to) => match (&**to, params.last()) {
+            (Type::Array(_, 8), Some((p, _))) if p == "__sf_ret" => (Gives::Place((**to).clone(), 8), Some(Name::from(format!("{name}___sf_ret_var")))),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    // (what stands for a function made ahead doesn't say whether it writes where it's told to: Surf's list of its own does; and
+    // one that reads what other threads write gives something else each time)
+    let unknown = crate::ready::stands_in(body) && !super::runtime::fact(name).is_some_and(|f| f.still);
+    if name == "main" || helper(name).is_some() || unknown || crate::backend::common::hand_written(name) {
+        return None;
+    }
+    let mut look = Look { function: name, place, calls: Vec::new(), written: HashSet::default() };
+    if !look.block(body) {
+        return None;
+    }
+    let mut loops = false;
+    visit(body, &mut |n| loops |= matches!(n, IRNode::Loop { .. }), &mut |_| {});
+    Some((*name, (Reader { gives, loops }, look.calls)))
+}
+
 /// The functions of the program that only read.
 fn readers(program: &[IRNode]) -> HashMap<Name, Reader> {
-    let mut found: HashMap<Name, (Reader, Vec<Name>)> = HashMap::default();
-    for node in program {
-        let IRNode::Function { name, params, return_type, body } = node else { continue };
-        let (gives, place) = match return_type {
-            Type::Int | Type::U32 | Type::I64 | Type::U64 | Type::I16 | Type::U16 | Type::I8 | Type::U8 | Type::Bool | Type::Float | Type::F32 => (Gives::Value(return_type.clone()), None),
-            Type::Pointer(to) => match (&**to, params.last()) {
-                (Type::Array(_, 8), Some((p, _))) if p == "__sf_ret" => (Gives::Place((**to).clone(), 8), Some(Name::from(format!("{name}___sf_ret_var")))),
-                _ => continue,
-            },
-            _ => continue,
-        };
-        // (what stands for a function made ahead doesn't say whether it writes where it's told to: Surf's list of its own does; and
-        // one that reads what other threads write gives something else each time)
-        let unknown = crate::ready::stands_in(body) && !super::runtime::fact(name).is_some_and(|f| f.still);
-        if name == "main" || helper(name).is_some() || unknown || crate::backend::common::hand_written(name) {
-            continue;
-        }
-        let mut look = Look { function: name, place, calls: Vec::new(), written: HashSet::default() };
-        if look.block(body) {
-            let mut loops = false;
-            visit(body, &mut |n| loops |= matches!(n, IRNode::Loop { .. }), &mut |_| {});
-            found.insert(*name, (Reader { gives, loops }, look.calls));
-        }
-    }
+    let found = crate::fast::parts(program, |part| part.iter().filter_map(reader).collect::<Vec<_>>());
+    let mut found: HashMap<Name, (Reader, Vec<Name>)> = found.into_iter().flatten().collect();
     // (and so do those they call)
     loop {
         let out: Vec<Name> = found.iter().filter(|(_, (_, calls))| !calls.iter().all(|c| found.contains_key(c))).map(|(name, _)| *name).collect();

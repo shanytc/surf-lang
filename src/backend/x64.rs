@@ -46,13 +46,15 @@ struct Trap {
 }
 use crate::frontend::lower::{CALL, CALL_CODE, COPY, FN_ADDRESS, INDEX, NONNULL, ZERO};
 use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
+use crate::assembler::{Other, Rows};
 use crate::frontend::types::{c_double_function, Ty, Types};
+use crate::frontend::within::{self, Within};
 use crate::frontend::{Expr, IRNode, Literal, Part, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::{HashMap, HashSet};
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 mod lir;
 mod pieces;
@@ -336,6 +338,7 @@ impl Frame {
 /// ways that choose the same, only the first is made.)
 /// `types` are the program's as written, worked out before it was optimized (optimizing changes
 /// no type, even when it leaves out the statement that gave a variable its type).
+#[allow(clippy::too_many_arguments)]
 pub fn generate<'a, R: Send>(
     nodes:     &'a [IRNode],
     functions: &'a Functions,
@@ -347,6 +350,25 @@ pub fn generate<'a, R: Send>(
     ways:      &[(usize, usize)],
     then:      &(impl Fn((usize, usize), String, Vec<String>) -> R + Sync),
 ) -> Vec<R> {
+    // (if something in it isn't known to the assembler here: all of it as text, for another)
+    let as_text = || generate_as(nodes, functions, others, dialect, opt, cpu, types, ways, false, then).expect("text it can be");
+    generate_as(nodes, functions, others, dialect, opt, cpu, types, ways, true, then).unwrap_or_else(as_text)
+}
+
+/// `generate`, the functions' code as rows where it can be (see `CodeGen::in_rows`) if `rows` says so.
+#[allow(clippy::too_many_arguments)]
+fn generate_as<'a, R: Send>(
+    nodes:     &'a [IRNode],
+    functions: &'a Functions,
+    others:    &'a crate::frontend::optimize::Others,
+    dialect:   Dialect,
+    opt:       Opt,
+    cpu:       Cpu,
+    types:     &'a Types,
+    ways:      &[(usize, usize)],
+    rows:      bool,
+    then:      &(impl Fn((usize, usize), String, Vec<String>) -> R + Sync),
+) -> Option<Vec<R>> {
     // (what was made of the program before, if it's made again)
     drop(crate::toolchain::made_objects());
     let mut cg = CodeGen { asked: (ways.len() > 1).then(Default::default), ..known(nodes, functions, others, dialect, opt, cpu, types, ways[0]) };
@@ -372,47 +394,63 @@ pub fn generate<'a, R: Send>(
     // (a big program's functions are made on all the threads, one way after another: most are the same in
     // the next)
     let mut kept = Kept::default();
-    let mut made: Vec<(CodeGen, HashMap<&str, Arc<Made>>)> = Vec::new();
-    for (inline_call, once_limit) in ways {
-        let mut cg = CodeGen { inline_call: *inline_call, once_limit: *once_limit, ..cg.clone() };
+    type Ahead = Vec<Option<Arc<Made>>>;
+    let mut made: Vec<(CodeGen, Ahead)> = Vec::new();
+    let mut all = Some(cg);
+    for (i, (inline_call, once_limit)) in ways.iter().enumerate() {
+        let cg = if i + 1 == ways.len() { all.take() } else { all.clone() }.expect("there till the last");
+        let mut cg = CodeGen { inline_call: *inline_call, once_limit: *once_limit, ..cg };
         let (inline, leaves) = if opt >= Opt::O1 { lir::inlined(&cg, nodes) } else { (lir::short_ones(&cg, nodes), Default::default()) };
         if made.iter().any(|(other, _)| same_choices(&other.inline, &inline) && other.leaf_inline.len() == leaves.len() && leaves.keys().all(|k| other.leaf_inline.contains_key(k))) {
             continue;
         }
         cg.inline = Arc::new(inline);
         cg.leaf_inline = Arc::new(leaves);
-        let ahead = if dialect.shared.is_none() { cg.ahead(nodes, on_demand.then_some("main"), &mut kept) } else { HashMap::default() };
-        made.push((cg, ahead));
+        let wanted = on_demand.then_some("main");
+        if ways.len() == 1 && dialect.shared.is_none() {
+            cg.in_rows = rows && cg.coded && on_demand && dialect.format == crate::Format::Object && crate::incremental::is_alone(nodes);
+            let (asm, libraries) = cg.ahead(nodes, wanted, &mut kept, |cg, mut made: Option<&mut Maker>| whole(cg, nodes, |place| made.as_mut()?.take(place)));
+            crate::fast::done("code made");
+            if asm == NOT_IN_ROWS {
+                return None;
+            }
+            return Some(vec![then((*inline_call, *once_limit), asm, libraries)]);
+        }
+        made.push(if dialect.shared.is_none() { cg.ahead(nodes, wanted, &mut kept, |cg, made: Option<&mut Maker>| (cg, made.map(Maker::all).unwrap_or_default())) } else { (cg, Vec::new()) });
     }
     drop(kept);
     crate::fast::done("code: functions ahead");
     if made.len() == 1 {
-        let (cg, ahead) = made.pop().expect("one");
-        let way = (cg.inline_call, cg.once_limit);
-        let (asm, libraries) = whole(cg, nodes, ahead);
+        let (one, mut ahead) = made.pop().expect("one");
+        let way = (one.inline_call, one.once_limit);
+        let (asm, libraries) = whole(one, nodes, |place| ahead.get_mut(place as usize)?.take());
         crate::fast::done("code made");
-        return vec![then(way, asm, libraries)];
+        return Some(vec![then(way, asm, libraries)]);
     }
     // (each with types of its own, which keep what they find as they go)
     let mut owned: Vec<Types> = made.iter().map(|_| types.another()).collect();
-    type Way<'t, 'n> = (Lent<'t>, HashMap<&'n str, Arc<Made>>);
+    type Way<'t> = (Lent<'t>, Ahead);
     let made: Vec<Way> = made.into_iter().zip(&mut owned).map(|((cg, ahead), types)| (Lent::new(cg, types), ahead)).collect();
-    let finish = |(lent, ahead): Way| {
+    let finish = |(lent, mut ahead): Way| {
         let cg = lent.take();
         let way = (cg.inline_call, cg.once_limit);
-        let (asm, libraries) = whole(cg, nodes, ahead);
+        let (asm, libraries) = whole(cg, nodes, |place| ahead.get_mut(place as usize)?.take());
         then(way, asm, libraries)
     };
     if crate::fast::threads(nodes.len(), 200) > 1 {
         let finish = &finish;
-        return crate::fast::together(nodes.len(), made.len(), |at_once| {
+        return Some(crate::fast::together(nodes.len(), made.len(), |at_once| {
             let begun: Vec<_> = made.into_iter().map(|way| at_once.start(move || finish(way))).collect();
             begun.into_iter().map(|way| way.get()).collect()
-        });
+        }));
     }
     let made: Vec<Mutex<Option<Way>>> = made.into_iter().map(|way| Mutex::new(Some(way))).collect();
-    crate::fast::abreast(made.len(), |i| finish(made[i].lock().unwrap().take().expect("one each")))
+    Some(crate::fast::abreast(made.len(), |i| finish(made[i].lock().unwrap().take().expect("one each"))))
 }
+
+/// What `whole` gives for a program whose functions were made as rows, with something in one that isn't known to the
+/// assembler here.
+const NOT_IN_ROWS: &str = "not in rows";
 
 /// What makes the code of the program of `nodes`' functions, with all it knows of them.
 #[allow(clippy::too_many_arguments)]
@@ -428,6 +466,8 @@ fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a crate::f
         leaf_inline: Default::default(),
         recursive: Default::default(),
         unused_params: Default::default(),
+        callers: Default::default(),
+        placed: Default::default(),
         unkept: Default::default(),
         private_globals: Default::default(),
         touched_globals: Default::default(),
@@ -448,6 +488,9 @@ fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a crate::f
         unused: false,
         d: dialect,
         coded: dialect.syntax == Syntax::Masm && opt != Opt::Os && crate::toolchain::wants_objects(),
+        in_rows: false,
+        as_rows: false,
+        rows: Rows::default(),
         functions,
         types,
         range_fails: Vec::new(),
@@ -469,44 +512,39 @@ fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a crate::f
         returns_ty: Ty::Void,
         runtime: BTreeSet::new(),
         c_functions: Vec::new(),
-        globals: common::globals(nodes, dialect),
+        globals: Arc::new(common::globals(nodes, dialect)),
+        places: Default::default(),
         lane_numbers: false,
     };
     // (left out again if nothing reads it: see `common::drop_unread_data`)
     if cg.wider && !cg.globals.iter().any(|g| g.name == by_cpu::FLAG) {
-        cg.globals.push(common::Global { name: by_cpu::FLAG.into(), symbol: dialect.function_symbol(by_cpu::FLAG), kind: common::VarKind::Int, bytes: 8, data: None });
+        Arc::make_mut(&mut cg.globals).push(common::Global { name: by_cpu::FLAG.into(), symbol: dialect.function_symbol(by_cpu::FLAG), kind: common::VarKind::Int, bytes: 8, data: None });
     }
 
     // (each looks through the whole program, and none needs another's: all at once, in a big one. What `cg`
     // knows goes to each with types of its own, as in `parts`)
     let optimized = opt >= Opt::O1;
-    let mut owned: Vec<Types> = (0..4).map(|_| types.another()).collect();
+    let mut owned: Vec<Types> = (0..2).map(|_| types.another()).collect();
     let mut lent = owned.iter_mut().map(|types| Lent::new(cg.clone(), types));
     let mut lent = || lent.next().expect("one each");
-    let (for_results, for_kinds, for_globals, for_tables) = (lent(), lent(), lent(), lent());
+    let (for_results, for_globals) = (lent(), lent());
     let runtime_text = functions.contains_key("main");
-    crate::fast::together(nodes.len(), 11, |at_once| {
+    crate::fast::done("facts: before");
+    // (what most of it is found from)
+    let within = &Within::of(nodes);
+    crate::fast::done("facts: what's in each");
+    let names = &lir::globals::Names::of(&cg, nodes);
+    let tables = &lir::tables_to_ask(&cg);
+    let asked = lir::params_to_ask(nodes);
+    crate::fast::together(nodes.len(), 5, |at_once| {
         let results_read = at_once.start(move || {
-            lir::results_read(&for_results.take(), nodes)
+            lir::results_read(&for_results.take(), within)
         });
-        // (what `lir` makes the functions with: all but a very big one, see `lir::supported`)
-        let supported = at_once.start(move || {
-            let cg = &for_kinds.take();
-            let kinds: HashMap<&str, common::VarKind> = cg.globals.iter().map(|g| (g.name.as_str(), g.kind)).collect();
-            let supported = cg.parts(nodes, |cg, part| {
-                let supported = part.iter().filter_map(|n| match n {
-                    IRNode::Function { name, params, body, .. } if lir::supported(cg, &kinds, name, params, body) => Some(name.clone()),
-                    _ => None,
-                });
-                supported.collect::<Vec<_>>()
-            });
-            supported.into_iter().flatten().map(String::from).map(Name::from).collect()
-        });
-        let unused_params = at_once.start(move || lir::unused_params(nodes));
-        let unkept = at_once.start(move || lir::unkept_params(nodes));
-        let static_texts = at_once.start(move || lir::static_texts(nodes));
+        // (asked for only where a text is held or let go: in a program that does neither, C's say, there's nothing to find)
+        let texts = nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if name.starts_with("__sf_str_re")));
+        let static_texts = at_once.start(move || if texts { lir::static_texts(nodes) } else { Default::default() });
         // (floats' texts are made in the shared library if the program has it for its math)
-        let shared_text = at_once.start(move || runtime_text && common::uses_shared(nodes));
+        let shared_text = runtime_text && within.any(within::SHARED);
         // (what's said of `main`, whose code all wait for: begun here)
         let of_main = cg.said.clone();
         let main_said = optimized.then(|| {
@@ -516,41 +554,81 @@ fn known<'a>(nodes: &'a [IRNode], functions: &'a Functions, others: &'a crate::f
                 }
             })
         });
-        let unicode = at_once.start(move || !crate::ready::making() && common::prints_unicode(nodes));
-        // (these are for what `-O0` doesn't do)
+        let unicode = at_once.start(move || !crate::ready::making() && common::prints_unicode(nodes, within));
+        // (two lists of names that are wanted after this)
+        let callers = optimized.then(|| at_once.start(move || lir::callers(functions, dialect.target, opt, others, nodes, within)));
+        let placed = at_once.start(move || Placed::of(nodes));
+        // (each function looked at once, for all that's asked of its code: by all the threads, where each of these searches had a
+        // few of them and waited for the longest)
+        let found = cg.parts(nodes, |cg, part| {
+            let (mut supported, mut kept) = (Vec::with_capacity(part.len()), Vec::new());
+            let (mut look, asks) = (lir::globals::Look::new(cg, names), lir::Asked::new(tables));
+            for node in part {
+                match node {
+                    IRNode::Function { name, params, body, .. } => {
+                        let within = within.get(name).expect("what's in it");
+                        if lir::supported(cg, names, name, params, body, within) {
+                            supported.push(*name);
+                        }
+                        lir::params_kept(names, &asked, name, body, within, &mut kept);
+                        // (this is for what `-O0` doesn't do)
+                        if optimized {
+                            look.at(node, within);
+                        }
+                        asks.ask(node, within);
+                    }
+                    IRNode::VarDecl(_) => {}
+                    node => {
+                        let within = &Within::outside(node);
+                        look.at(node, within);
+                        asks.ask(node, within);
+                    }
+                }
+            }
+            (supported, kept, look.found(), asks.others())
+        });
+        let (mut supported, mut kept, mut look, mut other_tables) = (HashSet::default(), Vec::new(), Vec::with_capacity(found.len()), HashSet::default());
+        supported.reserve(nodes.len());
+        for (s, k, l, o) in found {
+            supported.extend(s);
+            kept.extend(k);
+            look.push(l);
+            other_tables.extend(o);
+        }
         let globals = optimized.then(|| {
             at_once.start(move || {
-                lir::globals::globals(&for_globals.take(), nodes)
+                lir::globals::globals(&for_globals.take(), nodes, names, look)
             })
         });
-        let recursive = optimized.then(|| at_once.start(move || lir::recursive(nodes)));
-        let tables = at_once.start(move || {
-            lir::read_only_tables(&for_tables.take(), nodes)
-        });
         cg.results_read = Arc::new(crate::incremental::settle_names("results read", results_read.get()));
-        cg.lir = Arc::new(crate::incremental::settle_functions("made by lir", supported.get()));
-        cg.unused_params = Arc::new(crate::incremental::settle_flags("unused", unused_params.get()));
-        cg.unkept = Arc::new(crate::incremental::settle_params("unkept", unkept.get()));
+        cg.lir = Arc::new(crate::incremental::settle_functions("made by lir", supported));
+        cg.unused_params = Arc::new(crate::incremental::settle_flags("unused", lir::unused_params(within)));
+        cg.unkept = Arc::new(crate::incremental::settle_params("unkept", lir::unkept_params(nodes, names, asked, kept)));
         let (texts, arrays, held) = static_texts.get();
         cg.static_texts = Arc::new((crate::incremental::settle_global_names("texts", texts), crate::incremental::settle_global_names("text arrays", arrays), crate::incremental::settle_global_names("texts held", held)));
-        cg.shared_text = crate::incremental::settle_flag("shared text", shared_text.get());
+        cg.shared_text = crate::incremental::settle_flag("shared text", shared_text);
         cg.d.unicode = crate::incremental::settle_flag("unicode", unicode.get());
         if let Some(globals) = globals {
             let (private, touched) = globals.get();
             cg.private_globals = Arc::new(private);
             cg.touched_globals = Arc::new(touched);
         }
-        if let Some(recursive) = recursive {
-            cg.recursive = Arc::new(recursive.get());
+        if optimized {
+            cg.recursive = Arc::new(within.all().filter(|(_, i)| i.has & within::ITSELF != 0).map(|(name, _)| *name).collect());
         }
-        cg.tables = Arc::new(crate::incremental::settle_globals("tables", tables.get()));
+        cg.tables = Arc::new(crate::incremental::settle_globals("tables", lir::read_only_tables(&cg, &other_tables)));
+        cg.placed = Arc::new(placed.get());
+        if let Some(callers) = callers {
+            cg.callers = Arc::new(callers.get());
+        }
         if let Some(main_said) = main_said {
             main_said.get();
         }
     });
+    crate::fast::done("facts: together");
     cg.runtime_printf = crate::incremental::settle_flag("printf", cg.shared_text || common::runtime_printf_pays(nodes, types));
     // (see `traps_table`)
-    cg.trapping = matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && crate::incremental::settle_flag("checks", common::has_checks(nodes));
+    cg.trapping = matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && crate::incremental::settle_flag("checks", within.any(within::CHECKED));
 
     crate::fast::done("code: facts");
     cg
@@ -582,7 +660,8 @@ pub fn make_ready(nodes: &[IRNode], functions: &Functions, dialect: Dialect, opt
     (cg.inline, cg.leaf_inline) = (Arc::new(inline), Arc::new(leaves));
     // (those a program's code may have in place of a call, which it calls as others do)
     let called: crate::frontend::optimize::Others = all.iter().map(|(name, ..)| (Name::from(name), vec!["main"; 2])).collect();
-    let placed = lir::inlined(&CodeGen { others: &called, ..cg.clone() }, nodes).0;
+    let callers = lir::callers(functions, dialect.target, opt, &called, nodes, &Within::of(nodes));
+    let placed = lir::inlined(&CodeGen { others: &called, callers: Arc::new(callers), ..cg.clone() }, nodes).0;
     // (what `lir::counted` says of those whose bodies no program is given)
     let given = CodeGen { inline: Arc::new(placed.clone()), ..cg.clone() };
     let wrong: Vec<String> = all.iter().filter(|(name, ..)| placed.contains_key(*name)).filter_map(|(name, _, _, body)| {
@@ -596,7 +675,7 @@ pub fn make_ready(nodes: &[IRNode], functions: &Functions, dialect: Dialect, opt
     for (name, params, return_type, body) in &all {
         cg.function(name, params, return_type, body);
         let code = crate::backend::peephole::optimize(&std::mem::take(&mut cg.out), true);
-        let (literals, tables) = (std::mem::take(&mut cg.literals), cg.globals.split_off(globals.len()));
+        let (literals, tables) = (std::mem::take(&mut cg.literals), cg.tables_after(globals.len()));
         cg.literal_ids.clear();
         let looked = cg.looked.take();
         assert!(cg.traps.is_empty() || !runtime::written(name), "{name}: traps");
@@ -646,7 +725,7 @@ pub fn make_ready(nodes: &[IRNode], functions: &Functions, dialect: Dialect, opt
         let mut taken: BTreeSet<Name> = BTreeSet::new();
         for used in std::iter::once(Name::from(name)).chain(looked.iter().cloned()) {
             let body = bodies[used.as_str()];
-            for g in &globals {
+            for g in globals.iter() {
                 let mut how = lir::uses(body, &g.name);
                 if how & ready::ADDRESSED != 0 && cg.private_globals.contains(g.symbol.as_str()) {
                     how = how & !ready::ADDRESSED | ready::WHOLE;
@@ -763,66 +842,81 @@ fn ask(cg: &mut CodeGen, made: &crate::ready::Function) {
     }
 }
 
-/// The whole program's assembly, and the libraries it needs, with the code of the functions made `ahead`.
-fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, Arc<Made>>) -> (String, Vec<String>) {
+/// The whole program's assembly, and the libraries it needs, with the code of the functions made already, which
+/// `ahead` gives.
+fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: impl FnMut(u32) -> Option<Arc<Made>>) -> (String, Vec<String>) {
     let (dialect, functions, cpu) = (cg.d, cg.functions, cg.cpu);
     let on_demand = functions.contains_key("main");
     let check_cpu = cpu > Cpu::Sse2 && on_demand;
     // the program's functions, then the runtime functions they use, which may use others
     let mut emitted: Vec<&IRNode> = Vec::new();
-    let mut done = BTreeSet::new();
+    let mut done: HashSet<Name> = HashSet::default();
+    let mut joined = Joined::new(cg.placed.clone());
+    // (by their places in the program: whether each is among those, and what was made of it ahead)
+    let mut there = vec![false; nodes.len()];
+    let mut parts: Vec<Option<Arc<Made>>> = vec![None; nodes.len()];
     // (the runtime's functions go in an object of their own, linked with the program's as C's
     // library is with a C program: see `toolchain::RUNTIME_PART`; not in an executable FASM writes)
     let split = dialect.format == crate::Format::Object;
     // (the functions' code, that made ahead with its labels still to be numbered on)
     let (mut pieces, mut runtime_pieces): (Vec<Code>, Vec<Code>) = (Vec::new(), Vec::new());
-    let (mut own, mut runtime_symbols): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
-    let mut ready_symbols: Vec<String> = Vec::new();
+    let (mut own, mut own_runtime): (Vec<Name>, Vec<Name>) = (Vec::new(), Vec::new());
     let mut looks: Vec<(Name, BTreeSet<Name>)> = Vec::new();
     let mut ready: Vec<crate::ready::Function> = Vec::new();
     let kept = !crate::incremental::is_alone(nodes);
-    let has_own = |wanted: &str| nodes.iter().any(|n| matches!(n, IRNode::Function { name, body, .. } if name == wanted && !crate::ready::stands_in(body)));
+    // (whose code is in whose is for a program to be built again from)
+    let asked = !crate::incremental::is_off();
+    let called = std::mem::take(&mut cg.called);
+    joined.called_in(&mut cg, |cg| cg.called = called);
+    // (the program's own, of which each round makes those called by now)
+    let mut left: Vec<(usize, &IRNode)> = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| matches!(n, IRNode::Function { name, body, .. } if !runtime::is_runtime(name) && dialect.shared.is_none() && !crate::ready::stands_in(body) && !crate::incremental::has_code(name)))
+        .collect();
     let mut caught;
     loop {
         let before = emitted.len();
-        for n in nodes {
-            if let IRNode::Function { name, params, return_type, body } = n
-                && !runtime::is_runtime(name)
-                && !crate::incremental::has_code(name)
-                && dialect.shared.is_none()
-                && (!on_demand || cg.called.contains(name.as_str()))
-                && !crate::ready::stands_in(body)
-                && done.insert(name.clone())
-            {
-                let code = match ahead.remove(name.as_str()) {
+        for (i, n) in std::mem::take(&mut left) {
+            let IRNode::Function { name, params, return_type, body } = n else { continue };
+            if on_demand && joined.seen[i] & Why::Called as u8 == 0 {
+                left.push((i, n));
+                continue;
+            }
+            if done.insert(*name) {
+                let code = match ahead(i as u32) {
                     Some(made) => {
-                        cg.looked.replace(made.looked.clone());
-                        Code::Ahead(cg.join(made))
+                        if asked {
+                            cg.looked.replace(made.looked.clone());
+                        }
+                        parts[i] = Some(made.clone());
+                        Code::Ahead(cg.join(made, &mut joined))
                     }
-                    None => cg.function_code(name, params, return_type, body),
+                    None => joined.called_in(&mut cg, |cg| cg.function_code(name, params, return_type, body)),
                 };
+                there[i] = true;
                 let looked = cg.looked.take();
-                if !looked.is_empty() || !on_demand || crate::incremental::is_given() {
-                    looks.push((name.as_str().into(), looked));
+                if asked && (!looked.is_empty() || !on_demand || crate::incremental::is_given()) {
+                    looks.push((*name, looked));
                 }
                 emitted.push(n);
                 // (one of Surf's libraries' functions goes with the runtime's, as C's library is
                 // outside a C program: see `preprocess::library_function`)
                 if split && crate::frontend::preprocess::library_function(name) {
                     runtime_pieces.push(code);
-                    runtime_symbols.push(dialect.function_symbol(name));
+                    own_runtime.push(*name);
                 } else {
                     pieces.push(code);
                     if name != "main" {
-                        own.push(dialect.function_symbol(name));
+                        own.push(*name);
                     }
                 }
             }
         }
         // (those of the libraries' made ahead, and those they call: only what's called by these isn't in the program at all)
-        while let Some(made) = cg.called.iter().filter(|f| !done.contains((*f).as_str()) && !has_own(f)).find_map(|f| crate::ready::coded(f)) {
+        while let Some(made) = cg.called.iter().filter(|f| !done.contains(*f) && !joined.has(f)).find_map(|f| crate::ready::coded(f)) {
             done.insert(made.name.into());
-            ask(&mut cg, &made);
+            joined.called_in(&mut cg, |cg| ask(cg, &made));
             ready.push(made);
         }
         // (what reports the traps, if any check can fail. A program kept to be built again from has it: one may come)
@@ -837,34 +931,39 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
             }
             // (one made ahead: and those of the runtime's it calls)
             if let Some(made) = crate::ready::get(&wanted) {
-                ask(&mut cg, &made);
+                joined.called_in(&mut cg, |cg| ask(cg, &made));
                 ready.push(made);
                 continue;
             }
             // (one of the libraries' too, unless the program has its body)
-            if !has_own(&wanted)
+            if !joined.has(&wanted)
                 && let Some(made) = crate::ready::coded(&wanted)
             {
-                ask(&mut cg, &made);
+                joined.called_in(&mut cg, |cg| ask(cg, &made));
                 ready.push(made);
                 continue;
             }
-            let node = common::function_named(nodes, &wanted);
+            let node: &IRNode = joined.place(&wanted).map_or_else(|| common::function_named(nodes, &wanted), |i| &nodes[i as usize]);
+            let i = place_in(nodes, node);
+            there[i as usize] = true;
             if let IRNode::Function { name, params, return_type, body } = node {
-                let code = match ahead.remove(name.as_str()) {
+                let code = match ahead(i) {
                     Some(made) => {
-                        cg.looked.replace(made.looked.clone());
-                        Code::Ahead(cg.join(made))
+                        if asked {
+                            cg.looked.replace(made.looked.clone());
+                        }
+                        parts[i as usize] = Some(made.clone());
+                        Code::Ahead(cg.join(made, &mut joined))
                     }
-                    None => cg.function_code(name, params, return_type, body),
+                    None => joined.called_in(&mut cg, |cg| cg.function_code(name, params, return_type, body)),
                 };
                 let looked = cg.looked.take();
-                if !looked.is_empty() || !on_demand || crate::incremental::is_given() {
-                    looks.push((name.as_str().into(), looked));
+                if asked && (!looked.is_empty() || !on_demand || crate::incremental::is_given()) {
+                    looks.push((*name, looked));
                 }
                 if split {
                     runtime_pieces.push(code);
-                    runtime_symbols.push(dialect.function_symbol(name));
+                    own_runtime.push(*name);
                 } else {
                     pieces.push(code);
                 }
@@ -872,7 +971,7 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
             emitted.push(node);
         }
         // (a runtime function may call one of the program's: a global's first value, say)
-        if emitted.len() == before && !cg.called.iter().any(|f| !done.contains(f.as_str()) && !has_own(f) && crate::ready::coded(f).is_some()) {
+        if emitted.len() == before && !cg.called.iter().any(|f| !done.contains(f) && !joined.has(f) && crate::ready::coded(f).is_some()) {
             break;
         }
     }
@@ -892,7 +991,6 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
             _ => cg.literal(what),
         }));
         crate::fast::done(&format!("code: {} functions made ahead", ready.len()));
-        ready_symbols.extend(ready.iter().map(|f| dialect.function_symbol(f.name)));
     }
     if caught {
         let start = cg.out.len();
@@ -900,7 +998,7 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
         let code = cg.tidied_from(start);
         if split {
             runtime_pieces.push(Code::Now(code));
-            runtime_symbols.push(dialect.function_symbol(common::TRAPPED));
+            own_runtime.push(common::TRAPPED.into());
         } else {
             pieces.push(Code::Now(code));
         }
@@ -914,8 +1012,7 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
         let utf8 = Code::Now(cg.tidied_from(start));
         if split {
             runtime_pieces.extend([restore, utf8]);
-            runtime_symbols.push(dialect.function_symbol(common::RESTORE_CONSOLE));
-            runtime_symbols.push(dialect.function_symbol(common::UTF8_CONSOLE));
+            own_runtime.extend([common::RESTORE_CONSOLE, common::UTF8_CONSOLE].map(Name::from));
         } else {
             pieces.extend([restore, utf8]);
         }
@@ -924,26 +1021,36 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
         let check = cg.tidied(common::cpu_check(dialect, cpu.level()));
         if split {
             runtime_pieces.push(Code::Now(check));
-            runtime_symbols.push(dialect.function_symbol(common::CPU_CHECK));
+            own_runtime.push(common::CPU_CHECK.into());
         } else {
             pieces.push(Code::Now(check));
         }
     }
-    // (a small program linked here is put together of its functions' machine code; the assembly is then all but those)
-    let bytes: usize = pieces.iter().chain(&runtime_pieces).map(|code| match code { Code::Now(text) => text.len(), Code::Ahead(code) => code.made.out.len() }).sum();
+    crate::fast::done("code: put together");
+    // (a program linked here is put together of its functions' machine code, unless it's a big one that's kept to be built again
+    // from: its parts are. The assembly is then all but those)
+    let bytes: usize = pieces.iter().chain(&runtime_pieces).map(|code| match code { Code::Now(text) => text.len(), Code::Ahead(code) => code.made.size }).sum();
     let small = !crate::toolchain::may_have_parts(bytes + cg.literals.iter().map(|l| l.len() * 5).sum::<usize>(), dialect.syntax, dialect.target);
-    let coded = if cg.coded && small && split && on_demand { pieces::Pieces::of(&pieces, &runtime_pieces) } else { None };
+    let coded = if cg.coded && (small || !kept) && split && on_demand { pieces::Pieces::of(&pieces, &runtime_pieces) } else { None };
+    if cg.in_rows && coded.is_none() {
+        return (NOT_IN_ROWS.to_string(), Vec::new());
+    }
     let mut runtime_code = String::new();
     if coded.is_none() {
         cg.out.push_str(&put_together(&pieces));
         runtime_code = put_together(&runtime_pieces);
     }
-    crate::fast::done("code: put together");
+    crate::fast::done("code: pieces");
 
     // (the C functions called by code put in place of a call are called too)
-    let in_place: Vec<&IRNode> = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if cg.inlined.contains(name.as_str())) && !emitted.iter().any(|e| std::ptr::eq(*e, *n))).collect();
-    emitted.extend(in_place);
-    let (mut externs, mut libraries) = common::externs_and_libraries(&emitted, functions, dialect);
+    for name in &cg.inlined {
+        joined.is_new(Why::Inlined, joined.place(name), *name);
+    }
+    for (_, name) in joined.others.iter().filter(|(why, _)| *why == Why::Inlined as u8) {
+        joined.place(name).into_iter().for_each(|i| joined.seen[i as usize] |= Why::Inlined as u8);
+    }
+    emitted.extend(nodes.iter().enumerate().filter(|(i, _)| joined.seen[*i] & Why::Inlined as u8 != 0 && !there[*i]).map(|(_, n)| n));
+    let (mut externs, mut libraries) = common::externs_and_libraries(&emitted, functions, dialect, |n| parts[place_in(nodes, n) as usize].as_ref().map(|made| &made.c_names));
     for f in &cg.c_functions {
         common::add_extern(f, dialect.target, &mut externs, &mut libraries);
     }
@@ -965,7 +1072,7 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
     if cg.lane_numbers {
         let data: Vec<u8> = (0..16u32).flat_map(u32::to_le_bytes).collect();
         let symbol = dialect.function_symbol(lir::LANE_NUMBERS);
-        cg.globals.push(common::Global { name: lir::LANE_NUMBERS.into(), symbol, kind: common::VarKind::Int, bytes: 64, data: Some(crate::frontend::Data::Bytes(data)) });
+        Arc::make_mut(&mut cg.globals).push(common::Global { name: lir::LANE_NUMBERS.into(), symbol, kind: common::VarKind::Int, bytes: 64, data: Some(crate::frontend::Data::Bytes(data)) });
     }
     // (whether the CPU has AVX2, found out as the program starts if a loop asks and the math functions don't: see
     // `CodeGen::wider`, `by_cpu`)
@@ -989,61 +1096,87 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
         }
     }
     crate::fast::done("code: externs");
-    let named = coded.iter().flat_map(|coded| coded.named()).chain(look.is_some().then_some(by_cpu::FLAG));
-    common::drop_unread_data(&mut cg.globals, &[&cg.out, &runtime_code, &read_there], named);
+    let named = |asked: &HashSet<&str>| {
+        let mut found = coded.as_ref().map_or_else(Default::default, |coded| coded.names_of(asked));
+        found.extend(look.is_some().then(|| by_cpu::FLAG.to_string()));
+        found
+    };
+    common::drop_unread_data(Arc::make_mut(&mut cg.globals), &[&cg.out, &runtime_code, &read_there], named);
     crate::fast::done("code: unread data");
+    let traps = caught.then(|| cg.traps_table(kept));
+    let never = |name: &str| functions.contains_key(format!("{}{name}", crate::frontend::lower::FIXED).as_str());
+    let fixed = functions.contains_key("main") && !functions.contains_key(crate::frontend::lower::RAW_BYTES);
+    // the data (`named`: which of the literals are named in the code, if not all are)
+    let (literals, variables) = (&cg.literals, &cg.globals);
+    let data = |named: Option<&[bool]>| {
+        let mut section = common::data_section(dialect, (literals, named), &globals, variables, fixed.then_some(&never));
+        if let Some(traps) = &traps {
+            // (the traps' table, in the data: after its values, or in a data section of its own)
+            if !section.contains(dialect.data_section()) {
+                section.push_str(dialect.data_section());
+            }
+            section.push_str(traps);
+        }
+        section
+    };
+    let footer = dialect.file_footer(&externs) + &dialect.library_footer();
+    if let Some(coded) = coded {
+        let places = variables.iter().filter_map(|g| if let Some(crate::frontend::Data::Addresses(at)) = &g.data { Some(at) } else { None }).flatten();
+        let rest = pieces::Rest {
+            header: dialect.file_header(&externs, &libraries),
+            runtime_header: dialect.runtime_header(&externs),
+            data: &|named| data(Some(named)),
+            literals: literals.len(),
+            addresses: places.filter(|(name, _)| !name.is_empty()).map(|(name, _)| dialect.function_symbol(name)).collect(),
+            traps: traps.as_deref().unwrap_or_default(),
+            first: look.as_deref(),
+            footer,
+        };
+        crate::fast::done("code: the rest");
+        match coded.objects(&rest, cg.opt >= Opt::O1, !small && !crate::toolchain::is_uncut()) {
+            Some(objects) => crate::toolchain::objects_are(objects),
+            // (something that isn't known here: another way is found where the program isn't made)
+            None => crate::toolchain::no_objects(),
+        }
+        crate::fast::done("code: objects");
+        crate::fast::left((cg, pieces, runtime_pieces, ready, emitted));
+        return (String::new(), libraries);
+    }
     // (each object names what the other defines: the runtime's functions, the program's functions
     // and data)
-    let traps = caught.then(|| cg.traps_table(kept));
-    let mut data: Vec<String> = cg.globals.iter().map(|g| g.symbol.clone()).chain(globals.iter().cloned()).chain((0..cg.literals.len()).map(|i| format!("lit{i}"))).collect();
+    let mut names: Vec<String> = variables.iter().map(|g| g.symbol.clone()).chain(globals.iter().cloned()).chain((0..literals.len()).map(|i| format!("lit{i}"))).collect();
     if caught {
-        data.push(dialect.function_symbol(common::TRAPS));
+        names.push(dialect.function_symbol(common::TRAPS));
     }
     let split = split && !runtime_pieces.is_empty();
+    let symbols = |names: &[Name]| names.iter().map(|name| dialect.function_symbol(name)).collect::<Vec<String>>();
+    let (own, runtime_symbols) = (symbols(&own), symbols(&own_runtime));
+    let ready_symbols: Vec<String> = ready.iter().map(|f| dialect.function_symbol(f.name)).collect();
     let mut asm = dialect.file_header(&externs, &libraries);
     // (a big program's code is cut in parts, each of which names the others' functions and the data)
-    let parts = crate::toolchain::may_have_parts(cg.out.len() + cg.literals.iter().map(|l| l.len() * 5).sum::<usize>(), dialect.syntax, dialect.target);
-    if split || !ready_symbols.is_empty() || parts {
+    let parts = crate::toolchain::may_have_parts(cg.out.len() + literals.iter().map(|l| l.len() * 5).sum::<usize>(), dialect.syntax, dialect.target);
+    if split || !ready_symbols.is_empty() || parts || !small {
         asm.push_str(&dialect.imports(&runtime_symbols, &[]));
         asm.push_str(&dialect.imports(&ready_symbols, &[]));
         asm.push_str(&dialect.exports(&own));
-        asm.push_str(&dialect.exports(&data));
+        asm.push_str(&dialect.exports(&names));
     }
-    let never = |name: &str| functions.contains_key(format!("{}{name}", crate::frontend::lower::FIXED).as_str());
-    let fixed = functions.contains_key("main") && !functions.contains_key(crate::frontend::lower::RAW_BYTES);
-    let mut section = common::data_section(dialect, &cg.literals, &globals, &cg.globals, fixed.then_some(&never));
-    if let Some(traps) = traps {
-        // (the traps' table, in the data: after its values, or in a data section of its own)
-        if !section.contains(dialect.data_section()) {
-            section.push_str(dialect.data_section());
-        }
-        section.push_str(&traps);
-    }
-    asm.push_str(&section);
+    asm.push_str(&data(None));
     asm.push_str(dialect.code_section_of(&cg.out, cg.opt == Opt::Os));
     asm.push_str(&cg.out);
-    asm.push_str(&dialect.file_footer(&externs));
-    asm.push_str(&dialect.library_footer());
+    asm.push_str(&footer);
     if split {
         asm.push_str(&format!("\n{}\n", crate::toolchain::RUNTIME_PART));
         asm.push_str(&dialect.runtime_header(&externs));
         let program: Vec<String> = own.iter().cloned().chain((!dialect.library).then(|| dialect.function_symbol("main"))).collect();
-        asm.push_str(&dialect.imports(&program, &data));
+        asm.push_str(&dialect.imports(&program, &names));
         asm.push_str(&dialect.imports(&ready_symbols, &[]));
         asm.push_str(&dialect.exports(&runtime_symbols));
         asm.push_str(dialect.code_section_of(&runtime_code, cg.opt == Opt::Os));
         asm.push_str(&runtime_code);
         asm.push_str(&dialect.file_footer(&externs));
     }
-    if let Some(coded) = coded {
-        crate::fast::done("code: the rest's assembly");
-        match coded.objects(asm, look.as_deref(), cg.opt >= Opt::O1) {
-            Some(objects) => crate::toolchain::objects_are(objects),
-            // (something that isn't known here: another way is found where the program isn't made)
-            None => crate::toolchain::no_objects(),
-        }
-        return (String::new(), libraries);
-    }
+    crate::fast::left((cg, pieces, runtime_pieces, ready, emitted));
     (asm, libraries)
 }
 
@@ -1086,6 +1219,193 @@ const BY_ADDRESS: &str = "r11";
 
 /// More functions than this are a big program's: see `CodeGen::ahead`.
 const MANY: usize = 3000;
+
+/// A program with this many functions has its largest made first, so that all the threads are done at about the same time.
+/// (SQLite's `sqlite3VdbeExec` is a tenth of its code.)
+const LARGEST_FIRST: usize = 400;
+
+/// About how long a line of assembly is.
+const A_LINE: usize = 22;
+
+/// How much of a program a thread takes at once, where how much each function is is known.
+const AT_ONCE: usize = 1500;
+
+/// About how much there is in a function's `body`: its statements and values.
+fn weight(body: &[IRNode]) -> usize {
+    let (mut nodes, mut values) = (0, 0);
+    crate::frontend::optimize::visit(body, &mut |_| nodes += 1, &mut |_| values += 1);
+    nodes + values
+}
+
+/// The functions to be made, and those made (see `CodeGen::ahead`).
+struct Work<'n> {
+    /// those to be made next, the last first, each with its `weight`; and of all of those
+    left: Vec<(usize, &'n IRNode)>,
+    rest: usize,
+    /// those that may be asked for yet, for a thread with nothing else to do
+    maybe: Vec<&'n IRNode>,
+    /// which of the program's are, or were, in `left` (by their places in it), and those that are made
+    asked: Vec<bool>,
+    busy: usize,
+    made: Vec<Option<Arc<Made>>>,
+}
+
+/// (a thread that panics ends the wait of the others)
+struct Busy<'w, 'n>(&'w Mutex<Work<'n>>, &'w Condvar);
+
+impl Drop for Busy<'_, '_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).busy -= 1;
+        self.1.notify_all();
+    }
+}
+
+/// One of the threads that make the functions of `Work`.
+struct Maker<'w, 'n> {
+    cg: CodeGen<'w>,
+    /// how many globals the program has, without the tables of the function being made
+    globals: usize,
+    work: &'w Mutex<Work<'n>>,
+    more: &'w Condvar,
+    functions: &'w HashMap<&'n str, &'n IRNode>,
+    nodes: &'n [IRNode],
+    /// what was made of them another way
+    known: &'w Kept<'n>,
+    threads: usize,
+    weighed: bool,
+    /// what this one made, for the next way
+    new: Vec<(&'n str, Asked, Arc<Made>)>,
+}
+
+impl<'w, 'n> Maker<'w, 'n> {
+    fn new(cg: CodeGen<'w>, work: &'w Mutex<Work<'n>>, more: &'w Condvar, (functions, nodes): (&'w HashMap<&'n str, &'n IRNode>, &'n [IRNode]), known: &'w Kept<'n>, threads: usize, weighed: bool) -> Self {
+        Maker { globals: cg.globals.len(), cg, work, more, functions, nodes, known, threads, weighed, new: Vec::new() }
+    }
+
+    /// The `weight` of those no thread has begun.
+    fn rest(&self) -> usize {
+        self.work.lock().unwrap().rest
+    }
+
+    /// Make the next few: false if there are none left, and none may come.
+    fn some(&mut self) -> bool {
+        let mut now = self.work.lock().unwrap();
+        while now.left.is_empty() && now.busy > 0 {
+            if let Some(n) = now.maybe.pop() {
+                if !std::mem::replace(&mut now.asked[place_in(self.nodes, n) as usize], true) {
+                    now.left.push((0, n));
+                }
+            } else {
+                now = self.more.wait(now).unwrap();
+            }
+        }
+        if now.left.is_empty() {
+            return false;
+        }
+        self.make(now);
+        true
+    }
+
+    /// The code of the function at `place`, if it's one that's made here: it's waited for, and others are made for as long.
+    fn take(&mut self, place: u32) -> Option<Arc<Made>> {
+        let place = place as usize;
+        let mut now = self.work.lock().unwrap();
+        loop {
+            if let Some(made) = now.made[place].take() {
+                return Some(made);
+            }
+            if !now.asked[place] || now.left.is_empty() && now.busy == 0 {
+                return None;
+            }
+            if now.left.is_empty() {
+                now = self.more.wait(now).unwrap();
+            } else {
+                self.make(now);
+                now = self.work.lock().unwrap();
+            }
+        }
+    }
+
+    /// All the code there is, once it's all made, each function's at its place.
+    fn all(&mut self) -> Vec<Option<Arc<Made>>> {
+        while self.some() {}
+        std::mem::take(&mut self.work.lock().unwrap().made)
+    }
+
+    /// Make a few of those left.
+    fn make(&mut self, mut now: MutexGuard<'w, Work<'n>>) {
+        // (a few at once where there are many)
+        let mut few = (now.left.len() / (self.threads * 4)).clamp(1, 8).min(now.left.len());
+        if self.weighed {
+            let mut taken = 0;
+            let light = now.left.iter().rev().take(few).take_while(|(weight, _)| {
+                taken += weight;
+                taken <= AT_ONCE
+            });
+            few = light.count().max(1);
+        }
+        let at = now.left.len() - few;
+        let next = now.left.split_off(at);
+        now.rest -= next.iter().map(|(weight, _)| weight).sum::<usize>();
+        now.busy += 1;
+        drop(now);
+        let busy = Busy(self.work, self.more);
+        let (cg, functions, nodes) = (&mut self.cg, self.functions, self.nodes);
+        let mut made: Vec<(u32, Arc<Made>)> = Vec::with_capacity(next.len());
+        for (_, n) in next {
+            let IRNode::Function { name, params, return_type, body } = n else { unreachable!("a function") };
+            if let Some((_, part)) = self.known.get(name.as_str()).and_then(|ways| ways.iter().find(|(asked, _)| cg.answers(asked))) {
+                made.push((place_in(nodes, n), part.clone()));
+                continue;
+            }
+            cg.as_rows = cg.in_rows;
+            cg.function(name, params, return_type, body);
+            cg.as_rows = false;
+            let (out, size, coded) = if cg.in_rows { cg.from_rows() } else {
+                let code = std::mem::take(&mut cg.out);
+                let out = cg.tidied(code);
+                let coded = if cg.coded { pieces::Coded::of(&out) } else { None };
+                { let size = out.len(); (out, size, coded) }
+            };
+            let asks = [(Why::Runtime, std::mem::take(&mut cg.runtime)), (Why::Called, std::mem::take(&mut cg.called)), (Why::Inlined, std::mem::take(&mut cg.inlined))];
+            let asks = asks.into_iter().flat_map(|(why, names)| names.into_iter().map(move |name| (why, name)));
+            let part = Arc::new(Made {
+                coded,
+                size,
+                out,
+                labels: std::mem::take(&mut cg.labels),
+                literals: std::mem::take(&mut cg.literals),
+                tables: cg.tables_after(self.globals),
+                traps: std::mem::take(&mut cg.traps),
+                named: asks.map(|(why, name)| (why, functions.get(name.as_str()).map(|n| place_in(nodes, n)), name)).collect(),
+                looked: cg.looked.take(),
+                c_functions: std::mem::take(&mut cg.c_functions),
+                c_names: common::c_names(body, cg.functions, cg.d.target),
+                lane_numbers: std::mem::take(&mut cg.lane_numbers),
+            });
+            cg.literal_ids.clear();
+            if let Some(asked) = &cg.asked {
+                self.new.push((name, asked.take(), part.clone()));
+            }
+            made.push((place_in(nodes, n), part));
+        }
+        let mut now = self.work.lock().unwrap();
+        for (why, place, name) in made.iter().flat_map(|(_, part)| &part.named) {
+            if *why != Why::Inlined
+                && let Some(place) = place
+                && !std::mem::replace(&mut now.asked[*place as usize], true)
+                && !crate::incremental::has_code(name)
+            {
+                now.left.push((0, &nodes[*place as usize]));
+            }
+        }
+        for (place, part) in made {
+            now.made[place as usize] = Some(part);
+        }
+        drop(now);
+        drop(busy);
+    }
+}
 
 /// What a function's code depends on that isn't the same each way a program is made: the functions whose code
 /// may go in place of calls in it, and whether it does.
@@ -1175,19 +1495,107 @@ fn put_together(pieces: &[Code]) -> String {
 
 /// One function's code, made apart from the others' (see `CodeGen::ahead`), and what it needs.
 struct Made {
+    /// its assembly; or the names in it alone, if it was made as rows
     out: String,
+    /// how long that is, or about that
+    size: usize,
     /// the machine code of it, if the program is put together of that
     coded: Option<pieces::Coded>,
     labels: usize,
     literals: Vec<String>,
     tables: Vec<common::Global>,
     traps: Vec<Trap>,
-    runtime: BTreeSet<Name>,
-    called: BTreeSet<Name>,
-    inlined: BTreeSet<Name>,
+    /// the functions it asks for: why, and which (its place in the program, if it's one that's made here: see `Maker`)
+    named: Vec<(Why, Option<u32>, Name)>,
     looked: BTreeSet<Name>,
     c_functions: Vec<String>,
+    /// what its body names of C's
+    c_names: common::CNames,
     lane_numbers: bool,
+}
+
+/// What a function's code asks for another for: the set of `CodeGen` it's in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Why {
+    Runtime = 1,
+    Called = 2,
+    Inlined = 4,
+}
+
+/// The functions named in the code that's in the program so far (see `CodeGen::join`).
+struct Joined {
+    /// why each of the program's own is, by its place in it: a bit for each `Why`
+    seen: Vec<u8>,
+    placed: Arc<Placed>,
+    /// the others
+    others: HashSet<(u8, Name)>,
+}
+
+/// Where a program's functions are.
+#[derive(Default)]
+struct Placed {
+    /// which of them the program has the bodies of: they aren't put in the set of those called that's kept in order, in which
+    /// others are looked for
+    own: Vec<bool>,
+    /// where each is, the first of a name
+    places: HashMap<Name, u32>,
+}
+
+impl Placed {
+    fn of(nodes: &[IRNode]) -> Placed {
+        let (mut own, mut places) = (vec![false; nodes.len()], HashMap::default());
+        places.reserve(nodes.len());
+        for (i, n) in nodes.iter().enumerate() {
+            if let IRNode::Function { name, body, .. } = n {
+                own[*places.entry(*name).or_insert(i as u32) as usize] |= !crate::ready::stands_in(body);
+            }
+        }
+        Placed { own, places }
+    }
+}
+
+impl Joined {
+    fn new(placed: Arc<Placed>) -> Joined {
+        Joined { seen: vec![0; placed.own.len()], placed, others: HashSet::default() }
+    }
+
+    /// Where `name` is in the program, if it is.
+    fn place(&self, name: &Name) -> Option<u32> {
+        self.placed.places.get(name).copied()
+    }
+
+    /// Whether the program has the body of `name`.
+    fn has(&self, name: &Name) -> bool {
+        self.place(name).is_some_and(|i| self.placed.own[i as usize])
+    }
+
+    /// Say that `name` is asked for: whether that's new.
+    fn is_new(&mut self, why: Why, place: Option<u32>, name: Name) -> bool {
+        match place {
+            Some(i) => {
+                let seen = &mut self.seen[i as usize];
+                let was = std::mem::replace(seen, *seen | why as u8);
+                was & why as u8 == 0
+            }
+            None => self.others.insert((why as u8, name)),
+        }
+    }
+
+    /// `work`, which may say in `cg` that functions are called.
+    fn called_in<R>(&mut self, cg: &mut CodeGen, work: impl FnOnce(&mut CodeGen) -> R) -> R {
+        let before = std::mem::take(&mut cg.called);
+        let result = work(cg);
+        for name in std::mem::replace(&mut cg.called, before) {
+            self.is_new(Why::Called, self.place(&name), name);
+            cg.called.insert(name);
+        }
+        result
+    }
+}
+
+/// Where `node` is in the program of `nodes`.
+fn place_in(nodes: &[IRNode], node: &IRNode) -> u32 {
+    ((std::ptr::from_ref(node) as usize - nodes.as_ptr() as usize) / size_of::<IRNode>()) as u32
 }
 
 #[derive(Clone)]
@@ -1215,6 +1623,10 @@ struct CodeGen<'a> {
     /// the parameters of each of the program's functions that its code never uses (`-O3`): a
     /// harmless argument for one isn't worked out (see `lir::harmless`)
     unused_params: Arc<HashMap<Name, Vec<bool>>>,
+    /// who calls each function, as often as they do (`-O1` on, see `lir::callers`)
+    callers: Arc<lir::Callers>,
+    /// where each of the program's functions is
+    placed: Arc<Placed>,
     /// how each of the program's functions keeps each of its parameters (`-O3`, see
     /// `lir::unkept_params`)
     unkept: Arc<HashMap<Name, Vec<u8>>>,
@@ -1263,6 +1675,10 @@ struct CodeGen<'a> {
     d: Dialect,
     /// whether the program is put together of its functions' machine code (see `pieces`)
     coded: bool,
+    /// whether a function's code is made as rows then, not as text; and whether what's written now is, and that
+    in_rows: bool,
+    as_rows: bool,
+    rows: Rows,
     functions: &'a Functions,
     types: &'a Types,
     /// `db` operands of each literal; literal `i` is labelled `lit{i}`
@@ -1305,7 +1721,10 @@ struct CodeGen<'a> {
     /// C functions the generated code calls by itself (`fmod` for `%` on floats)
     c_functions: Vec<String>,
     /// the program's global variables
-    globals: Vec<common::Global>,
+    /// (one list for all threads, until one adds a table to its own)
+    globals: Arc<Vec<common::Global>>,
+    /// where each of them is and its type, found once (see `lir::Vars`)
+    places: Arc<std::sync::OnceLock<lir::Globals>>,
     /// whether a loop done several elements at a time counts in its lanes (see `lir::LANE_NUMBERS`)
     lane_numbers: bool,
 }
@@ -1343,12 +1762,14 @@ mod lent {
             types: _,
             opt, cpu, wider, lir, results_read, inline, leaf_inline, recursive, unused_params, unkept, private_globals,
             touched_globals, tables, inline_call, once_limit, others, looked, said, asked, static_texts, runtime_printf,
-            shared_text, called, inlined, shadow, shadow_used, frameless, unused, d, coded, functions, range_fails,
+            shared_text, callers, placed, called, inlined, shadow, shadow_used, frameless, unused, d, coded, in_rows, as_rows, rows, functions, range_fails,
             last_check, assigned_at_once, zero_fails, null_fails, trapping, trap_now, traps, trap_stubs, literals,
-            literal_ids, labels, out, depth, loops, returns, returns_ty, runtime, c_functions, globals, lane_numbers,
+            literal_ids, labels, out, depth, loops, returns, returns_ty, runtime, c_functions, globals, places, lane_numbers,
         } = made;
         sent(own);
         sent(coded);
+        sent((in_rows, as_rows, rows));
+        sent(places);
         sent(opt);
         sent(cpu);
         sent(wider);
@@ -1371,6 +1792,7 @@ mod lent {
         sent(static_texts);
         sent(runtime_printf);
         sent(shared_text);
+        sent((callers, placed));
         sent(called);
         sent(inlined);
         sent(shadow);
@@ -1437,6 +1859,9 @@ impl CodeGen<'_> {
     }
 
     fn emit(&mut self, instr: &str) {
+        if self.as_rows {
+            return self.rows.instruction(instr);
+        }
         self.out.push_str("    ");
         // (the same bits moved, joined or cleared, a byte shorter)
         let (op, rest) = instr.split_once(' ').unwrap_or((instr, ""));
@@ -1460,7 +1885,42 @@ impl CodeGen<'_> {
         self.out.push('\n');
     }
 
+    /// Instruction `op` (see `assembler::first`) of a label, a function or a register.
+    fn to(&mut self, op: u16, to: &str) {
+        if self.as_rows {
+            return self.rows.to(op, to);
+        }
+        self.emit(&format!("{} {to}", crate::assembler::word(op)));
+    }
+
+    /// The code of a function called `symbol` starts here, or ends.
+    fn starts(&mut self, symbol: &str) {
+        if self.as_rows {
+            return self.rows.put(Other::Start, symbol);
+        }
+        self.out.push_str(&self.d.function_start(symbol));
+    }
+
+    fn ends(&mut self, symbol: &str) {
+        if self.as_rows {
+            return self.rows.put(Other::End, symbol);
+        }
+        self.out.push_str(&self.d.function_end(symbol));
+    }
+
+    /// How much code there is, for `back_to`, which leaves out what's written after that.
+    fn written(&self) -> usize {
+        if self.as_rows { self.rows.rows.len() } else { self.out.len() }
+    }
+
+    fn back_to(&mut self, written: usize) {
+        if self.as_rows { self.rows.rows.truncate(written) } else { self.out.truncate(written) }
+    }
+
     fn place_label(&mut self, label: &str) {
+        if self.as_rows {
+            return self.rows.put(Other::Label, label);
+        }
         self.out.push_str(label);
         self.out.push_str(":\n");
     }
@@ -1468,8 +1928,12 @@ impl CodeGen<'_> {
     /// A trap, and its label: one the table of traps (in the data) can name, so MASM's has two colons
     /// (a label in a `proc` is the `proc`'s own otherwise).
     fn place_trap(&mut self, label: &str) {
-        self.out.push_str(label);
-        self.out.push_str(if self.d.syntax == Syntax::Masm { "::\n" } else { ":\n" });
+        if self.as_rows {
+            self.rows.put(Other::Seen, label);
+        } else {
+            self.out.push_str(label);
+            self.out.push_str(if self.d.syntax == Syntax::Masm { "::\n" } else { ":\n" });
+        }
         self.emit(&format!("call {}", self.d.function_symbol(common::TRAPPED)));
     }
 
@@ -1793,8 +2257,9 @@ impl CodeGen<'_> {
     /// The code of the functions the program needs, made on several threads: each function's apart, numbered
     /// from nothing, to be put with the rest where it belongs (see `join`). `wanted` first (or all but the
     /// runtime's), then what their code calls: whichever is known to be needed is made by the thread that's free.
-    /// What's `kept` of the other ways' is used where it's the same in this one, and what's made kept.
-    fn ahead<'n>(&self, nodes: &'n [IRNode], wanted: Option<&str>, kept: &mut Kept<'n>) -> HashMap<&'n str, Arc<Made>> {
+    /// What's `kept` of the other ways' is used where it's the same in this one, and what's made kept. What the code's for is `then`'s,
+    /// which has this generator and what gives it the functions' code: it begins while the last of them are made.
+    fn ahead<'n, R>(self, nodes: &'n [IRNode], wanted: Option<&str>, kept: &mut Kept<'n>, then: impl FnOnce(Self, Option<&mut Maker<'_, 'n>>) -> R) -> R {
         // (but for those there's the code of already: see `ready`)
         let functions = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some((name.as_str(), n)) } else { None });
         let functions: HashMap<&str, &IRNode> = functions.filter(|(name, n)| !crate::ready::is_used() || crate::ready::get(name).is_none() && !crate::ready::is_ready(n)).collect();
@@ -1802,7 +2267,8 @@ impl CodeGen<'_> {
         let threads = crate::fast::threads(own.clone().count(), 10);
         // (those it may call are begun before what's made of `main` says it does, which takes about as long as all of
         // them: but the ones that go in place of their calls. A big program has enough to begin with)
-        let likely = if functions.len() < MANY && crate::fast::threads(functions.len(), 8) > 1 {
+        let largest_first = wanted.is_some() && functions.len() >= LARGEST_FIRST && threads > 1;
+        let likely = if !largest_first && functions.len() < MANY && crate::fast::threads(functions.len(), 8) > 1 {
             let from = wanted.into_iter().chain(self.called.iter().chain(&self.runtime).map(|name| &**name));
             let mut likely = common::named_from(&functions, from, self.d.target);
             // (and last of all the small ones that go in place of most of their calls: some of them are called too, which is
@@ -1816,129 +2282,105 @@ impl CodeGen<'_> {
             Vec::new()
         };
         let threads = if threads < 2 { crate::fast::threads(likely.len().saturating_sub(4), 8).min(8) } else { threads };
-        if threads < 2 {
-            return HashMap::default();
+        // (as rows each is made this way, if by this thread only)
+        if threads < 2 && !self.in_rows {
+            return then(self, None);
         }
-        struct Work<'n> {
-            /// those to be made next, the last first
-            left: Vec<&'n IRNode>,
-            /// those that may be asked for yet, for a thread with nothing else to do
-            maybe: Vec<(&'n str, &'n IRNode)>,
-            asked: HashSet<&'n str>,
-            /// how many threads are making one, which may ask for more
-            busy: usize,
-        }
-        let mut work = Work { left: Vec::new(), maybe: Vec::new(), asked: HashSet::default(), busy: 0 };
+        let mut first: Vec<&IRNode> = Vec::new();
         if wanted.is_none() {
-            work.left.extend(own);
+            first.extend(own);
         }
-        work.left.extend(self.called.iter().filter(|f| wanted.is_some_and(|first| first != f.as_str())).filter_map(|f| functions.get(f.as_str())));
-        work.left.extend(self.runtime.iter().filter_map(|f| functions.get(f.as_str())));
-        work.left.extend(wanted.and_then(|first| functions.get(first)));
-        for n in &work.left {
-            let IRNode::Function { name, .. } = n else { unreachable!("a function") };
-            work.asked.insert(name);
-        }
-        work.left.retain(|n| !matches!(n, IRNode::Function { name, .. } if crate::incremental::has_code(name)));
-        work.maybe.extend(likely.into_iter().filter(|name| !work.asked.contains(name) && !crate::incremental::has_code(name)).map(|name| (name, functions[name])));
-        let work = Mutex::new(work);
-        let more = std::sync::Condvar::new();
-        let mut types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
-        let own: Vec<Mutex<Option<Lent>>> = types.iter_mut().map(|types| Mutex::new(Some(Lent::new(CodeGen { runtime: BTreeSet::new(), called: BTreeSet::new(), ..self.clone() }, types)))).collect();
-        // (a thread that panics ends the wait of the others)
-        struct Busy<'w, 'n>(&'w Mutex<Work<'n>>, &'w std::sync::Condvar);
-        impl Drop for Busy<'_, '_> {
-            fn drop(&mut self) {
-                self.0.lock().unwrap_or_else(|e| e.into_inner()).busy -= 1;
-                self.1.notify_all();
+        first.extend(self.called.iter().filter(|f| wanted.is_some_and(|first| first != f.as_str())).filter_map(|f| functions.get(f.as_str())));
+        first.extend(self.runtime.iter().filter_map(|f| functions.get(f.as_str())));
+        first.extend(wanted.and_then(|first| functions.get(first)));
+        let mut asked = vec![false; nodes.len()];
+        first.retain(|n| !std::mem::replace(&mut asked[place_in(nodes, n) as usize], true));
+        let mut left: Vec<(usize, &IRNode)> = Vec::new();
+        // (the longest takes, and all of them take)
+        let (mut most, mut all) = (0, 0);
+        if largest_first {
+            // (all that isn't put in place of its every call: what the program never comes to isn't in it any more)
+            let inline = &self.inline;
+            let found = crate::fast::parts(nodes, |part| {
+                let those = part.iter().filter_map(|n| match n {
+                    IRNode::Function { name, body, .. } if functions.contains_key(name.as_str()) => {
+                        let made = asked[place_in(nodes, n) as usize] || !inline.get(name.as_str()).is_some_and(|(_, always)| *always);
+                        Some((weight(body), n, made))
+                    }
+                    _ => None,
+                });
+                those.collect::<Vec<_>>()
+            });
+            left.reserve(found.iter().map(Vec::len).sum());
+            for (weight, n, made) in found.into_iter().flatten() {
+                (most, all) = (weight.max(most), all + weight);
+                if made {
+                    asked[place_in(nodes, n) as usize] = true;
+                    left.push((weight, n));
+                }
             }
+            // (the smallest, a tenth of it all, as they're in the program: `then` asks for them in that order)
+            let mut places: Vec<u32> = (0..left.len() as u32).collect();
+            places.sort_by_key(|i| left[*i as usize].0);
+            let mut light = 0;
+            let small = places.iter().take_while(|i| {
+                light += left[**i as usize].0;
+                light * 10 < all
+            });
+            let small = small.count();
+            places[..small].sort_unstable_by_key(|i| std::cmp::Reverse(*i));
+            left = places.into_iter().map(|i| left[i as usize]).collect();
+        } else {
+            left.extend(first.into_iter().map(|n| (0, n)));
         }
+        left.retain(|(_, n)| !matches!(n, IRNode::Function { name, .. } if crate::incremental::has_code(name)));
+        let maybe = likely.into_iter().filter(|name| !crate::incremental::has_code(name)).map(|name| functions[name]).filter(|n| !asked[place_in(nodes, n) as usize]).collect();
+        let work = Work { rest: left.iter().map(|(weight, _)| weight).sum(), left, maybe, asked, busy: 0, made: vec![None; nodes.len()] };
+        let work = Mutex::new(work);
+        let more = Condvar::new();
+        let mut types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
+        let (mut types, lent) = (types.iter_mut(), |types| Lent::new(CodeGen { runtime: BTreeSet::new(), called: BTreeSet::new(), ..self.clone() }, types));
+        let here = lent(types.next().expect("one each")).take();
+        let theirs: Vec<Lent> = types.map(lent).collect();
         let known = &*kept;
+        // (one that takes as long as all the rest on the other threads has a core of its own: it's what the program waits for.
+        // A big one takes longer for what's in it than a small one does, about half as long again)
+        let core = if threads > 2 && most * threads * 3 > all * 2 { crate::fast::Core::here(threads) } else { None };
+        let (core, threads) = core.map_or((None, threads), |(core, threads)| (Some(core), threads));
         // (what's said of those put in place of calls is found by the threads that don't begin with `main`)
         let placed: Vec<&IRNode> = if self.opt >= Opt::O1 { self.inline.values().map(|(node, _)| *node).collect() } else { Vec::new() };
-        let next_placed = AtomicUsize::new(0);
-        let made = crate::fast::abreast(threads, |i| {
-            let mut cg = own[i].lock().unwrap().take().expect("one each").take();
-            while i > 0
-                && let Some(IRNode::Function { name, params, body, .. }) = placed.get(next_placed.fetch_add(1, Ordering::Relaxed))
-            {
-                cg.said.get(name, params, body, &cg.unkept);
-            }
-            let globals = cg.globals.len();
-            let mut made: Vec<(&str, Arc<Made>)> = Vec::new();
-            let mut new: Vec<(&str, Asked, Arc<Made>)> = Vec::new();
-            loop {
-                let mut now = work.lock().unwrap();
-                while now.left.is_empty() && now.busy > 0 {
-                    if let Some((name, n)) = now.maybe.pop() {
-                        if now.asked.insert(name) {
-                            now.left.push(n);
-                        }
-                    } else {
-                        now = more.wait(now).unwrap();
+        let next_placed = crate::fast::next();
+        let (result, new) = crate::fast::together(usize::MAX, usize::MAX, |at_once| {
+            let begun: Vec<_> = theirs.into_iter().take(threads - 1).map(|lent| {
+                let (work, more, functions, core, placed, next_placed) = (&work, &more, &functions, &core, &placed, &next_placed);
+                at_once.start(move || {
+                    let cg = lent.take();
+                    if let Some(core) = core {
+                        core.left_alone(true);
                     }
-                }
-                // (a few at once where there are many)
-                let few = (now.left.len() / (threads * 4)).clamp(1, 8).min(now.left.len());
-                if few == 0 {
-                    return (made, new);
-                }
-                let at = now.left.len() - few;
-                let next = now.left.split_off(at);
-                now.busy += 1;
-                drop(now);
-                let busy = Busy(&work, &more);
-                let from = made.len();
-                for n in next {
-                    let IRNode::Function { name, params, return_type, body } = n else { unreachable!("a function") };
-                    if let Some((_, part)) = known.get(name.as_str()).and_then(|ways| ways.iter().find(|(asked, _)| cg.answers(asked))) {
-                        made.push((name, part.clone()));
-                        continue;
+                    while let Some(IRNode::Function { name, params, body, .. }) = placed.get(next_placed.fetch_add(1, Ordering::Relaxed)) {
+                        cg.said.get(name, params, body, &cg.unkept);
                     }
-                    cg.function(name, params, return_type, body);
-                    let code = std::mem::take(&mut cg.out);
-                    let out = cg.tidied(code);
-                    let part = Arc::new(Made {
-                        coded: if cg.coded { pieces::Coded::of(&out) } else { None },
-                        out,
-                        labels: std::mem::take(&mut cg.labels),
-                        literals: std::mem::take(&mut cg.literals),
-                        tables: cg.globals.split_off(globals),
-                        traps: std::mem::take(&mut cg.traps),
-                        runtime: std::mem::take(&mut cg.runtime),
-                        called: std::mem::take(&mut cg.called),
-                        inlined: std::mem::take(&mut cg.inlined),
-                        looked: cg.looked.take(),
-                        c_functions: std::mem::take(&mut cg.c_functions),
-                        lane_numbers: std::mem::take(&mut cg.lane_numbers),
-                    });
-                    cg.literal_ids.clear();
-                    if let Some(asked) = &cg.asked {
-                        new.push((name, asked.take(), part.clone()));
+                    let mut maker = Maker::new(cg, work, more, (functions, nodes), known, threads, largest_first);
+                    while maker.some() {}
+                    if let Some(core) = core {
+                        core.left_alone(false);
                     }
-                    made.push((name, part));
-                }
-                let mut now = work.lock().unwrap();
-                for name in made[from..].iter().flat_map(|(_, part)| part.called.iter().chain(&part.runtime)) {
-                    if let Some((name, n)) = functions.get_key_value(name.as_str())
-                        && now.asked.insert(name)
-                        && !crate::incremental::has_code(name)
-                    {
-                        now.left.push(n);
-                    }
-                }
-                drop(now);
-                drop(busy);
-            }
+                    maker.new
+                })
+            }).collect();
+            let mut maker = Maker::new(here, &work, &more, (&functions, nodes), known, threads, largest_first);
+            // (as long as the others have enough to do for what `then` does first)
+            while (!largest_first || maker.rest() * 12 > all) && maker.some() {}
+            let result = then(self, Some(&mut maker));
+            let mut new = maker.new;
+            begun.into_iter().for_each(|one| new.extend(one.get()));
+            (result, new)
         });
-        let mut all = HashMap::default();
-        for (made, new) in made {
-            all.extend(made);
-            for (name, asked, part) in new {
-                kept.entry(name).or_default().push((asked, part));
-            }
+        for (name, asked, part) in new {
+            kept.entry(name).or_default().push((asked, part));
         }
-        all
+        result
     }
 
     /// Whether what was `asked` has the same answers here.
@@ -1949,26 +2391,13 @@ impl CodeGen<'_> {
     /// What `work` gives for `nodes`, looked at in parts on several threads (see `fast::parts`), each with
     /// a generator of its own that knows what this one does.
     fn parts<'n, R: Send>(&self, nodes: &'n [IRNode], work: impl Fn(&CodeGen, &'n [IRNode]) -> R + Sync) -> Vec<R> {
-        let threads = crate::fast::threads(nodes.len(), 500);
+        let threads = crate::fast::threads(nodes.len(), crate::fast::few(500));
         if threads < 2 {
             return vec![work(self, nodes)];
         }
         let mut types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
         let own: Vec<Mutex<Option<Lent>>> = types.iter_mut().map(|types| Mutex::new(Some(Lent::new(self.clone(), types)))).collect();
-        let parts: Vec<&[IRNode]> = nodes.chunks(nodes.len().div_ceil(threads * 4)).collect();
-        let next = AtomicUsize::new(0);
-        let made = crate::fast::abreast(threads, |i| {
-            let cg = own[i].lock().unwrap().take().expect("one each").take();
-            let mut made = Vec::new();
-            loop {
-                let at = next.fetch_add(1, Ordering::Relaxed);
-                let Some(part) = parts.get(at) else { return made };
-                made.push((at, work(&cg, part)));
-            }
-        });
-        let mut made: Vec<(usize, R)> = made.into_iter().flatten().collect();
-        made.sort_by_key(|(at, _)| *at);
-        made.into_iter().map(|(_, r)| r).collect()
+        crate::fast::parts_with(nodes, threads, |i| own[i].lock().unwrap().take().expect("one each").take(), |cg, part| work(cg, part))
     }
 
     /// The code of a function made now.
@@ -1983,6 +2412,23 @@ impl CodeGen<'_> {
         if self.opt >= Opt::O1 { crate::backend::peephole::optimize(&code, true) } else { code }
     }
 
+    /// The names in the code of a function made as rows, about how long it is as text, and its machine code, with the clean-ups done.
+    fn from_rows(&mut self) -> (String, usize, Option<pieces::Coded>) {
+        // (one written as text)
+        if !self.out.is_empty() {
+            self.rows.clear();
+            self.rows.function(&self.out);
+            self.out.clear();
+        }
+        if self.opt >= Opt::O1 {
+            crate::backend::tidy::tidy(&mut self.rows);
+        }
+        let made = pieces::Coded::made(&self.rows);
+        let size = self.rows.rows.len() * A_LINE;
+        self.rows.clear();
+        made.map_or_else(Default::default, |(coded, names)| (names, size, Some(coded)))
+    }
+
     /// What was written from `start` on, taken out and tidied.
     fn tidied_from(&mut self, start: usize) -> String {
         let code = self.out.split_off(start);
@@ -1990,7 +2436,7 @@ impl CodeGen<'_> {
     }
 
     /// Have `made`'s code next: its labels, literals and tables are numbered on from those so far.
-    fn join(&mut self, made: Arc<Made>) -> Renamed {
+    fn join(&mut self, made: Arc<Made>, joined: &mut Joined) -> Renamed {
         let literals: Vec<String> = made.literals.iter().map(|text| self.literal(text)).collect();
         let tables: HashMap<String, String> = made
             .tables
@@ -2007,9 +2453,18 @@ impl CodeGen<'_> {
             code.write(&trap.label, &mut label);
             self.traps.push(Trap { label, at: trap.at.clone(), ..*trap });
         }
-        self.runtime.extend(made.runtime.iter().cloned());
-        self.called.extend(made.called.iter().cloned());
-        self.inlined.extend(made.inlined.iter().cloned());
+        // (most were named by another before: seen sooner than in a set that's kept in order)
+        for (why, place, name) in made.named.iter().copied() {
+            // (one there's code of already, made ahead for any program, may be in this one too)
+            let place = place.or_else(|| joined.place(&name));
+            if joined.is_new(why, place, name) {
+                match why {
+                    Why::Runtime => _ = self.runtime.insert(name),
+                    Why::Called if place.is_none_or(|i| !joined.placed.own[i as usize]) => _ = self.called.insert(name),
+                    _ => {}
+                }
+            }
+        }
         for f in &made.c_functions {
             if !self.c_functions.contains(f) {
                 self.c_functions.push(f.clone());
@@ -2017,6 +2472,11 @@ impl CodeGen<'_> {
         }
         self.lane_numbers |= made.lane_numbers;
         code
+    }
+
+    /// The globals after the first `count`, taken off: the tables made since there were that many.
+    fn tables_after(&mut self, count: usize) -> Vec<common::Global> {
+        if self.globals.len() == count { Vec::new() } else { Arc::make_mut(&mut self.globals).split_off(count) }
     }
 
     /// The symbol of the program's table of these bytes (the same bytes are made once).
@@ -2027,7 +2487,7 @@ impl CodeGen<'_> {
         }
         let name = format!("__sf_table{}", self.globals.len());
         let symbol = self.d.function_symbol(&name);
-        self.globals.push(common::Global { name: name.into(), symbol: symbol.clone(), kind: common::VarKind::Int, bytes: bytes.len() as i64, data: Some(crate::frontend::Data::Bytes(bytes)) });
+        Arc::make_mut(&mut self.globals).push(common::Global { name: name.into(), symbol: symbol.clone(), kind: common::VarKind::Int, bytes: bytes.len() as i64, data: Some(crate::frontend::Data::Bytes(bytes)) });
         symbol
     }
 
@@ -2038,11 +2498,11 @@ impl CodeGen<'_> {
                 self.called.insert(function.into());
             }
             let symbol = self.d.function_symbol(name);
-            self.out.push_str(&self.d.function_start(&symbol));
+            self.starts(&symbol);
             for line in common::hand_code(name, self.d) {
                 self.emit(&line);
             }
-            self.out.push_str(&self.d.function_end(&symbol));
+            self.ends(&symbol);
             return;
         }
         if self.lir.contains(name) {
@@ -2059,6 +2519,8 @@ impl CodeGen<'_> {
             self.trap_now = false;
             return;
         }
+        // (what's written from here on looks at the text before it)
+        self.as_rows = false;
         // a function that calls nothing keeps its variables in registers that needn't be saved,
         // and needs no frame if they all fit (`-O2`); should its code turn out to call something
         // after all, it's generated again the usual way
@@ -3843,6 +4305,14 @@ impl CodeGen<'_> {
 
     /// Evaluate the float `expr` into xmm0, as a double (an int is converted).
     fn float(&mut self, expr: &Expr, frame: &Frame) {
+        let kept = self.types.keep_row(expr);
+        self.float_value(expr, frame);
+        if kept {
+            self.types.forget_row();
+        }
+    }
+
+    fn float_value(&mut self, expr: &Expr, frame: &Frame) {
         let ty = self.types.of(expr).resolved();
         if !ty.is_float() {
             self.expr(expr, frame);
@@ -3934,6 +4404,15 @@ impl CodeGen<'_> {
 
     /// Evaluate `expr` into rax. A float is truncated to an int (`int(x)`, `x as int`).
     fn expr(&mut self, expr: &Expr, frame: &Frame) {
+        // (what each part of a long row of operators gives is worked out once: see `Types::keep_row`)
+        let kept = self.types.keep_row(expr);
+        self.value(expr, frame);
+        if kept {
+            self.types.forget_row();
+        }
+    }
+
+    fn value(&mut self, expr: &Expr, frame: &Frame) {
         if self.types.of(expr).resolved().is_float() {
             self.float(expr, frame);
             self.emit("cvttsd2si eax, xmm0");

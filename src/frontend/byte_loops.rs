@@ -18,6 +18,7 @@
 use super::{Expr, IRNode, Literal, Part, Token, Type};
 use super::lower::NONNULL;
 use super::types::{Ty, Types};
+use super::within::{LOOP, Within};
 
 /// How two 64-bit numbers compare (see `runtime.sf`), below 0, 0 or above.
 pub const WIDE_CMP: &str = "__sf_wide_cmp";
@@ -35,14 +36,18 @@ struct Same {
 }
 
 /// The loops of the program's functions `nodes` that compare bytes, with quicker ones before them.
-pub fn byte_loops(nodes: &mut [IRNode], types: &Types) {
-    for node in nodes {
-        if let IRNode::Function { name, body, .. } = node
-            && !name.starts_with("__sf_")
-        {
-            block(body, types);
+pub fn byte_loops(nodes: &mut [IRNode], within: &Within, types: &Types) {
+    super::optimize::on_threads(nodes, types, |types, part| {
+        for node in part {
+            if let IRNode::Function { name, body, .. } = node
+                && !name.starts_with("__sf_")
+                && within.has(name, LOOP)
+            {
+                block(body, types);
+            }
         }
-    }
+        false
+    });
 }
 
 fn block(nodes: &mut Vec<IRNode>, types: &Types) {

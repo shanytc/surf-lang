@@ -189,6 +189,7 @@ fn room_here() -> usize {
 }
 
 fn started() -> ExitCode {
+    surf_lang::fast::builds_one();
     surf_lang::fast::done("started");
     match parse_args(std::env::args().skip(1)) {
         Ok(Action::Help) => {
@@ -837,25 +838,19 @@ fn compile_read(mut parser: Parser, program: Option<c::Program>, file: &str, tar
         if parser.has_wrong_values() || parser.asked_for_more() || surf_lang::ready::missed() {
             return Ok(None);
         }
-        let unknown = surf_lang::frontend::clib::unknown(&ir, &functions);
-        if !unknown.is_empty() {
-            return Err(parser.unknown_calls(&unknown));
+        let missing = if target.os == surf_lang::backend::Os::Windows { parser.missing_on_windows(&ir, &functions) } else { Vec::new() };
+        let mut wrong = surf_lang::frontend::optimize::settle_calls(&mut ir, target, math, checks, &|name| surf_lang::frontend::clib::unknown(name, &functions));
+        if wrong.is_empty() {
+            wrong = missing;
         }
-        if target.os == surf_lang::backend::Os::Windows {
-            let missing = parser.missing_on_windows(&ir, &functions);
-            if !missing.is_empty() {
-                return Err(parser.unknown_calls(&missing));
-            }
+        if !wrong.is_empty() {
+            return Err(parser.unknown_calls(&wrong));
         }
         toolchain::open_early();
         parser.stand_ins(&mut ir);
-        if !checks {
-            surf_lang::frontend::optimize::remove_checks(&mut ir);
-        }
-        surf_lang::frontend::optimize::own_math(&mut ir, target, math);
-        let made = IR::translate_all(ir, &functions, backend, target, format, opt, cpu);
+        surf_lang::fast::done("calls settled");
+        let made = IR::translate_all(ir, functions, backend, target, format, opt, cpu);
         surf_lang::fast::done("generated");
-        std::mem::forget(functions);
         if parser.is_wrong_apart() {
             return Ok(None);
         }

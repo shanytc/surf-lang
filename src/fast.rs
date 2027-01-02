@@ -62,6 +62,26 @@ impl Hasher for Fast {
     }
 }
 
+/// Something that threads change while others read what's beside it, on its own: the one that changes it takes the whole row of memory
+/// it's in from all others, which then wait for theirs. What's beside what is as it happens in each build of the compiler.
+/// (Two rows: the processor fetches them by pairs.)
+#[repr(align(128))]
+#[derive(Default)]
+pub struct Apart<T>(pub T);
+
+impl<T> std::ops::Deref for Apart<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+/// Which of some things done by several threads is the next.
+pub fn next() -> Apart<AtomicUsize> {
+    Apart(AtomicUsize::new(0))
+}
+
 /// Pieces up to `LARGEST` bytes, in sizes of 16 to 1,024 by 16 and then the powers of two, from blocks of a
 /// thread's own; one given back goes to the front of its size's list. Larger ones are the system's, and kept
 /// for any thread to use again: each page the system gives anew is one it stops the thread to clear. Not more than `KEPT`
@@ -70,7 +90,7 @@ pub struct Blocks;
 
 const BLOCK: usize = 1 << 20;
 /// How much was asked of the system so far.
-static TAKEN: AtomicUsize = AtomicUsize::new(0);
+static TAKEN: Apart<AtomicUsize> = Apart(AtomicUsize::new(0));
 const LARGEST: usize = 1 << 15;
 const SIZES: usize = 64 + 5;
 
@@ -96,11 +116,11 @@ fn size_class(size: usize) -> (usize, usize) {
 }
 
 /// The lists of the larger pieces given back: four sizes to each power of two.
-static LARGE: [Mutex<usize>; LARGES] = [const { Mutex::new(0) }; LARGES];
+static LARGE: [Apart<Mutex<usize>>; LARGES] = [const { Apart(Mutex::new(0)) }; LARGES];
 const LARGES: usize = 4 * 16;
 /// The most bytes on those lists, and how many there are.
 const KEPT: usize = 128 << 20;
-static ON_LISTS: AtomicUsize = AtomicUsize::new(0);
+static ON_LISTS: Apart<AtomicUsize> = Apart(AtomicUsize::new(0));
 
 /// The number of a larger size's list, and the bytes of its pieces (none: too large to keep).
 fn large_class(size: usize) -> Option<(usize, usize)> {
@@ -127,10 +147,19 @@ unsafe fn alloc_large(size: usize) -> *mut u8 {
     at
 }
 
+thread_local! {
+    /// whether what this thread gives back is the system's again at once: see `given_back`
+    static BACK: Cell<bool> = const { Cell::new(false) };
+}
+
 unsafe fn dealloc_large(at: *mut u8, size: usize) {
     let Some((class, bytes)) = large_class(size) else {
         return unsafe { System.dealloc(at, Layout::from_size_align_unchecked(size, 16)) };
     };
+    if BACK.get() {
+        TAKEN.fetch_sub(bytes, Ordering::Relaxed);
+        return unsafe { System.dealloc(at, Layout::from_size_align_unchecked(bytes, 16)) };
+    }
     if ON_LISTS.fetch_add(bytes, Ordering::Relaxed) + bytes > KEPT {
         ON_LISTS.fetch_sub(bytes, Ordering::Relaxed);
         TAKEN.fetch_sub(bytes, Ordering::Relaxed);
@@ -236,6 +265,102 @@ const MOST: usize = if cfg!(target_pointer_width = "32") { 8 } else { 32 };
 /// The most there are in all, whatever is done at once: a 32-bit compiler has 2 GB for their stacks and all else.
 const MOST_KEPT: usize = if cfg!(target_pointer_width = "32") { 32 } else { 512 };
 
+/// How many processors this process may run on: all of the machine's, or those it was given. (Rust's own count leaves that out on
+/// Windows: twice as many threads as there's room for would take turns, the one with most to do among them.)
+fn processors() -> usize {
+    #[cfg(windows)]
+    {
+        let (mut ours, mut all) = (0, 0);
+        // SAFETY: both are written to by the call, and nothing else is.
+        let told = unsafe { windows::GetProcessAffinityMask(windows::GetCurrentProcess(), &raw mut ours, &raw mut all) };
+        // (a machine with more than a mask has bits for says 0, or what's in one of its groups)
+        if told != 0 && ours != 0 && ours != all {
+            return ours.count_ones() as usize;
+        }
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// A core for one thread that has as much to do as all the others together have each: two threads that share a core take a
+/// third longer, and all wait for that one. The thread is where it was; the others keep off both halves of its core.
+pub struct Core {
+    /// the processors of this process that aren't the core's
+    #[cfg(windows)]
+    others: usize,
+    #[cfg(windows)]
+    all: usize,
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::ffi::c_void;
+
+    /// A part of the machine, as Windows tells it: which processors are in it, and what it is (0: a core).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Part {
+        pub processors: usize,
+        pub what: i32,
+        pub more: [u64; 2],
+    }
+
+    unsafe extern "system" {
+        pub fn GetCurrentProcess() -> *mut c_void;
+        pub fn GetProcessAffinityMask(process: *mut c_void, process_mask: *mut usize, system_mask: *mut usize) -> i32;
+        pub fn GetCurrentThread() -> *mut c_void;
+        pub fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -> usize;
+        pub fn SetThreadIdealProcessor(thread: *mut c_void, processor: u32) -> u32;
+        pub fn GetCurrentProcessorNumber() -> u32;
+        pub fn GetLogicalProcessorInformation(parts: *mut Part, bytes: *mut u32) -> i32;
+    }
+}
+
+impl Core {
+    /// The core this thread is on, if it's one of two processors or more that are this process's, which has others, and
+    /// `threads` are more than it has cores (each has one of its own if they aren't). And how many threads there's room for with that.
+    #[cfg(windows)]
+    pub fn here(threads: usize) -> Option<(Core, usize)> {
+        use windows::*;
+        let (mut all, mut machine) = (0, 0);
+        // SAFETY: both are written to by the call, and nothing else is.
+        let told = unsafe { GetProcessAffinityMask(GetCurrentProcess(), &raw mut all, &raw mut machine) };
+        let mut parts = [Part { processors: 0, what: -1, more: [0; 2] }; 256];
+        let mut bytes = size_of_val(&parts) as u32;
+        // SAFETY: as many bytes are written at most as there's room for, which it's told (more parts than that: it fails).
+        if told == 0 || threads * 2 <= all.count_ones() as usize || unsafe { GetLogicalProcessorInformation(parts.as_mut_ptr(), &raw mut bytes) } == 0 {
+            return None;
+        }
+        // SAFETY: it only tells a number.
+        let at = unsafe { GetCurrentProcessorNumber() };
+        let on = 1usize.checked_shl(at)?;
+        let core = parts.iter().find(|p| p.what == 0 && p.processors & on != 0)?.processors & all;
+        let others = all & !core;
+        if core.count_ones() < 2 || others == 0 {
+            return None;
+        }
+        // (should it have to wait for another process's there, it's back on it after)
+        // SAFETY: this thread only, and a processor the machine has.
+        unsafe { SetThreadIdealProcessor(GetCurrentThread(), at) };
+        Some((Core { others, all }, threads.min(others.count_ones() as usize + 1)))
+    }
+
+    #[cfg(not(windows))]
+    pub fn here(_: usize) -> Option<(Core, usize)> {
+        None
+    }
+
+    /// This thread keeps off it, or no longer does.
+    pub fn left_alone(&self, alone: bool) {
+        #[cfg(windows)]
+        // SAFETY: this thread only, and processors the process has.
+        unsafe {
+            windows::SetThreadAffinityMask(windows::GetCurrentThread(), if alone { self.others } else { self.all })
+        };
+        #[cfg(not(windows))]
+        let _ = alone;
+    }
+}
+
 /// How many threads are worth starting for `items` things to do, `least` of them worth one.
 pub fn threads(items: usize, least: usize) -> usize {
     static CORES: OnceLock<usize> = OnceLock::new();
@@ -250,7 +375,7 @@ pub fn threads(items: usize, least: usize) -> usize {
     let cores = *CORES.get_or_init(|| {
         // (`SURF_THREADS=1`: on this many, to see what its work comes to)
         let wanted = std::env::var("SURF_THREADS").ok().and_then(|n| n.parse().ok()).filter(|n| *n > 0);
-        wanted.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+        wanted.unwrap_or_else(processors)
     });
     // (up to eight are worth it for much less: a small program's few milliseconds are its whole build)
     let (many, few) = (items / least.max(1), items.saturating_mul(16) / least.max(1));
@@ -291,10 +416,10 @@ struct Pool {
     /// how many there are
     made: usize,
 }
-static POOL: Mutex<Pool> = Mutex::new(Pool { tasks: VecDeque::new(), waiting: 0, awake: 0, coming: 0, made: 0 });
-static MORE: Condvar = Condvar::new();
+static POOL: Apart<Mutex<Pool>> = Apart(Mutex::new(Pool { tasks: VecDeque::new(), waiting: 0, awake: 0, coming: 0, made: 0 }));
+static MORE: Apart<Condvar> = Apart(Condvar::new());
 /// How many tasks there are to begin, for those that wait awake.
-static THERE: AtomicUsize = AtomicUsize::new(0);
+static THERE: Apart<AtomicUsize> = Apart(AtomicUsize::new(0));
 
 /// How long a thread waits awake: a build's steps are a few tens of microseconds each, one right after the other, and to
 /// wake a thread that sleeps takes as long as many of them.
@@ -304,7 +429,7 @@ const AWAKE: std::time::Duration = std::time::Duration::from_micros(200);
 /// the machine's processors (the others are for what's being done).
 fn most_awake() -> usize {
     static MOST: OnceLock<usize> = OnceLock::new();
-    *MOST.get_or_init(|| std::thread::available_parallelism().map_or(0, |n| n.get() / 2).min(7))
+    *MOST.get_or_init(|| (processors() / 2).min(7))
 }
 
 /// Whether `so` comes to hold soon: looked at again and again, awake.
@@ -461,6 +586,37 @@ pub fn aside<T: Send + 'static>(value: T, items: usize) {
     }
 }
 
+/// Whether the process builds one program and ends: what it holds by then, the system takes back at once.
+static ONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The process builds one program and ends.
+pub fn builds_one() {
+    ONE.store(true, Ordering::Relaxed);
+}
+
+/// Whether it does.
+pub fn is_one() -> bool {
+    ONE.load(Ordering::Relaxed)
+}
+
+/// Done with `value`, as good as at the end: thousands of pieces aren't given back one by one if all are at once soon.
+pub fn left<T>(value: T) {
+    if is_one() {
+        std::mem::forget(value);
+    }
+}
+
+/// Done with `value`, which has a few very big pieces: they're the system's again, which is seen to beside all else. (At the end of a
+/// build all its memory is given back before it's over, by one thread; and what's given back sooner isn't there when most is.)
+pub fn given_back<T: Send + 'static>(value: T) {
+    let back = move || {
+        BACK.set(true);
+        drop(value);
+        BACK.set(false);
+    };
+    if is_one() { alone(back) } else { back() }
+}
+
 /// `work` done beside all else, which nothing waits for: on another thread, and that one only.
 pub fn alone(work: impl FnOnce() + Send + 'static) {
     give(std::iter::once(Task::Own { id: 0, work: Box::new(move || here(work)) }));
@@ -589,6 +745,37 @@ pub fn together<'e, R>(items: usize, count: usize, work: impl for<'s> FnOnce(&To
     result.unwrap_or_else(|e| resume_unwind(e))
 }
 
+/// What's in the file `path`: a long one's parts are read by several threads.
+pub fn read(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    /// (opening it once more takes about as long as reading so much)
+    const PART: usize = 1 << 20;
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len() as usize;
+    let parts = threads(len, PART).min(8);
+    if parts < 2 {
+        let mut all = Vec::with_capacity(len);
+        file.read_to_end(&mut all)?;
+        return Ok(all);
+    }
+    let each = len.div_ceil(parts);
+    let mut all: Vec<u8> = Vec::with_capacity(len);
+    let room: Vec<Mutex<&mut [MaybeUninit<u8>]>> = all.spare_capacity_mut()[..len].chunks_mut(each).map(Mutex::new).collect();
+    let read = abreast(room.len(), |k| -> std::io::Result<()> {
+        let mut part = room[k].lock().unwrap();
+        // SAFETY: bytes that nothing was written to yet are only written to here, never read.
+        let part = unsafe { std::slice::from_raw_parts_mut(part.as_mut_ptr().cast::<u8>(), part.len()) };
+        let mut file = std::fs::File::open(path)?;
+        file.seek(SeekFrom::Start((k * each) as u64))?;
+        file.read_exact(part)
+    });
+    read.into_iter().collect::<std::io::Result<()>>()?;
+    drop(room);
+    // SAFETY: each part was filled, or there was an error.
+    unsafe { all.set_len(len) };
+    Ok(all)
+}
+
 /// `pieces` one after another in one list with room for `more`, copied on several threads if they're many.
 /// Each piece is given to `ready` first, with its number.
 pub fn joined<T: Send>(pieces: Vec<Vec<T>>, more: usize, ready: impl Fn(usize, &mut Vec<T>) + Sync) -> Vec<T> {
@@ -604,7 +791,7 @@ pub fn joined<T: Send>(pieces: Vec<Vec<T>>, more: usize, ready: impl Fn(usize, &
             Mutex::new((piece, here))
         })
         .collect();
-    let next = AtomicUsize::new(0);
+    let next = next();
     abreast(threads(total, 50_000).min(places.len().max(1)), |_| {
         loop {
             let i = next.fetch_add(1, Ordering::Relaxed);
@@ -716,7 +903,7 @@ impl<T> Pieces<T> {
         T: Send,
     {
         let pieces: Vec<Mutex<Vec<T>>> = self.done.into_iter().map(|(_, piece)| piece).chain(std::iter::once(self.last)).map(Mutex::new).collect();
-        let next = AtomicUsize::new(0);
+        let next = next();
         abreast(threads(self.before, 20_000), |_| {
             while let Some(piece) = pieces.get(next.fetch_add(1, Ordering::Relaxed)) {
                 drop(std::mem::take(&mut *piece.lock().unwrap()));
@@ -729,10 +916,67 @@ impl<T> Pieces<T> {
 /// starting another takes as long.
 const FEW: usize = 500;
 
+/// How many usual functions one of the program's is (see `weighed`).
+static WEIGHT: AtomicUsize = AtomicUsize::new(1);
+
+/// The program's `functions` were read from so many `words`: what has large ones is worth more threads than one with as many
+/// small ones.
+pub fn weighed(functions: usize, words: usize) {
+    const USUAL: usize = 40;
+    WEIGHT.store((words / functions.max(1) / USUAL).clamp(1, 16), Ordering::Relaxed);
+}
+
+/// How many of the program's functions are worth a thread where `least` usual ones are.
+pub fn few(least: usize) -> usize {
+    (least / WEIGHT.load(Ordering::Relaxed)).max(1)
+}
+
+/// How long each part of some list took, the last time one was looked at in so many parts, by how many they are. A program's
+/// functions are gone through again and again: the part with the biggest one is begun first, as all wait for it. (That
+/// only says who does what when: what the parts give is put in order.)
+static TOOK: Apart<Mutex<Vec<Vec<u64>>>> = Apart(Mutex::new(Vec::new()));
+
+/// The `many` parts of a list, those that took longest the last time first.
+fn longest_first(many: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..many).collect();
+    if let Some(took) = TOOK.lock().unwrap().get(many).filter(|took| !took.is_empty()) {
+        order.sort_by_key(|i| std::cmp::Reverse(took[*i]));
+    }
+    order
+}
+
+/// How many parts a list is looked at in by each of several threads: some take longer than others.
+const EACH: usize = 8;
+
+/// What `work` gives for each of `many` parts, in order, done by several `threads`, each with what `begin` gives it.
+fn all_parts<S, R: Send>(threads: usize, many: usize, begin: impl Fn(usize) -> S + Sync, work: impl Fn(&mut S, usize) -> R + Sync) -> Vec<R> {
+    let order = longest_first(many);
+    let next = next();
+    let made = abreast(threads, |thread| {
+        let mut with = begin(thread);
+        let mut made = Vec::new();
+        loop {
+            let Some(i) = order.get(next.fetch_add(1, Ordering::Relaxed)) else { return made };
+            let began = std::time::Instant::now();
+            let given = work(&mut with, *i);
+            made.push((*i, began.elapsed().as_nanos() as u64, given));
+        }
+    });
+    let mut made: Vec<(usize, u64, R)> = made.into_iter().flatten().collect();
+    made.sort_unstable_by_key(|(i, ..)| *i);
+    let mut all = TOOK.lock().unwrap();
+    if all.len() <= many {
+        all.resize_with(many + 1, Vec::new);
+    }
+    all[many] = made.iter().map(|(_, took, _)| *took).collect();
+    drop(all);
+    made.into_iter().map(|(.., r)| r).collect()
+}
+
 /// What `work` gives for `items`, looked at in parts on as many threads as they're worth: each
 /// part's, in order. (One part for a few.)
 pub fn parts<'t, T: Sync, R: Send>(items: &'t [T], work: impl Fn(&'t [T]) -> R + Sync) -> Vec<R> {
-    parts_of(items, FEW, work)
+    parts_of(items, few(FEW), work)
 }
 
 /// `parts` for items `least` of which are worth a thread.
@@ -742,21 +986,14 @@ pub fn parts_of<'t, T: Sync, R: Send>(items: &'t [T], least: usize, work: impl F
         return vec![work(items)];
     }
     // (more parts than threads: some take longer than others)
-    let parts: Vec<&[T]> = items.chunks(items.len().div_ceil(threads * 4)).collect();
-    let next = AtomicUsize::new(0);
-    let mut made: Vec<(usize, R)> = abreast(threads, |_| {
-        let mut made = Vec::new();
-        loop {
-            let i = next.fetch_add(1, Ordering::Relaxed);
-            let Some(part) = parts.get(i) else { return made };
-            made.push((i, work(part)));
-        }
-    })
-    .into_iter()
-    .flatten()
-    .collect();
-    made.sort_by_key(|(i, _)| *i);
-    made.into_iter().map(|(_, r)| r).collect()
+    let parts: Vec<&[T]> = items.chunks(items.len().div_ceil(threads * EACH)).collect();
+    all_parts(threads, parts.len(), |_| (), |(), i| work(parts[i]))
+}
+
+/// `parts` by so many `threads`, each with what `begin` gives it.
+pub fn parts_with<'t, T: Sync, S, R: Send>(items: &'t [T], threads: usize, begin: impl Fn(usize) -> S + Sync, work: impl Fn(&mut S, &'t [T]) -> R + Sync) -> Vec<R> {
+    let parts: Vec<&[T]> = items.chunks(items.len().div_ceil(threads * EACH).max(1)).collect();
+    all_parts(threads, parts.len(), begin, |with, i| work(with, parts[i]))
 }
 
 /// What `work` gives for the places `0..len`, looked at in runs of them on several threads: each run's, in order.
@@ -772,7 +1009,7 @@ pub fn runs<R: Send>(len: usize, work: impl Fn(std::ops::Range<usize>) -> R + Sy
 
 /// Whether `is` holds for any of the places `0..len` (of a big program's tokens).
 pub fn any_at(len: usize, is: impl Fn(usize) -> bool + Sync) -> bool {
-    let found = AtomicBool::new(false);
+    let found = Apart(AtomicBool::new(false));
     runs(len, |mut run| {
         // (looked at now and then: another may have found it)
         while !run.is_empty() && !found.load(Ordering::Relaxed) {
@@ -781,36 +1018,66 @@ pub fn any_at(len: usize, is: impl Fn(usize) -> bool + Sync) -> bool {
             }
         }
     });
-    found.into_inner()
+    found.load(Ordering::Relaxed)
 }
 
 /// `parts` for a `work` that changes the items.
 pub fn parts_mut<T: Send, R: Send>(items: &mut [T], work: impl Fn(&mut [T]) -> R + Sync) -> Vec<R> {
-    if threads(items.len(), FEW) < 2 {
+    let many = threads(items.len(), few(FEW));
+    if many < 2 {
         return vec![work(items)];
     }
-    let each = items.len().div_ceil(threads(items.len(), FEW) * 4);
+    let each = items.len().div_ceil(many * EACH);
     let parts: Vec<Mutex<&mut [T]>> = items.chunks_mut(each).map(Mutex::new).collect();
-    let count = parts.len();
-    let next = AtomicUsize::new(0);
-    let mut made: Vec<(usize, R)> = abreast(threads(count, 4), |_| {
-        let mut made = Vec::new();
-        loop {
-            let i = next.fetch_add(1, Ordering::Relaxed);
-            let Some(part) = parts.get(i) else { return made };
-            made.push((i, work(&mut part.lock().unwrap())));
+    all_parts(threads(parts.len(), EACH), parts.len(), |_| (), |(), i| work(&mut parts[i].lock().unwrap()))
+}
+
+/// `parts_with` for a `work` that changes the items.
+pub fn parts_mut_with<T: Send, S, R: Send>(items: &mut [T], threads: usize, begin: impl Fn(usize) -> S + Sync, work: impl Fn(&mut S, &mut [T]) -> R + Sync) -> Vec<R> {
+    let each = items.len().div_ceil(threads * EACH).max(1);
+    let parts: Vec<Mutex<&mut [T]>> = items.chunks_mut(each).map(Mutex::new).collect();
+    all_parts(threads, parts.len(), begin, |with, i| work(with, &mut parts[i].lock().unwrap()))
+}
+
+/// `work` done to `items`, each with about how much there is to do to it, by as many threads as all of it is worth: in parts that
+/// are about as much each, those with the most first, as all wait for the last that's begun.
+pub fn heaviest_first<T: Send>(items: Vec<(usize, T)>, work: impl Fn(&mut [T]) + Sync) {
+    /// (how much is worth a thread: some tenths of a millisecond)
+    const WORTH: usize = 20_000;
+    let all: usize = items.iter().map(|(much, _)| much).sum();
+    heaviest_first_by(threads(all, WORTH), items, work);
+}
+
+/// `heaviest_first` by so many `threads`, which is as many as are ever at work at once.
+pub fn heaviest_first_by<T: Send>(threads: usize, mut items: Vec<(usize, T)>, work: impl Fn(&mut [T]) + Sync) {
+    let all: usize = items.iter().map(|(much, _)| much).sum();
+    if threads < 2 {
+        return work(&mut items.into_iter().map(|(_, item)| item).collect::<Vec<T>>());
+    }
+    items.sort_by_key(|(much, _)| std::cmp::Reverse(*much));
+    let least = all / (threads * EACH);
+    let mut parts: Vec<Mutex<Vec<T>>> = Vec::with_capacity(threads * EACH + 1);
+    let (mut part, mut size) = (Vec::new(), 0);
+    for (much, item) in items {
+        part.push(item);
+        size += much;
+        if size >= least {
+            parts.push(Mutex::new(std::mem::take(&mut part)));
+            size = 0;
         }
-    })
-    .into_iter()
-    .flatten()
-    .collect();
-    made.sort_by_key(|(i, _)| *i);
-    made.into_iter().map(|(_, r)| r).collect()
+    }
+    parts.push(Mutex::new(part));
+    let next = next();
+    abreast(threads.min(parts.len()), |_| {
+        while let Some(part) = parts.get(next.fetch_add(1, Ordering::Relaxed)) {
+            work(&mut part.lock().unwrap());
+        }
+    });
 }
 
 /// Whether `is` holds for any of `items`.
 pub fn any<T: Sync>(items: &[T], is: impl Fn(&T) -> bool + Sync) -> bool {
-    let found = AtomicBool::new(false);
+    let found = Apart(AtomicBool::new(false));
     parts(items, |part| {
         for item in part {
             if found.load(Ordering::Relaxed) {
@@ -821,7 +1088,7 @@ pub fn any<T: Sync>(items: &[T], is: impl Fn(&T) -> bool + Sync) -> bool {
             }
         }
     });
-    found.into_inner()
+    found.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -841,6 +1108,15 @@ mod tests {
         let failed = std::panic::catch_unwind(|| super::abreast(8, |i| assert!(i != 5, "the sixth")));
         assert!(failed.is_err());
         assert_eq!(super::begin(|| 7).get(), 7);
+    }
+
+    #[test]
+    fn each_is_done_once_whatever_it_weighs() {
+        for many in [0, 1, 7, 5000] {
+            let mut items: Vec<usize> = vec![0; many];
+            super::heaviest_first(items.iter_mut().enumerate().map(|(i, item)| (if i % 999 == 3 { 50_000 } else { i % 90 }, item)).collect(), |part| part.iter_mut().for_each(|n| **n += 1));
+            assert!(items.iter().all(|n| *n == 1));
+        }
     }
 
     #[test]

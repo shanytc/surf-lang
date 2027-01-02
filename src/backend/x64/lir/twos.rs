@@ -811,7 +811,7 @@ fn code_in_twos(f: &mut Func, without: &NumberSet, paired: &NumberSet, roots: bo
             let least = if loops { 1 } else { 2 };
             let there = code.iter().filter(|i| matches!(i, Ins::FSqrt { .. })).count();
             if if roots { there >= least } else { loops && there == 0 && code.iter().any(|i| matches!(i, Ins::FStore { .. })) } {
-                let mut live = live_out[b].clone();
+                let mut live = live_out.at(b);
                 f.blocks[b].term.each_use(|v| put(&mut live, v));
                 for ins in f.blocks[b].ins[end..].iter().rev() {
                     ins.defs().into_iter().for_each(|d| take(&mut live, d));
@@ -1118,11 +1118,11 @@ fn rewritten(f: &mut Func, code: &[Ins], live: &[V], from: &ByNumber<(Base, i64)
     for (n, at) in &g.checks {
         if !checked.contains(n) {
             let src = w.one(f, *n);
-            w.out.push(Ins::FZero { src, at: at.to_string() });
+            w.out.push(Ins::FZero { src, at: at.into() });
         }
     }
     if let Some(src) = zeros {
-        w.out.push(Ins::PairZero { src, at: g.checks[0].1.to_string() });
+        w.out.push(Ins::PairZero { src, at: g.checks[0].1.into() });
     }
     // then what's stored: first what takes a step or two more, then what waits for the earliest of the
     // roots and divisions, one double before two

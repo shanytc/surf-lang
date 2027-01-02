@@ -149,8 +149,9 @@ pub(super) fn loops_again(f: &mut Func) {
     let (heads, deep) = loops(f);
     for (b, depth) in deep {
         // (one that a call that doesn't return ends counts least: see `Lower`)
-        if !matches!(f.blocks[b].term, Term::Never) {
-            f.blocks[b].weight = 8u64.pow(depth.min(4));
+        let weight = 8u64.pow(depth.min(4));
+        if !matches!(f.blocks[b].term, Term::Never) && f.blocks[b].weight != weight {
+            f.blocks[b].weight = weight;
         }
     }
     f.heads = heads;

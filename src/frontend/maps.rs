@@ -782,7 +782,7 @@ pub fn tuple_index(e: &Expr, n: usize) -> Option<usize> {
 }
 
 fn method(receiver: Expr, name: &str, args: Vec<Expr>) -> Expr {
-    Expr::Method { receiver: Part::new(receiver), method: name.into(), args }
+    Expr::Method { receiver: Part::new(receiver), method: name.into(), args: args.into() }
 }
 
 /// `*(m.__at__(k))`: where `m[k]`'s value is, to be changed there.
@@ -1164,7 +1164,8 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
     if matches!(e, Expr::Method { .. } | Expr::Call { .. }) && !is_literal(e) {
         let wanted = wanted_args(e, ctx.types);
         let args = match e {
-            Expr::Method { args, .. } | Expr::Call { args, .. } => args,
+            Expr::Method { args, .. } => &mut **args,
+            Expr::Call { args, .. } => args,
             _ => unreachable!(),
         };
         for (i, arg) in args.iter_mut().enumerate() {
