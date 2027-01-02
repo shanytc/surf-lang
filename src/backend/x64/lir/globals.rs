@@ -101,6 +101,15 @@ impl<'n> Look<'n> {
         }
     }
 
+    /// (a function value: `__sf_fn_address("f")`)
+    fn value(&self, name: &Name, args: &[Expr], own: &mut Own<'n>) {
+        if name == crate::frontend::lower::FN_ADDRESS
+            && let [Expr::Literal(Literal::String(function))] = args
+        {
+            self.name(function, own);
+        }
+    }
+
     fn expr(&mut self, e: &Expr, own: &mut Own<'n>) {
         match e {
             Expr::Variable(v) => self.name(v, own),
@@ -113,12 +122,7 @@ impl<'n> Look<'n> {
             }
             Expr::Call { name, args } => {
                 self.call(name, own);
-                // (a function value: `__sf_fn_address("f")`)
-                if name == crate::frontend::lower::FN_ADDRESS
-                    && let [Expr::Literal(Literal::String(function))] = &args[..]
-                {
-                    self.name(function, own);
-                }
+                self.value(name, args, own);
             }
             _ => {}
         }
@@ -144,9 +148,11 @@ impl<'n> Look<'n> {
                     self.nodes(then_branch, own);
                     self.nodes(else_branch.as_deref().unwrap_or_default(), own);
                 }
-                // (a statement's: its own value isn't used)
+                // (a statement's: its own value isn't used. A program of C's says so in `main` which functions' addresses are in
+                // its data)
                 IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) => {
                     self.call(name, own);
+                    self.value(name, args, own);
                     args.iter().for_each(|arg| self.expr(arg, own));
                 }
                 node => for_exprs(std::slice::from_ref(node), &mut |e| self.expr(e, own)),
